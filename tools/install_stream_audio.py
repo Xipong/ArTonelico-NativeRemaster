@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import struct
+
+from native_sources import engine_tool
 
 COMPONENT_PATH = 'audio/STREAM/STREAM.AFS'
 COMPONENT_OFFSET = 1_895_225_344
@@ -98,20 +101,6 @@ def receipt(files):
             'members': COUNT, 'files': files}
 
 
-def copy_and_hash(source, size, archive_hash, dest=None, logical_hash=None):
-    file_hash = hashlib.sha256()
-    while size:
-        data = exact(source, min(size, CHUNK_BYTES))
-        if dest is not None:
-            dest.write(data)
-        file_hash.update(data)
-        archive_hash.update(data)
-        if logical_hash is not None:
-            logical_hash.update(data)
-        size -= len(data)
-    return file_hash.hexdigest()
-
-
 def create_file(root, name, created):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root)
     created.append(name)
@@ -122,36 +111,23 @@ def unpack(read, output, logical_hash=None):
     """Read bounded archive-relative ranges and emit the installed track bank."""
     rows, at, count = header_info(read(0, SECTOR))
     members = names_for(rows, read(at, count))
+    media = engine_tool('tkte_media')
     digest = hashlib.sha256()
-    compat = bytearray()
+    hashes = (digest, logical_hash)
+    gaps = BytesIO()
     files = []
     end = 0
     for ordinal, (offset, size, name) in enumerate(members):
-        gap = read(end, offset - end)
-        compat.extend(gap)
-        digest.update(gap)
-        if logical_hash is not None:
-            logical_hash.update(gap)
-        track_hash = hashlib.sha256()
+        media.copy_range(read, end, offset - end, chunk_size=CHUNK_BYTES, hashes=hashes, write=gaps.write)
         with output(name) as track:
-            for cursor in range(0, size, CHUNK_BYTES):
-                data = read(offset + cursor, min(CHUNK_BYTES, size - cursor))
-                digest.update(data)
-                track_hash.update(data)
-                if logical_hash is not None:
-                    logical_hash.update(data)
-                track.write(data)
+            sha = media.sha256_range(read, offset, size, chunk_size=CHUNK_BYTES,
+                                     hashes=hashes, write=track.write)
             track.flush()
             os.fsync(track.fileno())
-        sha = track_hash.hexdigest()
         files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})
         end = offset + size
-    tail = read(end, ARCHIVE_BYTES - end)
-    compat.extend(tail)
-    compat = bytes(compat)
-    digest.update(tail)
-    if logical_hash is not None:
-        logical_hash.update(tail)
+    media.copy_range(read, end, ARCHIVE_BYTES - end, chunk_size=CHUNK_BYTES, hashes=hashes, write=gaps.write)
+    compat = gaps.getvalue()
     if digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
         raise ValueError('unsupported retail STREAM.AFS content')
     for filename, data in ((COMPAT_FILE, compat), (TRACK_CATALOG, track_catalog(members))):
@@ -205,6 +181,7 @@ class InstalledStream:
 
 
     def verify(self, open_track, logical_hash=None):
+        media = engine_tool('tkte_media')
         digest = hashlib.sha256()
         files = []
         def update_gap(gap):
@@ -217,7 +194,8 @@ class InstalledStream:
             update_gap(self.compat[gap_at:gap_end])
             gap_at = gap_end
             with open_track(name, size) as track:
-                sha = copy_and_hash(track, size, digest, logical_hash=logical_hash)
+                sha = media.sha256_range(lambda _, n: track.read(n), 0, size,
+                                         chunk_size=CHUNK_BYTES, hashes=(digest, logical_hash))
                 if track.read(1):
                     raise ValueError(f'installed track grew: {name}')
             files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})

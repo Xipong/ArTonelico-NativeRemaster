@@ -505,7 +505,7 @@ inline void before_reset() {
 inline void start_main() { g_ee_thread = {}; }
 // A checked heap call must yield at each budget safepoint so the outer loop owns completion.
 inline bool requires_dispatch_return() { return g_text_call; }
-inline bool advance_wait(Cpu &c) { return advance_cadence_wait(c); }
+inline bool parked(const Cpu &c) { return at1_game_cadence::parked(c, current_thread()); }
 inline void discard_thread(int id) {
     at1_actor_projection::discard_thread(id);
     at1_effect_graph_cut::discard_thread(id);

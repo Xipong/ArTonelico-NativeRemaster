@@ -295,22 +295,10 @@ def hip_pose_unit(name,text):
              '    c.budget-=63; goto L_0033CC34;\n'),
         )
     else:
-        restore='    load_gprs64<16, 17, 18, 19, 20, 21, 31>(c, 29, 160);'
-        epilogue=restore+body(text,0x1546b4,0x1546f0).split(restore,1)[1]
-        changes=(
-            (0x1543a8,0x154400,
-             '\nL_001543A8:\n    if(ps2::hip_pose::query_attachment(c)) return;\n'
-             +body(text,0x1543a8,0x154400).split('L_001543A8:\n',1)[1]),
-            (0x154468,0x154648,
-             '\nL_00154468:\n    st32(c.r[29].w[0],c.r[2].w[0]); goto L_00154648;\n'),
-            (0x1546b4,0x1546f0,
-             '\nL_001546B4:\n    ps2::hip_pose::bind_attachment(c);\n'
-             +epilogue),
-        )
+        raise ValueError(f'unknown HiP pose unit: {name}')
     for lo,hi,code in changes:
-        # Clip and joint lookups return sequentially. The Blend loop also
-        # enters sequentially on its first row and through dispatch after a yield.
-        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08,0x33ca9c,0x33cac0,0x33cb84)
+        # The Blend loop enters sequentially on its first row and through dispatch after a yield.
+        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x33cc08,0x33ca9c,0x33cac0,0x33cb84)
         text=replace_hip_source_scope(text,lo,hi,code,owner="HiP pose",fallthrough=live_fallthrough)
     return '#include "at1_hip_game_pose.hpp"\n#include "at1_dynamic_blend.hpp"\n'+text
 
@@ -684,7 +672,7 @@ def graph_unit(name, text, *, original=None):
         for lo,hi in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,'',owner='VU1 packet')
         if name == HIP_ATTACHMENT_UNIT:
-            text=model_bounds_unit(name,hip_pose_unit(name,text))
+            text=model_bounds_unit(name,text)
         return '#include <stdexcept>\n'+text
     if name == HIP_SHAPE_UNIT:
         return hip_pose_unit(name,hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')))

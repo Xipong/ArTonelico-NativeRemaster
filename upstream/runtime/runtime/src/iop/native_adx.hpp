@@ -1,5 +1,5 @@
 #pragma once
-#include "ps2/audio_codec.hpp"
+#include "ps2/adx_cursor.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -45,27 +45,19 @@ public:
     const Header &header() const { return header_; }
     Status status() const { return status_; }
     const char *error() const { return error_; }
-    std::uint32_t position() const { return state_.position; }
+    std::uint32_t position() const { return state_.position(); }
     std::uint64_t rendered_frames() const { return rendered_; }
     std::uint64_t loop_count() const { return loops_; }
     std::array<std::int32_t, 2> coefficients() const { return {coef_.newest, coef_.older}; }
 private:
-    struct State {
-        std::array<audio::adx::History, 2> history{};
-        std::array<std::int16_t, 64> pcm{};
-        std::uint32_t position{}, next_block{};
-        unsigned cursor{32};
-    };
-    struct EncodedWindow {
-        Source::Window bytes;
-        std::uint64_t offset{};
-    };
     bool fail(const char *message);
-    template<bool publish> bool decode_block(std::span<std::int16_t, 64> pcm, EncodedWindow &input);
-    bool advance_to(std::uint32_t frame, EncodedWindow &input);
+    bool check(audio::adx::CursorError error);
+    auto reader() {
+        return audio::adx::StereoReader(source_, header_.data_offset, audio::adx::ScaleMask::low15, coef_);
+    }
     Source source_;
     Header header_{};
-    State state_{}, loop_state_{};
+    audio::adx::StereoCursor state_{}, loop_state_{};
     audio::adx::Coefficients coef_{};
     std::uint64_t rendered_{}, loops_{};
     Status status_{Status::empty};

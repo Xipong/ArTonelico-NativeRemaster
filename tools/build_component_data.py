@@ -20,6 +20,7 @@ from asset_filesystem import (directory_fd, new_file_at, parent_fd, regular_at,
                               staged_directory, sync_directory, synced_output, write_new,
                               portable_name, portable_tree, file_stamp)
 from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
+from native_sources import engine_tool
 import install_rpk_assets as rpk
 import install_stream_audio as streams
 import program_image
@@ -45,36 +46,6 @@ class Extent(NamedTuple):
     path: str
 
 
-def _both(data, offset, width):
-    le = int.from_bytes(data[offset:offset+width], 'little')
-    be = int.from_bytes(data[offset+width:offset+2*width], 'big')
-    if le != be:
-        raise ValueError('ISO9660 both-endian fields disagree')
-    return le
-
-
-def _record(record, logical):
-    if len(record) < 34 or record[0] != len(record) or not record[32]:
-        raise ValueError('invalid ISO9660 directory record length')
-    n = record[32]
-    end = 33 + n
-    padding = n % 2 == 0
-    if end + padding > len(record) or (padding and record[end]):
-        raise ValueError('invalid ISO9660 name length/padding')
-    if record[25] & 128:
-        raise ValueError('unsupported ISO9660 multi-extent record')
-    if record[26] or record[27]:
-        raise ValueError('unsupported ISO9660 interleaved record')
-    if record[1] or record[25] not in (0, 2) or _both(record, 28, 2) != 1:
-        raise ValueError('unsupported ISO9660 record flags, attributes or volume')
-    offset = _both(record, 2, 4) * SECTOR
-    size = _both(record, 10, 4)
-    if offset < 18 * SECTOR or offset > logical or not 0 < size <= logical - offset:
-        raise ValueError('ISO9660 empty or out-of-bounds extent')
-    # The optional system-use bytes are not interpreted; they're copied in gaps.
-    return record[33:end], offset, size, record[25] == 2
-
-
 def _component_path(parts):
     first, *rest = parts
     if not rest:
@@ -92,15 +63,9 @@ def _disc_plan(read, logical):
     """Parse only the supported retail primary volume and return exact byte extents."""
     if logical != ISO_BYTES or logical < 18 * SECTOR or logical % SECTOR:
         raise ValueError('unsupported source size; pinned retail logical disc required')
-    pvd = read(16 * SECTOR, SECTOR)
-    if pvd[:7] != b'\x01CD001\x01' or read(17 * SECTOR, 7) != b'\xffCD001\x01':
+    volume = engine_tool('tkte_media').IsoVolume(read, root_limit=MAX_DIRECTORY_BYTES)
+    if volume.size != logical or read(17 * SECTOR, 7) != b'\xffCD001\x01':
         raise ValueError('expected single ISO9660 primary volume and terminator')
-    if (_both(pvd, 80, 4) * SECTOR != logical or _both(pvd, 120, 2) != 1
-            or _both(pvd, 124, 2) != 1 or _both(pvd, 128, 2) != SECTOR):
-        raise ValueError('unsupported ISO9660 volume geometry or multi-volume disc')
-    root = _record(pvd[156:156+pvd[156]], logical)
-    if root[0] != b'\x00' or not root[3] or pvd[156] != 34:
-        raise ValueError('invalid ISO9660 primary root record')
 
     files, occupied, visited = [], [], set()
     walked_bytes = 0
@@ -116,47 +81,37 @@ def _disc_plan(read, logical):
         occupied.append((offset, offset+size))
         dots = {}
         names = set()
-        for block in range(offset, offset+size, SECTOR):
-            chunk = read(block, min(SECTOR, offset+size-block))
-            at = 0
-            while at < len(chunk):
-                width = chunk[at]
-                if not width:
-                    if any(chunk[at:]):
-                        raise ValueError('nonzero ISO9660 directory padding')
-                    break
-                if at + width > len(chunk):
-                    raise ValueError('ISO9660 directory record crosses sector or directory bounds')
-                raw, start, length, directory = _record(chunk[at:at+width], logical)
-                at += width
-                if raw in (b'\x00', b'\x01'):
-                    expected = (offset, size) if raw == b'\x00' else parent
-                    if raw in dots or not directory or (start, length) != expected:
-                        raise ValueError('invalid ISO9660 dot directory reference')
-                    dots[raw] = True
-                    continue
-                name = raw.decode('ascii')
-                if not directory:
-                    if not name.endswith(';1'):
-                        raise ValueError('unsupported ISO9660 file name/version')
-                    name = name[:-2]
-                folded = name.lower()
-                if not portable_name(name) or folded in names:
-                    raise ValueError('unsafe, duplicate or case-colliding ISO9660 name')
-                names.add(folded)
-                if len(occupied) >= MAX_ROWS:
-                    raise ValueError('too many ISO9660 extents')
-                if directory:
-                    if not parts and name not in {'MODULES', 'MOVIE', 'VPACK', 'SOUND'}:
-                        raise ValueError(f'unmapped ISO9660 directory: {name}')
-                    walk((*parts, name), start, length, (offset, size))
-                else:
-                    occupied.append((start, start+length))
-                    files.append(Extent(start, length, _component_path((*parts, name))))
+        for raw, start, length, directory in volume.directory(offset, size):
+            if not length:
+                raise ValueError('ISO9660 empty extent')
+            if raw in (b'\x00', b'\x01'):
+                expected = (offset, size) if raw == b'\x00' else parent
+                if raw in dots or not directory or (start, length) != expected:
+                    raise ValueError('invalid ISO9660 dot directory reference')
+                dots[raw] = True
+                continue
+            name = raw.decode('ascii')
+            if not directory:
+                if not name.endswith(';1'):
+                    raise ValueError('unsupported ISO9660 file name/version')
+                name = name[:-2]
+            folded = name.lower()
+            if not portable_name(name) or folded in names:
+                raise ValueError('unsafe, duplicate or case-colliding ISO9660 name')
+            names.add(folded)
+            if len(occupied) >= MAX_ROWS:
+                raise ValueError('too many ISO9660 extents')
+            if directory:
+                if not parts and name not in {'MODULES', 'MOVIE', 'VPACK', 'SOUND'}:
+                    raise ValueError(f'unmapped ISO9660 directory: {name}')
+                walk((*parts, name), start, length, (offset, size))
+            else:
+                occupied.append((start, start+length))
+                files.append(Extent(start, length, _component_path((*parts, name))))
         if len(dots) != 2:
             raise ValueError('missing ISO9660 dot directory references')
 
-    walk((), root[1], root[2], root[1:3])
+    walk((), *volume.root, volume.root)
     ordered = sorted(occupied)
     if any(left[1] > right[0] for left, right in zip(ordered, ordered[1:])):
         raise ValueError('overlapping or aliased ISO9660 extents')
@@ -465,12 +420,9 @@ def validate_component_payload(file, verify_roster):
             physical.extend(_inventory_row(f'{prefix}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
             continue
         physical.append(record)
-        digest = hashlib.sha256()
         with file(row.path, row.size) as (stream, _):
-            for cursor in range(0, row.size, CHUNK):
-                data = read_exact(stream, min(CHUNK, row.size-cursor))
-                digest.update(data)
-        actual = digest.hexdigest()
+            actual = engine_tool('tkte_media').sha256_range(
+                lambda _, n: stream.read(n), 0, row.size, chunk_size=CHUNK)
         if actual != record['sha256']:
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
     verify_roster(paths, tree, retired)
@@ -497,6 +449,7 @@ def validate_component_data_dir(root: Path) -> dict:
 
 
 def _write_components(stage, extents, read):
+    media = engine_tool('tkte_media')
     lines = [FORMAT, f'{ISO_BYTES}\t{ISO_SHA256}']
     inventory = []
     logical_hash = hashlib.sha256()
@@ -514,12 +467,7 @@ def _write_components(stage, extents, read):
             for name, data in program_image.split(elf).items():
                 write_new(stage, name, data)
         elif row.path.startswith('_disc/') and not row.offset % SECTOR:
-            digest = hashlib.sha256()
-            for cursor in range(0, row.size, CHUNK):
-                data = read_member(cursor, min(CHUNK, row.size - cursor))
-                digest.update(data)
-                logical_hash.update(data)
-            sha = digest.hexdigest()
+            sha = media.sha256_range(read, row.offset, row.size, chunk_size=CHUNK, hashes=(logical_hash,))
         elif (row.path, row.offset, row.size) == (rpk.COMPONENT_PATH, rpk.COMPONENT_OFFSET, rpk.ARCHIVE_BYTES):
             if boot.size != rpk.ELF_BYTES:
                 raise ValueError('unsupported RPK boot ELF size')
@@ -531,14 +479,9 @@ def _write_components(stage, extents, read):
             streams.unpack(read_member, lambda name: new_file_at(stage, f'{row.path}/{name}'), logical_hash)
             sha = streams.ARCHIVE_SHA256
         else:
-            digest = hashlib.sha256()
             with synced_output(stage, row.path) as stream:
-                for cursor in range(0, row.size, CHUNK):
-                    data = read_member(cursor, min(CHUNK, row.size-cursor))
-                    digest.update(data)
-                    logical_hash.update(data)
-                    stream.write(data)
-            sha = digest.hexdigest()
+                sha = media.sha256_range(read, row.offset, row.size, chunk_size=CHUNK,
+                                         hashes=(logical_hash,), write=stream.write)
         inventory.append(_inventory_row(row.path, row.size, sha))
         lines.append(f'{row.offset}\t{row.size}\t{sha}\t{row.path}')
     if logical_hash.hexdigest() != ISO_SHA256:

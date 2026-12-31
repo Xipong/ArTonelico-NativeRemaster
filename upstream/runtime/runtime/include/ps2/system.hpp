@@ -11,7 +11,6 @@ struct Options : MachineOptions {
     std::string game_data_dir;
 };
 
-bool advance_cadence_wait(Cpu &c);
 // Host-only: retain the checked installed program, not a guest-supplied image.
 class RetailElf;
 namespace ee { struct BoundImage; }

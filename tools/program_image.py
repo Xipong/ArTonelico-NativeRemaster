@@ -5,14 +5,12 @@ of the named banks resides in memory.at1data; no second boot file or database
 copy is needed. The tables use their native fixed-width little-endian records.
 """
 import argparse
-from functools import cache
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import stat
 
-from native_sources import PROGRAM_BANK_TOOL, source_file
+from native_sources import engine_tool
 
 MEMORY = 'system/memory.at1data'
 _SIZE = 9_974_324
@@ -50,25 +48,14 @@ _BANKS = {
 PATHS = (MEMORY, *_BANKS)
 
 
-@cache
-def _codec():
-    # Resolve relative to the selected SOURCE tree, never the caller's sys.path.
-    # Tools that only inspect PATHS need no live runtime (frozen ZIP verifier).
-    path = source_file(Path(__file__).resolve().parents[1], PROGRAM_BANK_TOOL)
-    spec = importlib.util.spec_from_file_location('tkte_banks', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def split(elf: bytes) -> dict[str, bytes]:
     # Only SLPS-25604 has a known decomposition. Small fixtures have no tables.
-    return _codec().split(elf, MEMORY, _BANKS if len(elf) == _SIZE else {}, _MAGIC)
+    return engine_tool('tkte_banks').split(elf, MEMORY, _BANKS if len(elf) == _SIZE else {}, _MAGIC)
 
 
 def restore(read) -> bytes:
     """The caller owns bounded filesystem/ZIP reads and authenticates the result."""
-    return _codec().restore(read, MEMORY, _BANKS, _MAGIC, _SIZE, allow_flat=True)
+    return engine_tool('tkte_banks').restore(read, MEMORY, _BANKS, _MAGIC, _SIZE, allow_flat=True)
 
 
 def _checked(path):

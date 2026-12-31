@@ -146,6 +146,27 @@ def disc(tmp_path, monkeypatch, request):
     return path, data, sources
 
 
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_stream_ranges_include_gaps_in_order_without_copying_them_into_members(disc, tmp_path, monkeypatch):
+    # Exercise the byte projection without the Linux-only directory admission layer.
+    _, image, sources = disc
+    stream = cd.streams
+    monkeypatch.setattr(stream, 'CHUNK_BYTES', 251)
+    sector, archive = sources[stream.COMPONENT_PATH]
+    assert (sector * S, len(archive), stream.COMPONENT_PATH) in cd._disc_plan(
+        lambda at, n: image[at:at+n], len(image))
+    _, tracks, gaps = invented_stream()
+    logical = hashlib.sha256(b'prefix')
+    compat, receipt = stream.unpack(lambda at, n: archive[at:at+n],
+                                    lambda name: (tmp_path / name).open('xb'), logical)
+    assert compat == gaps
+    assert {name: (tmp_path / name).read_bytes() for name in tracks} == tracks
+    assert logical.hexdigest() == digest(b'prefix' + archive)
+    replay = hashlib.sha256(b'prefix')
+    assert stream.InstalledStream(compat).verify(lambda name, n: (tmp_path / name).open('rb'), replay) == receipt
+    assert replay.digest() == logical.digest()
+
+
 @pytest.fixture(params=['components', 'rpk', 'stream'])
 def install_bank(request, disc, tmp_path):
     iso, _, sources = disc

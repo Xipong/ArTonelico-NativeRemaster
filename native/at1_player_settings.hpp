@@ -3,10 +3,9 @@
 #define AT1_PLAYER_SETTINGS_HPP
 // Canonical UTF-8 [launcher] overlay shared by the native entrypoint and in-game menu.
 #include "ps2/utf8.hpp"
+#include "ps2/atomic_file.hpp"
 #include <algorithm>
 #include <cstdint>
-#include <chrono>
-#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -18,18 +17,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 namespace at1_player_settings {
 namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
@@ -154,22 +141,7 @@ inline Settings parse(std::string text) {
     return result;
 }
 inline void no_reparse(const fs::path &path) {
-    require(path.is_absolute(),"reparse guard requires an absolute path");
-    auto at=path,root=path.root_path();
-#ifdef _WIN32
-    if(at.root_name().wstring().rfind(L"\\\\",0)==0){auto rel=at.relative_path();require(!rel.empty(),"UNC path requires a share");root/=*rel.begin();}
-#endif
-    if(!at.has_filename())at=at.parent_path();
-    while(!at.empty()&&at!=root){
-#ifdef _WIN32
-        auto attr=GetFileAttributesW(at.c_str());require(attr==INVALID_FILE_ATTRIBUTES||!(attr&FILE_ATTRIBUTE_REPARSE_POINT),"user-data may not traverse symlinks/junctions");
-#else
-        std::error_code ec; const auto status=fs::symlink_status(at,ec);
-        require(!ec||ec==std::errc::no_such_file_or_directory,"cannot inspect settings path");
-        require(!fs::is_symlink(status),"user-data may not traverse symlinks/junctions");
-#endif
-        const auto parent=at.parent_path();if(parent==at)break;at=parent;
-    }
+    ps2::os::require_unlinked_path(path);
 }
 inline Settings read(const fs::path &path,bool required=false) {
     no_reparse(path);std::error_code ec;const bool exists=fs::exists(path,ec);
@@ -194,63 +166,10 @@ inline std::string serialize(const Settings &values) {
     }
     require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
 }
-// Commit only after the caller has checked the snapshot it originally edited.
-template<class Verify>
-inline void replace_settings_file(const fs::path &path, std::string_view bytes, Verify verify) {
-    no_reparse(path);
-    require(!fs::is_directory(path), "settings destination is a directory");
-    fs::create_directories(path.parent_path());
-    no_reparse(path);
-#ifdef _WIN32
-    auto temporary = path;
-    temporary += L".new-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId())
-        + L"-" + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count());
-    no_reparse(temporary);
-    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(file != INVALID_HANDLE_VALUE, "cannot create temporary settings file");
-    DWORD count = 0;
-    const bool written = bytes.size() <= MAXDWORD &&
-        WriteFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr) &&
-        count == bytes.size() && FlushFileBuffers(file);
-    const bool closed = CloseHandle(file) != 0;
-#else
-    auto temporary = path.string() + ".new-XXXXXX";
-    int fd = ::mkstemp(temporary.data());
-    require(fd >= 0, "cannot create temporary settings file");
-    std::size_t done = 0;
-    unsigned interruptions = 0;
-    while (done < bytes.size()) {
-        const auto count = ::write(fd, bytes.data() + done, bytes.size() - done);
-        if (count < 0 && errno == EINTR && interruptions++ < 16) continue;
-        if (count <= 0) break;
-        done += static_cast<std::size_t>(count);
-        interruptions = 0;
-    }
-    const bool written = done == bytes.size() && ::fsync(fd) == 0;
-    const bool closed = ::close(fd) == 0;
-#endif
-    try {
-        require(written && closed, "cannot flush temporary settings file");
-        no_reparse(path);
-        no_reparse(temporary);
-        verify();
-#ifdef _WIN32
-        require(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
-                "cannot replace settings file");
-#else
-        fs::rename(temporary, path);
-#endif
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove(temporary, ignored);
-        throw;
-    }
-}
 inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
-    replace_settings_file(path, serialize(values), [&] {
+    ps2::os::replace_settings_file(path, serialize(values), [&] {
         if (expected && read_player(path) != *expected) throw Conflict{};
-    });
+    }, {.create_parents=true});
 }
 enum class Language { unspecified, japanese, russian_opening };
 inline Language language(std::string_view name) {

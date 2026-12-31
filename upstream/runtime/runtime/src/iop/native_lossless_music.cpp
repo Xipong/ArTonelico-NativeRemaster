@@ -1,8 +1,10 @@
 #include "native_lossless_music.hpp"
 #include "ps2/utf8.hpp"
+#include "ps2/wave_pcm.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstring>
 #include <fstream>
 #include <charconv>
 #include <iomanip>
@@ -17,14 +19,6 @@
 
 namespace ps2::iop::native_music {
 namespace {
-std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24); }
-std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
-bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
-std::int16_t pcm24(const unsigned char* p) {
-    const auto aligned = (std::uint32_t(p[0]) << 8) | (std::uint32_t(p[1]) << 16) |
-                         (std::uint32_t(p[2]) << 24);
-    return audio::native_pcm::round_to_s16(std::bit_cast<std::int32_t>(aligned));
-}
 #include "native_lossless_reader.inc"
 
 }
@@ -69,13 +63,13 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
-    std::array<unsigned char,40> b{};
-    if(!s.read(0,b.data(),12)) return false;
+    std::array<unsigned char,12> header{};
+    if(!s.read(0,header.data(),header.size())) return false;
     const auto publish = [&] {
         if (!s.remember(path)) return false;
         return impl_->sources.emplace(track, std::move(s)).second;
     };
-    if(tag(b.data(),"fLaC")) {
+    if(!std::memcmp(header.data(),"fLaC",4)) {
         if(!s.open_flac()) return false;
         s.source_bits=s.flac->bitsPerSample;
         s.frames=s.flac->totalPCMFrameCount;
@@ -88,38 +82,12 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         s.is_flac=true;
         return publish();
     }
-    if(!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
-    const std::uint64_t end=std::uint64_t(le32(b.data()+4))+8;
-    if(end<12||end>static_cast<std::uint64_t>(size)) return false;
-    bool fmt=false,data=false;std::uint64_t data_bytes=0;
-    for(std::uint64_t pos=12;pos<end;) {
-        if(end-pos<8||!s.read(pos,b.data(),8)) return false;
-        const auto length=le32(b.data()+4);
-        const auto next=pos+8+std::uint64_t(length)+(length&1);
-        if(next>end) return false;
-        if(tag(b.data(),"fmt ")) {
-            if(fmt||length<16||!s.read(pos+8,b.data(),16)) return false;
-            s.source_bits=le16(b.data()+14);
-            if((s.source_bits!=16&&s.source_bits!=24)||le16(b.data()+2)!=2||le32(b.data()+4)!=48000||
-               le32(b.data()+8)!=48000*s.frame_bytes()||le16(b.data()+12)!=s.frame_bytes()) return false;
-            if(le16(b.data())!=1) {
-                // WAVE_FORMAT_EXTENSIBLE, exact integer PCM16/24 FL/FR only.
-                // Never silently reinterpret float, surround or padded precision.
-                constexpr std::array<unsigned char,16> pcm_guid{1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113};
-                if(le16(b.data())!=0xfffe||length<40||!s.read(pos+24,b.data()+16,24)||
-                   le16(b.data()+16)<22||le16(b.data()+16)>length-18||
-                   le16(b.data()+18)!=s.source_bits||le32(b.data()+20)!=3||
-                   !std::equal(pcm_guid.begin(),pcm_guid.end(),b.begin()+24))return false;
-            }
-            fmt=true;
-        } else if(tag(b.data(),"data")) {
-            if(data||length==0) return false;
-            data=true;s.data=pos+8;data_bytes=length;
-        }
-        pos=next;
-    }
-    if(!fmt||!data||data_bytes%s.frame_bytes()) return false;
-    s.frames=data_bytes/s.frame_bytes();
+    const auto pcm = audio::wave::parse_stereo_pcm(header, static_cast<std::uint64_t>(size),
+        [&](std::uint64_t at, unsigned char *dst, std::size_t n) { return s.read(at, dst, n); });
+    if (!pcm || pcm->sample_rate != 48000) return false;
+    s.source_bits = pcm->bits;
+    s.data = pcm->data_offset;
+    s.frames = pcm->frames;
     return s.select_window(window,loop) && publish();
 }
 #include "native_lossless_manifest.inc"
@@ -184,9 +152,9 @@ bool LosslessMusicCatalog::read_interleaved(TrackKey track, std::uint64_t offset
             if (!s.read(s.data + at*4,reinterpret_cast<unsigned char *>(chunk.data()),chunk.size_bytes())) return false;
         } else {
             std::array<unsigned char,max_block_frames*6> raw;
-            if (!s.read(s.data + at*s.frame_bytes(),raw.data(),count*s.frame_bytes())) return false;
-            for (std::size_t i=0;i<chunk.size();++i)
-                chunk[i] = s.source_bits == 24 ? pcm24(raw.data()+i*3) : std::bit_cast<std::int16_t>(le16(raw.data()+i*2));
+            const auto bytes = std::span(raw).first(count*s.frame_bytes());
+            if (!s.read(s.data + at*s.frame_bytes(),bytes.data(),bytes.size()) ||
+                !audio::wave::decode_stereo(s.source_bits, bytes, chunk)) return false;
         }
         samples = samples.subspan(chunk.size());
         frame += count;

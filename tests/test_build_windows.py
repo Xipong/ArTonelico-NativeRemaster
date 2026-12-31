@@ -287,6 +287,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         compiler = module.load_tool(ROOT / 'tools/native_compilation.py')
         cache['native_compiler'] = compiler
         monkeypatch.setattr(compiler, 'native_tool_imports', lambda _: nullcontext())
+        # The stand-in compiler below emits no boot image.
+        def validate_boot(files, path, digest):
+            assert files and path == cache['elf'] and digest == module.digest(path)
+        monkeypatch.setattr(compiler, 'validate_boot', validate_boot)
         monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
         monkeypatch.setattr(aot_stage, 'ELF_SHA256', module.digest(cache['elf']))
         def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):

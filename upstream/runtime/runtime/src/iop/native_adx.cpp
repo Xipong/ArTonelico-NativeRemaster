@@ -95,33 +95,21 @@ bool Decoder::open(Source source) {
 }
 void Decoder::reset() {
     if (!header_.samples || status_ == Status::error) return;
-    state_ = {};
+    std::array<audio::adx::History, 2> history;
     for (unsigned ch = 0; ch < 2; ++ch) {
         const auto [newest, older] = header_.history[ch];
-        state_.history[ch] = {static_cast<std::int16_t>(newest), static_cast<std::int16_t>(older)};
+        history[ch] = {static_cast<std::int16_t>(newest), static_cast<std::int16_t>(older)};
     }
+    state_ = audio::adx::StereoCursor(history);
     loop_state_ = {}; loop_saved_ = false; rendered_ = loops_ = 0;
     status_ = Status::playing; error_ = "";
 }
-bool Decoder::advance_to(std::uint32_t frame, EncodedWindow &input) {
-    while (state_.position < frame) {
-        const auto remaining = frame - state_.position;
-        if (state_.cursor == 32 && remaining >= 32) {
-            if (!decode_block<false>(state_.pcm,input)) return false;
-            state_.position += 32;
-            rendered_ += 32;
-            continue;
-        }
-        if (state_.cursor == 32) {
-            if (!decode_block<true>(state_.pcm,input)) return false;
-            state_.cursor = 0;
-        }
-        const auto count = std::min(32 - state_.cursor, remaining);
-        state_.cursor += count;
-        state_.position += count;
-        rendered_ += count;
-    }
-    return true;
+bool Decoder::check(audio::adx::CursorError error) {
+    using audio::adx::CursorError;
+    if (error == CursorError::none) return true;
+    if (error == CursorError::short_read) return fail("audio block read");
+    if (error == CursorError::end_marker) return fail("premature end marker");
+    return fail("invalid frame range");
 }
 bool Decoder::seek_playback(std::uint64_t frames) {
     if (!header_.samples || status_ == Status::error) return false;
@@ -134,14 +122,19 @@ bool Decoder::seek_playback(std::uint64_t frames) {
     }
     if (source_frame > header_.samples) return false;
     reset();
-    EncodedWindow input;
+    auto input = reader();
+    const auto advance_to = [&](std::uint32_t frame) {
+        const auto error = input.skip(state_, frame - position());
+        rendered_ = position();
+        return check(error);
+    };
     looping_ = false;
     if (header_.has_loop && source_frame > header_.loop_start) {
-        if (!advance_to(header_.loop_start,input)) return false;
+        if (!advance_to(header_.loop_start)) return false;
         loop_state_ = state_;
         loop_saved_ = true;
     }
-    if (!advance_to(static_cast<std::uint32_t>(source_frame),input)) return false;
+    if (!advance_to(static_cast<std::uint32_t>(source_frame))) return false;
     if (source_frame == header_.samples) status_ = Status::completed;
     looping_ = looping;
     rendered_ = frames;
@@ -155,67 +148,34 @@ void Decoder::pause(bool value) {
 void Decoder::stop() {
     if (status_ != Status::empty && status_ != Status::error) status_ = Status::stopped;
 }
-template<bool publish>
-bool Decoder::decode_block(std::span<std::int16_t, 64> pcm, EncodedWindow &input) {
-    constexpr unsigned block_size = 36;
-    const auto offset = header_.data_offset + std::uint64_t(state_.next_block) * block_size;
-    if (offset < input.offset || offset - input.offset > input.bytes.size() ||
-        block_size > input.bytes.size() - (offset - input.offset)) {
-        input.bytes = source_.at(offset,block_size);
-        if (input.bytes.empty()) return fail("audio block read");
-        input.offset = offset;
-    }
-    const auto block = input.bytes.subspan(offset - input.offset).first<block_size>();
-    if (!audio::adx::decode_stereo_block<publish>(block, audio::adx::ScaleMask::low15, coef_, state_.history, pcm))
-        return fail("premature end marker");
-    ++state_.next_block;
-    return true;
-}
 std::size_t Decoder::render(std::span<std::int16_t> out) {
     if (status_ != Status::playing || out.size()%2) return 0;
-    EncodedWindow input;
+    auto input = reader();
     std::size_t frames = 0;
     while (frames < out.size()/2 && status_ == Status::playing) {
-        if (header_.has_loop && state_.position == header_.loop_start && !loop_saved_) {
+        if (header_.has_loop && position() == header_.loop_start && !loop_saved_) {
             // Save the entire cursor/cache AND predictor state. This also
             // handles sample-unaligned points without resetting or click fades.
             loop_state_ = state_; loop_saved_ = true;
         }
-        if (looping_ && header_.has_loop && state_.position == header_.loop_end) {
+        if (looping_ && header_.has_loop && position() == header_.loop_end) {
             if (!loop_saved_) { fail("missing loop preroll"); break; }
             state_ = loop_state_; ++loops_;
         }
-        if (state_.position == header_.samples) { status_ = Status::completed; break; }
+        const auto start = position();
+        if (start == header_.samples) { status_ = Status::completed; break; }
         auto stop = header_.samples;
-        if (header_.has_loop && !loop_saved_ && state_.position < header_.loop_start)
+        if (header_.has_loop && !loop_saved_ && start < header_.loop_start)
             stop = header_.loop_start;
-        else if (looping_ && header_.has_loop && state_.position < header_.loop_end)
+        else if (looping_ && header_.has_loop && start < header_.loop_end)
             stop = header_.loop_end;
-        auto count = std::min(out.size() / 2 - frames, std::size_t(stop - state_.position));
-        auto destination = out.subspan(frames * 2);
-        if (state_.cursor == 32 && count >= 32) {
-            // The device request and the next authored loop/sample boundary
-            // determine the complete blocks we can publish without a cursor copy.
-            const auto whole_frames = count - count % 32;
-            count = 0;
-            while (count < whole_frames) {
-                if (!decode_block<true>(destination.subspan(count * 2).first<64>(),input)) break;
-                count += 32;
-            }
-        } else {
-            if (state_.cursor == 32) {
-                if (!decode_block<true>(state_.pcm,input)) break;
-                state_.cursor = 0;
-            }
-            count = std::min(count, std::size_t(32 - state_.cursor));
-            std::copy_n(state_.pcm.data() + state_.cursor * 2, count * 2, destination.data());
-            state_.cursor += count;
-        }
-        frames += count;
-        state_.position += count;
-        rendered_ += count;
+        const auto count = std::min(out.size() / 2 - frames, std::size_t(stop - start));
+        const auto error = input.render(state_, out.subspan(frames * 2, count * 2));
+        frames += position() - start;
+        rendered_ += position() - start;
+        if (!check(error)) break;
     }
-    if (state_.position == header_.samples && !(looping_ && header_.has_loop && header_.loop_end == header_.samples))
+    if (position() == header_.samples && !(looping_ && header_.has_loop && header_.loop_end == header_.samples))
         status_ = Status::completed;
     return frames;
 }
