@@ -1773,6 +1773,32 @@ void stalled_presentation() {
     assert(ps2::renderer::render_pending(true,{},1000)==Rendered::idle);
     assert(ring.empty() && gpu::retirements==std::vector<std::uint64_t>{771});
 
+    // A real work slice must reach the end marker without consuming even
+    // one following message. The start marker must not cut the slice short.
+    for (bool surface : {false,true}) {
+        queue::role()=queue::Role::Emulation;
+        const auto waits=gpu::idle_waits;
+        ps2::renderer::profile_frame_boundary(first,first);
+        ring.publish_vblank(first);
+        ps2::renderer::profile_frame_boundary(first,first+1);
+        ring.publish_vblank(first+1);
+        assert(ps2::renderer::profile_report_pending());
+        if(surface) {
+            gpu::flush_progress=gpu::SourceProgress::waiting_worker;
+            assert(ps2::renderer::render_pending(surface,{},1000)==Rendered::waiting);
+            assert(ps2::renderer::profile_report_pending() && gpu::idle_waits==waits+1);
+            gpu::flush_progress=gpu::SourceProgress::waiting_gpu;
+            assert(ps2::renderer::render_pending(surface,{},1000)==Rendered::waiting_gpu);
+            assert(ps2::renderer::profile_report_pending() && gpu::idle_waits==waits+1);
+            gpu::flush_progress=gpu::SourceProgress::complete;
+        }
+        assert(ps2::renderer::render_pending(surface,{},1000)==Rendered::busy);
+        assert(!ps2::renderer::profile_report_pending() && gpu::idle_waits==waits+2);
+        assert(gpu::flush_frames.back()==first && !ring.empty());
+        assert(ps2::renderer::render_pending(surface,{},1000)==Rendered::idle);
+        assert(gpu::flush_frames.back()==first+1 && ring.empty());
+    }
+
     // F9 can stop EE at a boundary with no successor and the drawable
     // held. Each read must wake maintenance without publishing a fake seal.
     const auto consumed=ring.consumed_pictures();
