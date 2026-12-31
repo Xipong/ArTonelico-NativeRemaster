@@ -364,7 +364,15 @@ struct MachineCheckpoint {
     MachineCheckpoint(const WideQuickProfile *wide=nullptr, std::string_view *failure=nullptr)
         : profile(wide), read_failure(failure) {}
     const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
+    static state::MemorySeed memory_seed() {
+        // Only arm_installed_restart binds this immutable, digest-checked SLPS.
+        // Standalone machines have no initializer and use a zero baseline.
+        if (!installed_restart.image) return {};
+        return {RetailElf::guest_base, std::span<const std::uint8_t>(*installed_restart.image)
+            .subspan(RetailElf::file_offset, RetailElf::initialized_size)};
+    }
     void resources(state::Stream &s, bool restore) const {
+        s.use_memory_pages();
         if (profile) {
             auto saved = *profile;
             s.fields(saved.text, saved.labels);
