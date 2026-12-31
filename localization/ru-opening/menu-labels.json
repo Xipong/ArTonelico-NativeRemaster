@@ -990,6 +990,7 @@
       "style": "menu",
       "native_preset": "menu-gradient",
       "text_regions": [
+        {"ja": "No.", "ru": "№", "rect": [100, 0, 28, 15], "font_size": 14, "minimum_font_size": 13, "align": "right"},
         {
           "ja": "Page",
           "ru": "Страница",

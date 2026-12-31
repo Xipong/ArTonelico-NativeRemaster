@@ -63,6 +63,7 @@ struct State {
     std::vector<Label> labels;
     std::vector<std::uint8_t> ring_annotation_pixels;
     std::vector<std::uint8_t> resistance_pixels;
+    std::vector<std::uint8_t> status_chart_pixels;
     ui::Canvas status_title;
 } state;
 constexpr int system_width=74;
@@ -77,6 +78,16 @@ bool matches_bytes(std::uint32_t a,std::span<const std::uint8_t> bytes) {
     return span(a,bytes.size()) && std::equal(bytes.begin(),bytes.end(),ram_access_range(a,bytes.size()));
 }
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
+// The collection sign is a Days One caption glyph, not a requirement for
+// every bundled PC settings font and its fixed 24-pixel tiles.
+constexpr unsigned numero_index=at1::caption_outline::glyph_count;
+int glyph_index(char32_t c) {
+    if (c >= 32 && c <= 126) return int(c - 32);
+    if (c == U'Ё') return 95;
+    if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
+    if (c == U'№') return int(numero_index);
+    return c == U'ё' ? 160 : -1;
+}
 std::u32string utf8(std::span<const std::uint8_t> b) {
     std::u32string result;
     const auto status=::at1::utf8::decode(
@@ -84,7 +95,7 @@ std::u32string utf8(std::span<const std::uint8_t> b) {
     require(status!=::at1::utf8::Error::encoding,"label UTF-8 scalar encoding");
     require(status==::at1::utf8::Error::none,"label length");
     for (auto c : result) {
-        require(c == U'\n' || (c >= 32 && c <= 126) || (c >= U'А' && c <= U'я') || c == U'Ё' || c == U'ё', "unsupported native label glyph/control");
+        require(c == U'\n' || glyph_index(c)>=0, "unsupported native label glyph/control");
     }
     require(!result.empty() && result.size() <= 120, "label length");
     require(result.front() != U'\n' && result.back() != U'\n' && result.find(U"\n\n") == std::u32string::npos &&
@@ -99,16 +110,10 @@ bool resident(const Binding &b) {
     return !b.guards.empty();
 }
 constexpr int menu_min_ink_width_per_mille = 700;
-int glyph_index(char32_t c) {
-    if (c >= 32 && c <= 126) return int(c - 32);
-    if (c == U'Ё') return 95;
-    if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
-    return c == U'ё' ? 160 : -1;
-}
 std::array<ui::Glyph, at1::caption_outline::glyph_count> pc_font;
 bool pc_glyph(char32_t scalar, ui::Glyph &out) {
     const int index=glyph_index(scalar);
-    if(index<0) return false;
+    if(index<0 || unsigned(index)>=pc_font.size()) return false;
     out=pc_font[unsigned(index)]; return true;
 }
 void prepare_pc_font() {
@@ -1514,7 +1519,66 @@ std::span<const std::uint8_t> localize_resistance_image(const at1_tim2_transfer:
     return state.resistance_pixels;
 }
 
-std::span<const std::uint8_t> localize_battle_annotation_image(const at1_tim2_transfer::RamUpload &payload) {
+// HEROINE_STATUS (status.fp #4): the graph frame, gauge and legends are
+// baked into two adjoining sprites. Localize the original indexed surface
+// before either sprite is sampled; the live graph and numbers are separate.
+std::span<const std::uint8_t> localize_status_chart(const at1_tim2_transfer::RamUpload &payload) {
+    constexpr unsigned size=256;
+    constexpr at1::identity::Hash original{
+        0xca,0xf7,0x41,0x8a,0x19,0x2a,0x66,0xcc,0xdb,0xfd,0x6a,0x5d,0x60,0xbf,0xea,0x1c,
+        0x84,0x78,0x8e,0x2d,0x5e,0x48,0x6c,0x98,0x44,0xed,0xb7,0xef,0xdd,0x67,0x09,0xd5};
+    const auto &layout=payload.value;
+    if(!state.ready || layout.source!=scene_source::ImageSource{at1_texture_manager::heroine_status_descriptor,0,0} ||
+       layout.width!=size || layout.height!=size || payload.bytes!=size*size || !gs::is_eight(layout.format))return {};
+    constexpr std::array<std::uint16_t,20> sprites{
+        58,0,200,114,255,115,56,0,0,0, 58,115,85,235,255,121,171,0,0,0};
+    for(unsigned i=0;i<sprites.size();++i)
+        if(read<std::uint16_t>(0x412810+2*i)!=sprites[i])return {};
+    const auto source=payload.observe();
+    if(at1::identity::sha256(source.pixels)!=original)return {};
+    if(!state.status_chart_pixels.empty())return state.status_chart_pixels;
+
+    // Sample the intact dithered margins on each scanline, preserving the
+    // upper plate's 45-degree cut and the lower plate's horizontal edge.
+    struct Band {unsigned x,y,w,h,margin; int em,align; std::u32string_view text;};
+    constexpr std::array bands{
+        Band{157,95,65,20,222,19,2,U"Рост"},
+        Band{123,115,99,20,222,19,2,U"заряда"},
+        Band{123,152,102,21,122,16,1,U"Защита от GD"},
+        Band{11,208,104,21,9,16,1,U"Гармония"},
+    };
+    std::vector<std::uint8_t> pixels(source.pixels.begin(),source.pixels.end());
+    for(const auto &band:bands) {
+        Label label;
+        label.text=band.text;label.width=int(band.w);label.height=int(band.h);
+        label.preferred=label.minimum=band.em;label.align=band.align;
+        ui::Canvas canvas;
+        if(!outline_a(label,state.faces,canvas,nullptr,CaptionStyle::tint_mask))return {};
+        const auto scale=canvas.raster_scale;
+        const auto coverage=[&](unsigned x,unsigned y) {
+            unsigned sum=0;
+            for(unsigned dy=0;dy<scale;++dy)for(unsigned dx=0;dx<scale;++dx)
+                sum+=canvas.rgba[((y*scale+dy)*band.w+x)*scale+dx]>>24;
+            return sum/(scale*scale);
+        };
+        for(unsigned y=0;y<band.h;++y)for(unsigned x=0;x<band.w;++x) {
+            const auto u=band.x+x,v=band.y+y;
+            const auto margin=band.margin==222 && u+v<254 ? 120u : band.margin;
+            const auto background=source.pixels[v*size+margin+(u&3)];
+            const auto ink=coverage(x,y),shade=x && y>=2 ? coverage(x-1,y-2) : 0u;
+            // Original periwinkle lettering and offset shadow, in the
+            // source CLUT. Leave coverage outside these four bands alone.
+            pixels[v*size+u]=ink>=106 ? 215 : ink>=76 ? 181 : ink>=44 ? 131 : ink>=20 ? 79 :
+                            shade>=76 ? 19 : shade>=32 ? 28 : background;
+        }
+    }
+    state.status_chart_pixels=std::move(pixels);
+    return state.status_chart_pixels;
+}
+
+std::span<const std::uint8_t> localize_annotation_image(const at1_tim2_transfer::RamUpload &payload) {
+    if(payload.value.source.object==at1_texture_manager::heroine_status_descriptor)
+        return localize_status_chart(payload);
     if(payload.value.source.object==at1_texture_manager::battle_effect_descriptor)
         return localize_resistance_image(payload);
     if(payload.value.source.object==at1_texture_manager::battle_ring_descriptor)
@@ -1611,9 +1675,10 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             if (!sizes[em]) continue;
             Face face;
             face.em = em;
-            face.glyphs.reserve(at1::caption_outline::glyph_count);
+            face.glyphs.reserve(numero_index+1);
             for (unsigned i = 0; i < at1::caption_outline::glyph_count; ++i)
                 face.glyphs.push_back(font.rasterize(at1::caption_outline::scalar(i), em));
+            face.glyphs.push_back(font.rasterize(U'№',em));
             faces.push_back(std::move(face));
         }
         // The picker and the character sheet share the translated string, not
@@ -1658,9 +1723,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         };
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
-        stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
+        stats.font_glyphs = state.faces.size() * state.faces.front().glyphs.size();
         stats.prepared = state.labels.size();
-        at1_texture_manager::battle_annotation_paint.store(localize_battle_annotation_image,std::memory_order_release);
+        at1_texture_manager::annotation_paint.store(localize_annotation_image,std::memory_order_release);
         std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; native source sprites own unchanged labels\n", state.labels.size());
         return true;
     } catch (const std::exception &e) { error = e.what(); return false; }

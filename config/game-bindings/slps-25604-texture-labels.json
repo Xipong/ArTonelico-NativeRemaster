@@ -1754,6 +1754,19 @@
     },
     {
       "asset_id": "r2553-m9",
+      "ja": "No.",
+      "rect": [100, 0, 28, 15],
+      "table": "004137cc",
+      "index": 0,
+      "sprite": "004137cc",
+      "sprite_bytes": "2700640000007f000e001c000f00000000000000",
+      "size": [28, 15],
+      "uv": [100, 0, 127, 14],
+      "paint": "tint-mask",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m9",
       "ja": "Page",
       "rect": [
         0,

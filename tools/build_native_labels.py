@@ -80,7 +80,7 @@ UNUSED_TEXTURE_MEMBERS = {
     'res/TIM/battle/A7_RESULT2.tm2.lzr': (7, 'c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3'),
     'res/TIM/battle/A7_RESULT3.tm2.lzr': (8, 'f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c'),
 }
-SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451]
+SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451, 0x2116]
 CAPTION_ROW = struct.Struct('<III6iI')  # preset, layout, sprite, em/minimum/align/pad/width/height, text length
 SUPPORTED_REGION_FIELDS = {'ja', 'ru', 'rect', 'render', 'ui_form_note', 'font_size',
     'minimum_font_size', 'align', 'padding', 'native_preset', 'native_layout'}
@@ -233,7 +233,7 @@ def caption_fields(region, source, asset):
         raise ValueError('native_preset: menu-gradient is required for every bound row')
     text = region.get('render', region.get('ru'))
     if (not isinstance(text, str) or not 1 <= len(text) <= 120 or not text.strip()
-            or not all(32 <= ord(c) <= 126 or 0x410 <= ord(c) <= 0x44f or c in 'Ёё' for c in text)):
+            or not all(ord(c) in SCALARS for c in text)):
         raise ValueError('menu-gradient requires one bounded ASCII/Cyrillic heading')
     preferred = integer(region.get('font_size', 24), 8, 32, 'font_size')
     minimum = integer(region.get('minimum_font_size', 24), 8, preferred, 'minimum_font_size')

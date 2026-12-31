@@ -177,7 +177,7 @@ class CaptionFontTests(unittest.TestCase):
     def test_authored_tint_masks_do_not_change_outlined_captions(self):
         rows = {r['sprite']:r for r in labels.profile()[0]['labels']}
         self.assertEqual({addr for addr,r in rows.items() if r.get('paint') == 'tint-mask'},
-                         {'00411e0c','00411e84','00411de4','00411df8'})
+                         {'00411e0c','00411e84','00411de4','00411df8','004137cc'})
         self.assertEqual(rows['004119e4']['paint'],'status-neutral')
         self.assertEqual(labels.CAPTION_ROLES['tint-mask'],labels.CAPTION_ROLES['status-neutral'])
 
@@ -217,7 +217,9 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],80)
+            self.assertEqual(report['count'],81)
+            self.assertEqual([(r['sprite'],r['render'],r['admitted_extent']) for r in report['labels']
+                              if r['ja']=='No.'],[('004137cc','№',[28,15])])
             # Bank 3 on the collection sheet is legal. The native load below
             # must not reject the entire catalog using CARD_MAGIC's bank count.
             read_sprite=labels.elf_reader(elf.read_bytes(),labels.profile()[0])
@@ -267,6 +269,26 @@ class CaptionFontTests(unittest.TestCase):
             execute('ordinary',payload)
             execute('status',payload,True)
             execute('status-disabled')
+            # The chart labels share an indexed plane with live gauge art;
+            # exercise the upload, not a reconstruction of its source colors.
+            from extract_texture_localization import inventory, indexed_picture
+            panel=next(r for r in inventory(elf,rpk) if r['root_ordinal']==2269 and r['member_ordinal']==4)
+            with Path(rpk).open('rb') as f:
+                f.seek(panel['offset'])
+                _,plane,_=indexed_picture(labels.ar.decompress_lzr(f.read(panel['size']),8<<20))
+            (captures/'status.raw').write_bytes(plane)
+            execute('chart-disabled',capture=True)
+            execute('chart',payload,True)
+            updated=(captures/'chart.raw').read_bytes()
+            self.assertEqual(len(updated),256*256)
+            remaining=bytearray(updated)
+            for x,y,w,h in ((157,95,65,20),(123,115,99,20),(123,152,102,21),(11,208,104,21)):
+                offsets=[256*row+x for row in range(y,y+h)]
+                ink=b''.join(updated[i:i+w] for i in offsets)
+                self.assertGreater(ink.count(215),40)
+                self.assertNotEqual(ink,b''.join(plane[i:i+w] for i in offsets))
+                for i in offsets: remaining[i:i+w]=plane[i:i+w]
+            self.assertEqual(remaining,plane,'changed graph, gauge, percent sign or number artwork')
             execute('map',payload)
             execute('map-disabled')
             execute('config-save',payload,True)

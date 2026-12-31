@@ -10,6 +10,7 @@
 #include "at1_input_prompts.hpp"
 #include "at1_sha256.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_texture_manager.hpp"
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -530,6 +531,40 @@ void map_captions(bool enabled) {
     map_caption(normal,0,8,8,neutral);
 }
 
+void status_chart(bool enabled) {
+    constexpr auto addr=at1_texture_manager::heroine_status_descriptor;
+    constexpr unsigned src=0x1700000,bytes=256*256;
+    const auto root=os::path(os::env("AT1_CAPTION_CAPTURE_DIR"));
+    std::ifstream input(root/"status.raw",std::ios::binary);
+    check(bool(input.read(reinterpret_cast<char*>(g_ram+src),bytes)),"read retail chart");
+    st16(addr+8,0x13);st16(addr+22,256);st16(addr+24,256);st32(addr+96,src);
+    std::string error;
+    check(at1_texture_labels::load_catalog(os::path(os::env("PS2_AT1_NATIVE_LABELS")),
+        at1_texture_label_binding,error),"chart catalog");
+    static std::vector<std::uint8_t> pixels;
+    at1_tim2_transfer::submit=+[](Cpu &,unsigned,const at1_tim2_transfer::Upload &value){
+        check(value.valid() && value.source==scene_source::ImageSource{addr,0,0} && value.format==0x13,
+              "indexed chart material changed");
+        pixels.assign(value.pixels.begin(),value.pixels.end());return true;
+    };
+    Cpu cpu{};
+    const auto before=at1::identity::sha256({g_ram+src,bytes});
+    at1_texture_manager::ensure(cpu,addr,false,0);
+    check(pixels.size()==bytes && at1::identity::sha256({g_ram+src,bytes})==before,"chart changed RAM");
+    if(!enabled) {
+        check(std::equal(pixels.begin(),pixels.end(),g_ram+src),"unselected chart changed");
+        return;
+    }
+    std::ofstream output(root/"chart.raw",std::ios::binary);
+    check(bool(output.write(reinterpret_cast<const char*>(pixels.data()),bytes)),"chart capture");
+    // Even a cached result requires a matching plane and both descriptors.
+    const auto paint=at1_texture_manager::annotation_paint.load();
+    auto payload=at1_texture_manager::image_payload(addr,false,0);
+    check(paint && std::ranges::equal(paint(payload),pixels),"chart cache");
+    g_ram[src]^=1;check(paint(payload).empty(),"changed chart accepted");g_ram[src]^=1;
+    st16(0x412824,57);check(paint(payload).empty(),"changed chart descriptor accepted");
+}
+
 void extra_captions(bool enabled,bool short_page=false) {
     struct Group { unsigned widget, rows, texture; };
     constexpr Group groups[]{
@@ -539,6 +574,8 @@ void extra_captions(bool enabled,bool short_page=false) {
         {0x4219e0,1,39}, {0x422400,1,39}, {0x422b20,1,39}, {0x423c30,1,39},
         {0x4246b0,1,39}, {0x424aa0,1,39}, {0x4257f0,1,39}, {0x425c40,1,39},
         {0x4264e0,1,39}, {0x426990,1,39},
+        {0x423bd0,1,39}, {0x424650,1,39}, {0x424a40,1,39}, {0x425790,1,39},
+        {0x425be0,1,39}, {0x426480,1,39}, {0x426930,1,39},
         {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
         {0x419a60,1,66}, {0x419940,1,67}, {0x4199a0,1,67}, {0x41bfe0,1,57},
         // The three palettes each have two lists sharing the same page, level and total art.
@@ -551,12 +588,12 @@ void extra_captions(bool enabled,bool short_page=false) {
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     st64(0xa7a778,0x3f80000080808080ull);
     st64(sp+48,0x114a70);st64(sp+80,0x118b90);
-    unsigned matched=0;
+    unsigned matched=0,collection_pages=0;
     for (const auto [widget,rows,texture]:groups) for (unsigned i=0;i<rows;++i) {
         const auto sprite=ld32(widget)+i*20;
         const unsigned width=ld16(sprite+10), height=ld16(sprite+12), u=ld16(sprite+2), v=ld16(sprite+4);
         check(ld16(sprite)==texture && ld16(widget+10)==0,"extra retail owner template");
-        const bool full_page=texture==39 && !short_page;
+        const bool full_page=sprite==0x41386c && !short_page;
         const auto list=widget-4*48;
         if(full_page) item_sheet_parent(sp,list);
         st16(widget+8,std::uint16_t(i));st64(sp+40,widget);
@@ -595,7 +632,7 @@ void extra_captions(bool enabled,bool short_page=false) {
             } else {
                 check(!native.paint->bounds,"ordinary caption moved its paint");
                 const auto &image=caption_image(native,width,height);
-                if(texture==33 || texture==57 || texture==67 || widget==0x419a60)
+                if(texture==33 || texture==57 || texture==67 || widget==0x419a60 || sprite==0x4137cc)
                     check_ink_bounds(image,width,height);
                 ink=image.pixels;
             }
@@ -605,10 +642,13 @@ void extra_captions(bool enabled,bool short_page=false) {
             check(native.canvas->tint==at1::native_ui::neutral_tint,"extra caption tint");
             ink=native.canvas->pixels();
         }
-        if (texture==39)
+        if (sprite==0x4137cc)
+            check(native.paint && width==28 && height==15 && ld16(widget+4)+width<ld16(widget+48+4),
+                  "number sign reached the adjoining number");
+        else if (texture==39)
             check(sprite==0x41386c && native.paint && width==44 && height==15 &&
                   ld16(widget+4)+width==ld16(widget+48+4),"page legend reached the adjoining number");
-        unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 :
+        unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : sprite==0x41386c ? 0x775451 :
                        texture==57 ? 0x400c0b : 0xffffff;
         if(texture==33) {
             constexpr unsigned page[]{0x906a64,0x7b6b84,0x847b6b},body[]{0x774c4d,0x5a526b,0x6b5a52};
@@ -633,6 +673,23 @@ void extra_captions(bool enabled,bool short_page=false) {
             st32(owner,list+48);reject();st32(owner,list);
             st16(widget+48+4,208);reject();st16(widget+48+4,209);
             st64(sp+2432,0x2c636c);reject();st64(sp+2432,0x2c6368);
+            // Collection reuses the inventory templates, but the live list
+            // and page index are independently owned by its detail panel.
+            st64(sp+2432,0x2c7dc8);st32(owner+0x70,list);
+            for(unsigned category=0;category<3;++category)for(unsigned page=0;page<ld32(0x890f50+category*4);++page) {
+                if(ld32(0x890f20+16*category+4*page)!=list)continue;
+                st32(owner+0x64,category);st32(owner+0x6c,page);
+                const auto digit=widget+48;
+                if(page==3)st16(digit+8,1);
+                auto collection=draw;
+                check(at1_texture_labels::draw_source(c,at1_texture_label_binding,collection) && collection.paint &&
+                      collection.paint->bounds==native.paint->bounds,"collection page counter gutter");
+                ++collection_pages;
+                st32(owner+0x6c,4);reject();
+                st32(owner+0x6c,page);st32(owner+0x70,list+48);reject();st32(owner+0x70,list);
+                st16(digit+8,page==3 ? 0 : 1);reject();st16(digit+8,0);
+            }
+            st64(sp+2432,0x2c6368);
         }
         auto foreign=draw;
         foreign.texture.image.object+=320;
@@ -642,7 +699,8 @@ void extra_captions(bool enabled,bool short_page=false) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
               "foreign extra UV");
     }
-    check(matched==(enabled ? 53u : 0u),"missing extra caption fixtures");
+    check(matched==(enabled ? 60u : 0u),"missing extra caption fixtures");
+    check(collection_pages==(enabled && !short_page ? 7u : 0u),"missing collection page fixtures");
 }
 }
 int main(int argc,char **argv) {
@@ -677,7 +735,10 @@ int main(int argc,char **argv) {
             check(checkpoint_identity(digest) && identity==digest,"RAM replacement changed an immutable catalog identity");
             return 0;
         }
-        if (mode=="map" || mode=="map-disabled") {
+        if (mode=="chart" || mode=="chart-disabled") {
+            status_chart(mode=="chart");
+            std::cout<<'{';
+        } else if (mode=="map" || mode=="map-disabled") {
             map_captions(mode=="map");
             std::cout<<'{';
         } else if (mode=="config-save" || mode=="config-save-disabled") {
