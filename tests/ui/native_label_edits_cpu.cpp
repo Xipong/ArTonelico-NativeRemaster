@@ -6,7 +6,11 @@
 #include "../fixtures/ee_ram_only.hpp"
 #include "../input/selector_inputs.hpp"
 namespace ps2 {
-namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {return n==0x8260 ? U'A' : 0;} }
+namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {
+    if(n==0xf040)return U' ';
+    if(n>=0xf100 && n<0xf160)return U'Ѐ'+(n-0xf100);
+    return n==0x8260 ? U'A' : 0;
+} }
 }
 using namespace ps2;
 namespace labels=ps2::at1_ui_text;
@@ -19,11 +23,13 @@ template<class F> void owned_failure(F &&draw,const char *message) {
 }
 unsigned submitted{};
 ui::Canvas captured;
+std::shared_ptr<const ui::InkGeometry> submitted_ink;
 std::u32string drawn;
 bool reject_submit=false, allocation_font=false, allocation_submit=false;
 bool submit(ui::Canvas canvas){
     ++submitted;
     if(allocation_submit)throw std::bad_alloc();
+    submitted_ink=canvas.ink;
     captured=ink_reference::raster(canvas);return !reject_submit && ui::valid(canvas);
 }
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
@@ -300,6 +306,53 @@ int main() {try {
             inventory(-1);check(submitted==before+2,"name crossed the stock quantity ink boundary");
             st16(quantity+4,250);
         }
+        // The three decimal slots and the gutter belong to the whole list,
+        // even while this item has only one digit. Use the same retained
+        // row at both ends of the amount range and inspect its submitted ink.
+        st32(0x132af0,0x27bdf780);st32(0x13233c,0x27bdf790);
+        st32(0x58de80,0x644ef0);st8(0x644ef0,42);
+        labels::state.configured=true;labels::state.mode=at1_text::Mode::present;labels::state.font={42};
+        labels::state.static_sources={{source,0}};
+        check(labels::label_renderer.bind(+[](char32_t ch,ui::HighGlyph &tile,int &advance){
+            advance=ch==U' '?24:46;
+            if(ch!=U' ')for(int row=12;row<76;++row)std::fill_n(tile.begin()+row*48+2,18,0xff);
+            return true;
+        },76),"bind inventory test face");
+        labels::label_font=labels::bundled_label_glyph;
+        const auto translated=[&](std::u32string_view text,unsigned split) {
+            labels::Target t;t.source=source;t.original={0x81,0x40,0};
+            for(auto ch:text) {
+                const auto pair=ch==U' '?0xf040:0xf100+(ch-U'Ѐ');
+                t.ordinary.push_back(t.target.size());
+                t.target.insert(t.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+            }
+            t.target.push_back(0);labels::state.targets={t};
+            std::shared_ptr<const ui::InkGeometry> first;
+            for(auto amount:{1,127}) {
+                st32(command+12,amount);st32(quantity+16,amount);
+                const auto count=submitted;
+                inventory(2);
+                check(submitted==count+1 && submitted_ink && (!first || first==submitted_ink) &&
+                      captured.x>=63 && captured.x+int(captured.width)<=250-36-4 &&
+                      captured.y>=16 && captured.y+int(captured.height)<=40 &&
+                      ld32(quantity+16)==unsigned(amount) && ld16(quantity+4)==250,
+                      "inventory name displaced, crossed or refitted to the live quantity");
+                first=submitted_ink;
+                const auto &glyphs=first->glyphs;
+                check(glyphs.size()==text.size()-std::count(text.begin(),text.end(),U' '),"lost inventory glyph");
+                for(unsigned i=0;i<glyphs.size();++i) {
+                    const auto &g=glyphs[i];
+                    check(g.cell_x==(split?12:16)*16 && g.cell_y==g.cell_x &&
+                          g.y==glyphs.front().y+(split && i>=split?12*96*16:0) &&
+                          (!split || i!=split || g.x==glyphs.front().x),
+                          "inventory shrank, split a word or lost its aligned second line");
+                }
+            }
+        };
+        translated(U"Апгрейд",0);
+        translated(U"Подкормка для каменных деревьев",9);
+        translated(U"Трёхполюсный резонансный культиватор",12);
+        labels::state.configured=false;labels::label_font=glyph;
         st64(sp+2216,0x1163f4);
         st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);st16(o+22,0);st16(o+24,0);
     }
