@@ -2,8 +2,7 @@
 
 #include "at1_sha256.hpp"
 #include "stb_truetype.h"
-#include <algorithm>
-#include <cmath>
+#include "ps2/font_raster.hpp"
 #include <cstdint>
 #include <span>
 #ifdef AT1_PC_FONT_SHA256
@@ -46,55 +45,45 @@ inline std::vector<std::uint8_t> read_bundled_face(const std::filesystem::path &
 }
 #endif
 
-using Mask = std::vector<std::uint8_t>;
-
-// Exact circular maximum on the dense alpha grid. Moving from the pole
-// of the disk toward its centre only widens the horizontal chord. Each
-// horizontal offset is merged once per input row, regardless of radius.
-inline Mask dilate(const Mask &ink, int width, int height, int radius) {
-    Mask result(ink.size());
-    Mask chord(width);
-    const auto merge = [](std::span<std::uint8_t> dst, std::span<const std::uint8_t> src) {
-        for (std::size_t x = 0; x < src.size(); ++x)
-            dst[x] = std::max(dst[x], src[x]);
-    };
-    const auto output = [&](int y) { return std::span(result).subspan(std::size_t(y) * width, width); };
-    for (int y = 0; y < height; ++y) {
-        const auto row = std::span(ink).subspan(std::size_t(y) * width, width);
-        std::copy(row.begin(), row.end(), chord.begin());
-        int dx = 0;
-        for (int dy = radius; dy >= 0; --dy) {
-            const int limit = radius * radius - dy * dy;
-            while (dx + 1 < width && (dx + 1) * (dx + 1) <= limit) {
-                ++dx;
-                merge(std::span(chord).subspan(dx), row.first(width - dx));
-                merge(std::span(chord).first(width - dx), row.subspan(dx));
-            }
-            if (y >= dy) merge(output(y - dy), chord);
-            if (dy && y + dy < height) merge(output(y + dy), chord);
-        }
-    }
-    return result;
-}
-
-struct Glyph {
-    int x{}, y{}, advance{};
-    unsigned width{}, height{};
-    Mask alpha;
-};
+using ps2::font::Mask;
+using ps2::font::dilate;
+using ps2::font::Glyph;
 
 class Font {
+    // The consumer provides stb_truetype; do not let it inspect untrusted SFNT
+    // tables. The caller retains the pinned buffer for the lifetime of Font.
+    struct StbFace {
+        stbtt_fontinfo info{};
+        int index(unsigned scalar) const { return stbtt_FindGlyphIndex(&info, int(scalar)); }
+        float scale(unsigned em) const { return stbtt_ScaleForMappingEmToPixels(&info, float(em)); }
+        int advance(int glyph) const {
+            int units = 0;
+            stbtt_GetGlyphHMetrics(&info, glyph, &units, nullptr);
+            return units;
+        }
+        ps2::font::Box box(int glyph, float scale) const {
+            ps2::font::Box b{};
+            stbtt_GetGlyphBitmapBox(&info, glyph, scale, scale, &b.left, &b.top, &b.right, &b.bottom);
+            return b;
+        }
+        void render(int glyph, float scale, int width, int height, std::span<std::uint8_t> dest) const {
+            stbtt_MakeGlyphBitmap(&info, dest.data(), width, height, width, scale, scale, glyph);
+        }
+    };
+    ps2::font::Font<StbFace> font_;
+
 public:
-    // stb_truetype requires trusted bytes. Validate the entire pinned font
-    // before inspecting its SFNT tables and keep those bytes alive while used.
     using Admit = bool (*)(const identity::Hash &);
     explicit Font(std::span<const std::uint8_t> bytes,
-                  Admit admit = [](const identity::Hash &hash) { return hash == font_sha; }) {
-        if (!admit(identity::sha256(bytes)))
-            throw std::runtime_error("caption font identity");
-        if (!stbtt_InitFont(&font_, bytes.data(), 0))
-            throw std::runtime_error("caption font tables");
-    }
+                  Admit admit = [](const identity::Hash &hash) { return hash == font_sha; })
+        : font_([&] {
+            if (!admit || !admit(identity::sha256(bytes)))
+                throw std::runtime_error("caption font identity");
+            StbFace face;
+            if (!stbtt_InitFont(&face.info, bytes.data(), 0))
+                throw std::runtime_error("caption font tables");
+            return face;
+        }(), 128, 192) {}
 
     Glyph rasterize(unsigned codepoint, unsigned em) const {
         if (em < 8 || em > 32) throw std::runtime_error("caption glyph coverage");
@@ -102,47 +91,7 @@ public:
     }
 
     Glyph rasterize_pixels(unsigned codepoint, unsigned em_pixels) const {
-        const int index = stbtt_FindGlyphIndex(&font_, int(codepoint));
-        if (!index || !em_pixels || em_pixels > 128) throw std::runtime_error("font glyph coverage");
-        const float scale = stbtt_ScaleForMappingEmToPixels(&font_, float(em_pixels));
-        int advance = 0;
-        stbtt_GetGlyphHMetrics(&font_, index, &advance, nullptr);
-        Glyph result;
-        result.advance = int(std::lround(float(advance) * scale * 64));
-        if (result.advance <= 0 || result.advance > 192 * 64)
-            throw std::runtime_error("caption glyph advance");
-        if (codepoint == 32 || codepoint == 0x3000) return result;
-
-        int x0, y0, x1, y1;
-        stbtt_GetGlyphBitmapBox(&font_, index, scale, scale, &x0, &y0, &x1, &y1);
-        const int width = x1 - x0, height = y1 - y0;
-        if (std::abs(x0) > 192 || std::abs(y0) > 192 || width < 1 || width > 192 || height < 1 || height > 192)
-            throw std::runtime_error("caption glyph bounds");
-
-        std::vector<std::uint8_t> coverage(std::size_t(width) * height);
-        stbtt_MakeGlyphBitmap(&font_, coverage.data(), width, height, width, scale, scale, index);
-        int left = width, top = height, right = 0, bottom = 0;
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                if (!coverage[std::size_t(y) * width + x]) continue;
-                left = std::min(left, x); top = std::min(top, y);
-                right = std::max(right, x + 1); bottom = std::max(bottom, y + 1);
-            }
-        }
-        if (left >= right || top >= bottom) throw std::runtime_error("caption missing ink");
-        result.x = x0 + left;
-        result.y = y0 + top;
-        result.width = unsigned(right - left);
-        result.height = unsigned(bottom - top);
-        result.alpha.reserve(std::size_t(result.width) * result.height);
-        for (int y = top; y < bottom; ++y) {
-            const auto row = coverage.begin() + std::size_t(y) * width;
-            result.alpha.insert(result.alpha.end(), row + left, row + right);
-        }
-        return result;
+        return font_.rasterize_pixels(codepoint, em_pixels, codepoint == 32 || codepoint == 0x3000);
     }
-
-private:
-    stbtt_fontinfo font_{};
 };
-}
+} // namespace at1::caption_outline

@@ -4,6 +4,8 @@
 
 Пути внутри `upstream/runtime/core/` указывают на закреплённый TurboKurwaTwinEngine. Перед правкой проверьте [границу AT MoE и движка](../AGENTS.md#граница-at-moe-и-turbokurwatwinengine). В соседнем `upstream/runtime/engine/` остаются игровые эффекты AT.
 
+Для текста сначала разделите данные и обработку. В `core/runtime/include/ps2/` находятся декодирование `utf8.hpp`, шаблоны `named_text.hpp`, каталог переводов `localization.hpp`, вёрстка `text_flow.hpp` и растеризация `font_raster.hpp` / `font_gdi.hpp`. Идентификаторы, допустимые символы, шрифтовые профили, коды сценария и размеры окон задаёт AT. В TKTE также находятся декодирование блоков ADX и микширование, обработка портов ввода, хранение очереди команд и растров. Выбор дорожки, действия игрока и состав сцены остаются в AT.
+
 | Симптом / задача | Канонический владелец и ближайшая проверка |
 |---|---|
 | Запуск, настройки, перезапуск игры | [Windows entry](../native/port_launcher.cpp), [Host](../upstream/runtime/host/main.cpp), [Session](../upstream/runtime/host/settings.hpp), [Модель PC Settings](../native/at1_pc_settings_model.hpp), [контракт](ui/settings/native-pc-settings-model.md). [План запуска ≠ PLAYER](testing/portable-validation.md#выбор-сценария) |

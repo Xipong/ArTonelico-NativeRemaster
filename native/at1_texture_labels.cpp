@@ -22,7 +22,7 @@
 #include "at1_sha256.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_ui_layout_data.hpp"
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -92,10 +92,10 @@ int glyph_index(char32_t c) {
 }
 std::u32string utf8(std::span<const std::uint8_t> b) {
     std::u32string result;
-    const auto status=::at1::utf8::decode(
+    const auto status=::ps2::utf8::decode(
         std::string_view(reinterpret_cast<const char*>(b.data()),b.size()),120,result);
-    require(status!=::at1::utf8::Error::encoding,"label UTF-8 scalar encoding");
-    require(status==::at1::utf8::Error::none,"label length");
+    require(status!=::ps2::utf8::Error::encoding,"label UTF-8 scalar encoding");
+    require(status==::ps2::utf8::Error::none,"label length");
     for (auto c : result) {
         require(c == U'\n' || glyph_index(c)>=0, "unsupported native label glyph/control");
     }

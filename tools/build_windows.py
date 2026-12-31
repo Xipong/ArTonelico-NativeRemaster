@@ -107,7 +107,7 @@ EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonel
 EMBEDDED_GAME_DATA = {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']}
 EMBEDDED_ENTRY_SOURCES = (
     'native/port_launcher.cpp', 'native/at1_program_image.hpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
-    'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+    'native/at1_resource_selection.hpp', 'upstream/runtime/core/runtime/include/ps2/utf8.hpp', 'upstream/runtime/core/runtime/include/ps2/named_text.hpp',
     'upstream/runtime/core/runtime/include/ps2/scripted_input.hpp', _NATIVE_SOURCES.PROGRAM_BANK_READER,
     'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
     'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
@@ -584,8 +584,6 @@ def main() -> int:
     sdk = args.sdk_root.resolve(strict=True)
     compiler = sdk / tools.CXX
     compiler_dir = compiler.parent
-    ar = compiler_dir / 'llvm-ar.exe'
-    ranlib = compiler_dir / 'llvm-ranlib.exe'
     cmake = sdk / tools.CMAKE
     ninja = sdk / tools.NINJA
     deps = sdk / tools.DEPS
@@ -595,10 +593,10 @@ def main() -> int:
     for path in (compiler, cmake, ninja, *runtime_dlls):
         if not path.is_file():
             parser.error('missing shared dependency: ' + str(path))
-    if optimization.lto == 'thin':
-        for path in (ar, ranlib):
-            if not path.is_file():
-                parser.error('ThinLTO requires the matching LLVM archive tool: ' + str(path))
+    try:
+        archive_options = optimization.windows_archive_options(compiler, winpath)
+    except FileNotFoundError as error:
+        parser.error(str(error))
     out = Path(os.environ['AGENT_OUT_DIR'])
     build = Path(os.environ['AGENT_OBJ_DIR']) / 'w'
     build.mkdir(parents=True)
@@ -750,8 +748,6 @@ def main() -> int:
                                'sources': vulkan.source_binding(project)}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None
-        if optimization.generate is not None:
-            optimization.generate.mkdir(parents=True, exist_ok=True)
         planning_started = time.monotonic()
         # Keep Ninja-generated object/depfile paths short on the UNC-backed
         # native Windows build route, including temporary output names.
@@ -765,8 +761,7 @@ def main() -> int:
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DAT1_PLAYER_ASSETS=' + winpath(project / 'assets'))
         configure.extend(optimization.cmake_options(profile_snapshot, winpath))
-        if optimization.lto == 'thin':
-            configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
+        configure.extend(archive_options)
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         receipt['mapped_configure'] = configure
         plan = Path(os.environ['AGENT_OBJ_DIR']) / 'plan'

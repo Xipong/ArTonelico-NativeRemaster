@@ -137,7 +137,7 @@ def install(test, port, project, put, json_put):
             adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-                          'at1_audio_codec.hpp', 'at1_audio_trace.hpp',
+                          'at1_audio_trace.hpp',
                           'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
                           'at1_adx_decoder.cpp', 'at1_mono_audio.hpp')})
             if mode == 'audio':

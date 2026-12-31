@@ -81,6 +81,7 @@ MODULES=(
  'native/at1_text_overlay.hpp','native/at1_text_overlay.cpp','native/at1_dialogue_anchor_intent.hpp',
  'native/at1_system_menu.hpp','native/at1_system_menu.cpp','native/at1_texture_labels.hpp','native/at1_texture_labels.cpp',
  'native/at1_caption_outline.hpp','native/stb_truetype.h','upstream/runtime/core/runtime/include/at1_sha256.hpp',
+ 'upstream/runtime/core/runtime/include/ps2/font_raster.hpp',
  'native/at1_item_sheet.hpp','native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
 )
 

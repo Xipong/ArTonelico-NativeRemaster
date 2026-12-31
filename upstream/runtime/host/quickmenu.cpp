@@ -1,5 +1,5 @@
 #include "quickmenu.hpp"
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -12,7 +12,7 @@ GlyphProvider g_font = nullptr;
 bool g_russian = false;
 template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
     for(std::size_t at=0;at<text.size();) {
-        const auto scalar=at1::utf8::next(text,at);
+        const auto scalar=::ps2::utf8::next(text,at);
         visit(scalar.valid?scalar.value:U'?');
         at+=scalar.bytes;
     }
@@ -105,7 +105,7 @@ void draw_note(int window_width, int window_height, std::string_view text, Pictu
         int width=0;
         std::size_t at=0;
         while (at<text.size()) {
-            const auto bytes=at1::utf8::next(text,at).bytes;
+            const auto bytes=::ps2::utf8::next(text,at).bytes;
             const int advance=ui_width(text.substr(at,bytes),divisor);
             if (advance>available-width) break;
             width+=advance;

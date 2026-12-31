@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/audio_codec.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -47,10 +48,10 @@ public:
     std::uint32_t position() const { return state_.position; }
     std::uint64_t rendered_frames() const { return rendered_; }
     std::uint64_t loop_count() const { return loops_; }
-    std::array<std::int32_t, 2> coefficients() const { return coef_; }
+    std::array<std::int32_t, 2> coefficients() const { return {coef_.newest, coef_.older}; }
 private:
     struct State {
-        std::array<std::array<std::int32_t, 2>, 2> history{};
+        std::array<audio::adx::History, 2> history{};
         std::array<std::int16_t, 64> pcm{};
         std::uint32_t position{}, next_block{};
         unsigned cursor{32};
@@ -65,7 +66,7 @@ private:
     Source source_;
     Header header_{};
     State state_{}, loop_state_{};
-    std::array<std::int32_t, 2> coef_{};
+    audio::adx::Coefficients coef_{};
     std::uint64_t rendered_{}, loops_{};
     Status status_{Status::empty};
     const char *error_{"not opened"};

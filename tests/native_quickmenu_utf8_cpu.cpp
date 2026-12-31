@@ -20,7 +20,7 @@ int main() {
         Picture result;
         draw_note(800,480,std::string(notice),result);
         assert(!result.rgba.empty() && result.height==(configured ? 68 : 36));
-        const auto normalized=at1::utf8::sanitize(broken);
+        const auto normalized=::ps2::utf8::sanitize(broken);
         assert(ui_width(broken)==ui_width(normalized));
         Picture malformed,sanitized;
         draw_note(1280,720,broken,malformed);

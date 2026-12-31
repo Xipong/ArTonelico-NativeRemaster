@@ -1,6 +1,6 @@
 #pragma once
 #include "at1_settings_types.hpp"
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "audio_output_device.hpp"
 
 namespace ps2sound {
@@ -18,7 +18,7 @@ inline ps2::at1_system_menu::AudioOutputLabel output_choice_label(const std::vec
     // fall back at paint time; the ordinal still distinguishes outputs.
     std::size_t n=0;
     for(std::size_t at=0;at<exact.size() && n+1<label.name.size();) {
-        const auto scalar=at1::utf8::next(exact,at);
+        const auto scalar=::ps2::utf8::next(exact,at);
         at+=scalar.bytes;
         const auto cp=scalar.value;
         const bool printable=scalar.valid && cp>=32 && !(cp>=0x7f&&cp<=0x9f)

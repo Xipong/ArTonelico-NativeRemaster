@@ -21,8 +21,7 @@ void revoke_gameplay_actions() {
 }
 void suspend_gameplay() {
     // set_focus(false) already retired the desktop owner.
-    for (auto &gate : g_port_gate) gate.suspend();
-    for (auto &buttons : g_pad_buttons) buttons.suppress();
+    host_input::PadPort::suspend_all(g_port_gate, g_pad_buttons);
     revoke_gameplay_actions();
     if (g_controls_capture >= 0) {
         g_controls_capture = -1;
@@ -47,8 +46,7 @@ void rumble(int port) {
 
 void open_pad(int device) {
     host_input::open_controller(g_pads, device, [](int port) {
-        g_connection_gate[port].suspend();
-        g_pad_buttons[port].reset();
+        host_input::PadPort(port, g_port_gate, g_connection_gate, g_pad_buttons).device_changed();
         g_pad_triggers[port] = 0;
     });
 }
@@ -57,8 +55,7 @@ void open_available_pads() { host_input::open_available(g_pads, open_pad); }
 
 bool close_pad(SDL_JoystickID id) {
     return host_input::close_controller(g_pads, id, g_pad_log, [](int port) {
-        g_connection_gate[port].suspend();
-        g_pad_buttons[port].reset();
+        host_input::PadPort(port, g_port_gate, g_connection_gate, g_pad_buttons).device_changed();
         g_pad_triggers[port] = 0;
         g_input_dispatcher.revoke(at1::input::Source::controller, unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller, port);
@@ -74,16 +71,16 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
     const auto id=button?event.cbutton.which:event.caxis.which;
     const int port = host_input::find_port(g_pads, id);
     if (port < 0) return;
-    allowed=allowed && !g_connection_gate[port].blocked();
+    const host_input::PadPort input(port, g_port_gate, g_connection_gate, g_pad_buttons);
     if(button) {
         const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
-        g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
+        input.button(mask, event.type == SDL_CONTROLLERBUTTONDOWN, allowed);
     } else {
         const auto mask=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?kL2:kR2;
         if(event.caxis.value>host_input::trigger_threshold)g_pad_triggers[port]|=mask;else g_pad_triggers[port]&=~mask;
     }
     const auto held=g_pad_buttons[port].held();
-    if(allowed && !g_port_gate[port].blocked())
+    if(input.accepts_events(allowed))
         g_input_dispatcher.controller(unsigned(port), std::uint16_t(held | g_pad_triggers[port]), event.common.timestamp);
 }
 
@@ -102,38 +99,27 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
 void poll_port(int port) {
     auto *pad = g_pads[port];
     const bool game_allowed = g_controls_capture<0 && (g_desktop.focused() || scripted_pads());
-    ps2::PadSample sample;
-    auto &[rx, ry, lx, ly] = sample.axes;
-    auto &pressed = sample.buttons;
-    if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
-    const auto controller = host_input::sample_controller(
-        pad, g_connection_gate[port], g_pad_buttons[port], game_allowed && !g_port_gate[port].blocked(),
-        ps2::frames_run(), at1_host_input::pad_mask, axis,
-        [](int value, std::uint16_t) { return host_input::linear_pressure(value); },
-        sample, {kL2, sample.l2}, {kR2, sample.r2});
-    if (!controller.ready) g_pad_triggers[port] = 0;
-    // Real devices do not control the game behind another application. The
-    // explicit scripted-controller test retains its documented background mode.
-    if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry))) {
-        // The neutral event can be lost while unfocused or owned by Controls.
-        // Re-arm stick hints only once a physical poll has released the gate.
-        if (port == 0 && !g_port_gate[0].blocked()) g_input_activity.rearm_motion();
-        sample = {};
-    } else {
-        rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
-    }
+    const host_input::PadPort input(port, g_port_gate, g_connection_gate, g_pad_buttons);
+    const auto controller = [&](auto &connection, auto &buttons, bool allowed, ps2::PadSample &sample) {
+        return host_input::sample_controller(pad, connection, buttons, allowed,
+            ps2::frames_run(), at1_host_input::pad_mask, axis,
+            [](int value, std::uint16_t) { return host_input::linear_pressure(value); },
+            sample, {kL2, sample.l2}, {kR2, sample.r2});
+    };
+    const auto result = input.poll(pad != nullptr, game_allowed, read_keyboard, controller);
+    if (!result.controller_ready) g_pad_triggers[port] = 0;
+    if (port == 0 && result.rearmed) g_input_activity.rearm_motion();
+    if (result.delivered) rumble(port);
     // Reconcile missed device events through the same
     // action producer. Keyboard and pointer own separate contributions.
-    const bool admitted=game_allowed && !g_port_gate[port].blocked();
-    if(controller.ready && admitted) {
-        g_pad_triggers[port]=controller.buttons&(kL2|kR2);
-        g_input_dispatcher.controller(unsigned(port),controller.buttons,SDL_GetTicks());
+    if (result.controller_ready && (result.delivered || result.rearmed)) {
+        g_pad_triggers[port] = result.physical & (kL2 | kR2);
+        g_input_dispatcher.controller(unsigned(port), result.physical, SDL_GetTicks());
     } else {
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
-    sample.connected = port == 0 || pad;
-    ps2::publish_pad(port, sample);
-    if (g_pad_log) host_input::log_pad(port, sample);
+    ps2::publish_pad(port, result.sample);
+    if (g_pad_log) host_input::log_pad(port, result.sample);
 }
 
 void drain_native_actions() {
