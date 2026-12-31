@@ -1593,7 +1593,9 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
-    if(!encounter_native_bound_ || encounter_movie() || (enabled_ && !active_frame_) ||
+    // The verified footer also runs without an installed window HUD (classic
+    // scene, replay or offscreen). Only Hor+ depends on the active wide frame.
+    if(encounter_movie() || (enabled_ && !active_frame_) ||
        !(scale>0.f && scale<=1.f) || x!=origin || c.r[31].d[0]!=0x1163f4)
         return x;
     const auto footer=field_footer(sp);
