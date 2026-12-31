@@ -8,6 +8,7 @@ SourceCommands g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 
 std::vector<std::uint32_t> g_arena;
+CaptionArena g_caption_arena;
 
 std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, kParamStride / 4> record{};
@@ -220,7 +221,7 @@ void flush_all() {
     reset_batch();
 }
 
-void ensure_capacity() {
+bool ensure_capacity() {
     const auto grow=[](At1VkBuffer &buffer,std::uint64_t &size,std::uint64_t bytes,At1VkBufferUsage usage) {
         if (bytes<=size) return false;
         const auto capacity=std::max(size*2,bytes);
@@ -230,15 +231,17 @@ void ensure_capacity() {
         return true;
     };
     constexpr std::uint64_t block=4u<<20;
-    const auto data_bytes=(std::max<std::uint64_t>(g_arena.size()*4,16)+block-1)&~(block-1);
+    const auto words=g_arena.size()+g_caption_arena.pending_words();
+    const auto data_bytes=(std::max<std::uint64_t>(words*4,16)+block-1)&~(block-1);
     const auto param_bytes=std::max<std::uint64_t>(g_param_records.size()*kParamStride,64*1024);
     const bool data_changed=grow(g_data,g_data_size,data_bytes,At1VkBufferUsage_Storage);
     const bool params_changed=grow(g_params,g_params_size,param_bytes,At1VkBufferUsage_Uniform);
-    if (!data_changed && !params_changed && g_group) return;
+    if (!data_changed && !params_changed && g_group) return false;
     const auto next=bind_group(g_layout,{buffer_binding(2,g_params,kParamStride),
                                          buffer_binding(3,g_data),buffer_binding(6,g_cache)});
     if (!next) initialization_failure("Cannot bind native canvas buffers");
     if (const auto previous=std::exchange(g_group,next)) at1VkDescriptorSetRelease(previous);
+    return data_changed;
 }
 
 const material_program::Program &compiled_material(const MaterialState &state,std::uint64_t attr,
@@ -334,10 +337,14 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
     const auto count=width*canvas.height;
-    const auto payload=canvas.ink || canvas.glyph_mode ? std::span<const std::uint32_t>(glyph_words) : canvas.pixels();
     const auto pixels=static_cast<std::uint32_t>(g_arena.size());
-    g_arena.insert(g_arena.end(),payload.begin(),payload.end());
-    g_arena.push_back(0); // Keep the trailing word available to the canvas shader.
+    if(canvas.caption) {
+        g_caption_arena.record(g_param_records.size(),canvas.caption);
+    } else {
+        const auto payload=canvas.ink || canvas.glyph_mode ? std::span<const std::uint32_t>(glyph_words) : canvas.pixels();
+        g_arena.insert(g_arena.end(),payload.begin(),payload.end());
+        g_arena.push_back(0); // Keep the trailing word available to the canvas shader.
+    }
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
         canvas.raster_scale, canvas.ink ? 9u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),

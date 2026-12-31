@@ -436,7 +436,12 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     if(source_work && source_stage!=SourceStage::uploaded && device_work) {
         report_source_memory();
         g_outline_atlas.upload(g_device,g_cache);
-        ensure_capacity();
+        const bool replaced=ensure_capacity();
+        g_caption_arena.upload(g_data_size/4,g_arena.size(),replaced,g_param_records,
+            [](std::size_t offset,const auto &pixels) {
+                wt::write(g_device,g_data,offset*4,pixels.data(),pixels.size()*4);
+                source_recording_stats.canvas_upload_bytes+=pixels.size()*4;
+            });
         if (!g_arena.empty()) wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
         // Rows and arena remain in host ownership until a physical recording
         // actually needs them. A CPU-only prefix cannot read these buffers.
@@ -509,6 +514,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         ++g_serial;
         g_param_records.clear();
         g_arena.clear();
+        g_caption_arena.finish();
         source_stage=SourceStage::unprepared;
     }
     if(gpu_work) {

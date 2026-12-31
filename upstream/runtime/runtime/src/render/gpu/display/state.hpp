@@ -4,6 +4,7 @@
 // Source recording, submission and presentation retain their original ownership.
 
 #include "at1_scene_epoch.hpp"
+#include "caption_arena.hpp"
 #include "at1_field_camera.hpp"
 #include "../sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
@@ -293,6 +294,7 @@ struct SourceCommands {
 extern SourceCommands g_commands;
 extern std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 extern std::vector<std::uint32_t> g_arena;
+extern CaptionArena g_caption_arena;
 
 namespace owned_image=hw::native_image;
 
@@ -493,7 +495,7 @@ void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn 
 
 At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage);
 
-void ensure_capacity();
+bool ensure_capacity(); // true when the canvas storage buffer was replaced
 
 inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=UINT64_MAX) {
     return {slot,buffer,0,size,nullptr,nullptr};

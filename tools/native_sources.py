@@ -83,7 +83,7 @@ RUNTIME_PREFIX = 'upstream/runtime/'
 HD_RUNTIME = (
     *('runtime/src/render/gpu/' + name for name in (
         'at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp',
-        'display/state.hpp')),
+        'display/state.hpp', 'display/caption_arena.hpp')),
     *('core/runtime/src/render/gpu/' + name for name in (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
         'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
