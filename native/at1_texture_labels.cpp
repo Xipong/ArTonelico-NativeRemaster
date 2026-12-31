@@ -880,9 +880,14 @@ const auto &result_images() {
         for(unsigned i=0;i<name_slots.size();++i)
             out[i]=prepare(at1::battle_names::names[i],name_slots[i],CaptionStyle::result_name);
         out[name_slots.size()]=prepare(recovery_text,recovery_slot,CaptionStyle::result_recovery);
-        for(unsigned i=0;i<captions.size();++i)
-            out[name_slots.size()+1+i]=prepare(captions[i].text,captions[i].slot,
+        for(unsigned i=0;i<captions.size();++i) {
+            auto ink=captions[i].slot;
+            // The separate grade digit begins inside the label's last few
+            // columns. Leave those texels transparent, keeping the 50px UV.
+            if(captions[i].panel==Panel::grades)ink.width-=6;
+            out[name_slots.size()+1+i]=prepare(captions[i].text,ink,
                 captions[i].panel==Panel::title ? CaptionStyle::heading : CaptionStyle::result_name);
+        }
         return out;
     }();
     return images;
@@ -1773,7 +1778,7 @@ static bool live_status_stat(const Cpu &c,unsigned sp,unsigned widget,unsigned s
         read<unsigned>(widget+4)==0x009c000b;
 }
 
-static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
+static bool draw_prepared(Cpu &live, Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
                          screen_source::Draw &draw) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
     prepare_catalog(b);
@@ -1830,9 +1835,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         const auto width=ps2::load<std::uint16_t>(original->bytes.data()+10);
         const auto height=ps2::load<std::uint16_t>(original->bytes.data()+12);
         const auto paint=original->paint;
-        // Partial captions require a separate original-art draw from the System owner.
-        if (paint==CaptionStyle::save_empty || original->preserve_top) return false;
-        const bool fixed_source=paint==CaptionStyle::system_option;
+        if (paint==CaptionStyle::save_empty) return false;
+        const bool fixed_source=paint==CaptionStyle::system_option || original->preserve_top;
         if (original->resident_ink || fixed_source || paint==CaptionStyle::status_gradient || paint==CaptionStyle::formation ||
             paint==CaptionStyle::shop_category) {
             const scene_source::ImageSource image{0xadeae0u+unsigned(texture)*320u,0,0};
@@ -1908,13 +1912,28 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         constexpr std::uint64_t menu_caption_image=0xca13000000000000ull;
         const scene_source::ImageSource source{menu_caption_image|sprite,0,0};
         const auto &image=*row->source_image;
-        if (row->layout || row->width!=original_width) {
+        if (row->layout || row->width!=original_width || row->preserve_top) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
-            if (fx<0 || fy<0 || fx+ink_width>65535 || fy+ink_height>65535) return false;
+            const auto ink_y=fy+row->preserve_top*16;
+            if (fx<0 || ink_y<0 || fx+ink_width>65535 || ink_y+ink_height>65535) return false;
+            // The field menu can still publish the retail list directly,
+            // without prepare_root_scene. Keep the original logo in this
+            // FIFO slot and apply the same System paint to the lower band.
+            if(row->preserve_top) {
+                const auto submit=screen_source::submit.load(std::memory_order_acquire);
+                if(!submit)return false;
+                auto logo=draw;
+                logo.vertices[1].y=unsigned(ink_y);
+                logo.vertices[1].v=draw.vertices[0].v+row->preserve_top*16;
+                logo.material.second_context=logo.context!=0;
+                require(submit(live,logo),"Native System artwork submission failed");
+                draw.vertices[0].y=logo.vertices[1].y;
+                draw.vertices[0].v=logo.vertices[1].v;
+            }
             require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.raster_scale(),ink_height*image.raster_scale()},draw),
                     "Native menu title exceeds its resident image");
-            draw.paint->bounds=std::array<unsigned,4>{unsigned(fx),unsigned(fy),
-                unsigned(fx)+ink_width,unsigned(fy)+ink_height};
+            draw.paint->bounds=std::array<unsigned,4>{unsigned(fx),unsigned(ink_y),
+                unsigned(fx)+ink_width,unsigned(ink_y)+ink_height};
         } else {
             require(at1_caption_image::paint(c,image,source,
                 read<std::uint16_t>(sprite+2),read<std::uint16_t>(sprite+4),draw),
@@ -2005,7 +2024,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
     const unsigned seam=read<std::uint32_t>(unsigned(widget)+12)?0x116690:0x118b58;
     source.r[31].d[0]=seam;
-    if(!draw_prepared(source,b,seam,unsigned(sprite),draw))return false;
+    if(!draw_prepared(c,source,b,seam,unsigned(sprite),draw))return false;
     ++stats.submitted;
     return true;
 }

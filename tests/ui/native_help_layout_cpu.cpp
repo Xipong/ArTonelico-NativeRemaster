@@ -141,8 +141,10 @@ int main(int argc,char **argv) {try {
             const bool battle=list==0x41be30;
             for(unsigned row=0;row<4;++row) {
                 const auto w=list+(battle?16+row*8:46+row*7)*48;
-                st32(w+24,0x9b5a38);st32(w+48+16,row?12:3);
-                label(w,ld16(w+48+4)-(row?24:12)-4,false,false,battle?0x31d164:0x2cbb08);
+                constexpr int costs[]={-3,12,3,-12};
+                constexpr unsigned widths[]={24,24,12,36};
+                st32(w+24,0x9b5a38);st32(w+48+16,static_cast<unsigned>(costs[row]));
+                label(w,ld16(w+48+4)-widths[row]-4,false,false,battle?0x31d164:0x2cbb08);
             }
         }
         constexpr unsigned table=0x41e110;

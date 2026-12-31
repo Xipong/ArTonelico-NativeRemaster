@@ -261,11 +261,36 @@ void config_save_captions(bool enabled) {
         check(band.width==127 && band.preserve_top==36,"System mode logo would be cropped");
     }
     Cpu cpu{};
+    // The field menu can use the original widget path instead of the
+    // native System page. It must submit the logo and keep only the band
+    // in the translated draw, with the original tint and 12.4 positions.
+    static std::vector<screen_source::Draw> artwork;
+    const auto previous=screen_source::submit.exchange(+[](Cpu &,const screen_source::Draw &draw){
+        artwork.push_back(draw);return true;
+    });
+    st64(sp+40,0x42d3b0);st64(0xa7a778,0x3f80000040808080ull);
+    cpu.r[16].d[0]=context;cpu.r[17].d[0]=stereo;cpu.r[18].d[0]=109;cpu.r[23].d[0]=context;
+    cpu.r[22].d[0]=1728*16+3;cpu.r[30].d[0]=1824*16+7;
+    cpu.r[28].d[0]=at1_texture_label_binding.global_pointer;cpu.r[29].d[0]=sp;
     for(unsigned top:{0u,35u,36u,37u}) {
         screen_source::Draw draw;
         draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0u+109u*320u,0,0};
         draw.vertices[0]={x,y+top*16,1,0x40808080u,8,top*16+8};
         draw.vertices[1]={x+127*16,y+62*16,1,0x40808080u,127*16+8,62*16+8};
+        auto retail=draw;
+        const bool split=enabled && top==0;
+        check(at1_texture_labels::draw_source(cpu,at1_texture_label_binding,retail)==split &&
+              bool(retail.paint)==split && artwork.size()==unsigned(split),"field System mode caption missing");
+        if(split) {
+            const auto &logo=artwork.front();
+            check(!logo.paint && logo.texture==draw.texture && logo.vertices[0]==draw.vertices[0] &&
+                  logo.vertices[1].y==y+36*16 && logo.vertices[1].v==36*16+8 &&
+                  logo.vertices[1].rgba==0x40808080u,"field System logo changed");
+            check(retail.vertices[0].y==logo.vertices[1].y && retail.vertices[0].v==logo.vertices[1].v &&
+                  retail.vertices[1]==draw.vertices[1] && retail.paint->bounds==std::array<unsigned,4>{x,y+36*16,x+127*16,y+62*16},
+                  "field System mode label geometry drift");
+            artwork.clear();
+        }
         const bool ok=enabled && top==36;
         check(at1_texture_labels::draw_system_source(cpu,stereo,draw)==ok && bool(draw.paint)==ok,
               "System mode caption must only own the lower band");
@@ -278,6 +303,7 @@ void config_save_captions(bool enabled) {
             check(std::find(pixels.begin(),pixels.end(),0x80ffffffu)!=pixels.end(),"missing System mode text");
         }
     }
+    screen_source::submit=previous;
     submitted=translated;
     original=std::size(widgets)-translated;
 }

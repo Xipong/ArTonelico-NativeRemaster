@@ -222,18 +222,20 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
                 return flow::Box{(ld32(strip+16)-left-4)*16,18*16,18*16,18*16,0};
         }
         unsigned inset=0;
-        if(ld32(peer)==0x40ce90 && ld32(peer+12)==20 && ld32(peer+16)<=127) {
+        if(ld32(peer)==0x40ce90 && ld32(peer+12)==20) {
+            const auto amount=static_cast<std::int32_t>(ld32(peer+16));
+            if(amount < -128 || amount > 127)return {};
             if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
                span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
                ld16(peer+6)==ld16(w+6)+1) {
                 constexpr unsigned table=0x41e110,first=table+6*48;
                 const auto list=ld32(sp+2232);
-                if(!span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
+                if(amount<0 || !span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
                    ld32(list+20)!=4 || w<first || (w-first)%(4*48) || (w-first)/(4*48)>=6)return {};
             } else if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
-            // Both Type-20 amounts use a 12px digit pitch plus a 4px gap.
-            const auto count=ld32(peer+16);
-            inset=4+12*(count<10?1:count<100?2:3);
+            // A song discount occupies a sign slot as well as the digits.
+            const auto count=amount<0?-amount:amount;
+            inset=4+12*((amount<0)+(count<10?1:count<100?2:3));
         } else if(ld32(sp+2216)==0x1163f4 && ld32(peer)==0x4138e4 && !ld32(peer+12) &&
                   ld16(peer+6)+1==ld16(w+6)) {
             // Only the compact plates share a baseline with their stars.
