@@ -5,6 +5,7 @@
 #include "native_text_overlay_test.cpp"
 #undef main
 #include "at1_name_text.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_resource_selection.hpp"
 #include <map>
 #include <chrono>
@@ -23,7 +24,15 @@ std::vector<LoadSegment> load_elf(const Bytes &elf) {
         check(s.size<=s.mem&&std::uint64_t(s.off)+s.size<=elf.size()&&span(s.va,s.mem),"ELF PT_LOAD bounds");
         std::copy(elf.begin()+s.off,elf.begin()+s.off+s.size,g_ram+s.va);segments.push_back(s);
     }
-    check(!segments.empty(),"ELF PT_LOAD absent");return segments;
+    check(segments.size()==1,"SLPS program load count");
+    const auto &load=segments.front();
+    const ps2::RetailElf source(elf);
+    const auto bytes=source.initialized();
+    check(word(elf,24)==ps2::RetailElf::entry_point && load.va==ps2::RetailElf::guest_base &&
+          load.mem==ps2::RetailElf::memory_size && bytes.size()==load.size &&
+          bytes.data()==elf.data()+load.off && std::equal(bytes.begin(),bytes.end(),g_ram+load.va),
+          "prelinked entry, initializers and zero tail match original program headers");
+    return segments;
 }
 auto japanese_crystal_case(const Bytes &elf,const std::filesystem::path &manifest) {
     namespace selection=at1::resource_selection;

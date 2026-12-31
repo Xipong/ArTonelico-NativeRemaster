@@ -135,6 +135,7 @@ namespace {
 bool boot_started = false;
 struct InstalledRestart {
     disc::AssetBytes image;
+    ee::Region initial;
     std::string program;
     std::optional<disc::Entry> entry;
     std::vector<at1_ui_text::CrystalHelp> help;
@@ -511,7 +512,7 @@ struct Boot {
         }
         return true;
     }
-    void prepare_image(std::span<const ee::Segment> segments) const {
+    void prepare_image(std::span<const ee::Region> segments) const {
         reset_native_input();
         at1_scene_capture::retire_for_guest_reset();
         at1_desktop_pointer::session().cancel();
@@ -521,7 +522,7 @@ struct Boot {
         // can require a capture from the retiring graphics timeline.
         if (replacing) ram_overwrite(0, kRamSize);
         else for (const auto &segment : segments)
-            if (!segment.scratch) ram_overwrite(segment.at, std::max(segment.filesz, segment.memsz));
+            if (!segment.scratch) ram_overwrite(segment.at, segment.extent());
         retire_native_timeline(true);
         if (replacing) {
             fill_ram(0, 0, kRamSize);
@@ -558,7 +559,21 @@ struct Boot {
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
     }
 };
+
+// The AOT program is linked for this placement. Headers, symbol tables and
+// disc padding remain file data, not a second source of execution policy.
+ee::Region initial_region(const RetailElf &retail) {
+    return {RetailElf::guest_base, retail.initialized(), RetailElf::memory_size, false};
+}
+ee::Program linked_program(const ee::Region &region) {
+    return {RetailElf::entry_point, {&region, 1}};
+}
 } // namespace
+
+bool load_installed_program(const RetailElf &retail, std::uint32_t &entry) {
+    const auto region = initial_region(retail);
+    return !region.initial.empty() && install_program(linked_program(region), entry, Boot{});
+}
 
 bool arm_installed_restart(const RetailElf &retail, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
@@ -577,7 +592,7 @@ bool arm_installed_restart(const RetailElf &retail, const std::string &program) 
             return false;
         }
     }
-    installed_restart = {std::move(image), program, entry, std::move(help)};
+    installed_restart = {std::move(image), initial_region(retail), program, entry, std::move(help)};
     return true;
 }
 
@@ -608,7 +623,7 @@ static void restart_installed_machine() {
     if (installed_restart.entry->mount != disc::mount_revision() ||
         installed_restart.image != disc::program_image())
         throw std::runtime_error("installed restart lost its authenticated source");
-    replace_process(*installed_restart.image, {installed_restart.program}, Boot{true});
+    replace_process(linked_program(installed_restart.initial), {installed_restart.program}, Boot{true});
 }
 
 namespace {

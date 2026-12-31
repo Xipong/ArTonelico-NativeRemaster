@@ -139,7 +139,7 @@ static int run_game(int argc, char **argv) {
             retail_elf.emplace(*boot_bytes);
         }
         std::uint32_t entry = 0;
-        if (!ps2::load_elf(retail_elf->bytes(), entry)) {
+        if (!ps2::load_installed_program(*retail_elf, entry)) {
             std::fputs("cannot load installed program image\n", stderr);
             return 1;
         }
@@ -227,7 +227,7 @@ static int run_game(int argc, char **argv) {
         if (const int error = load_boot()) return error;
 #ifdef _WIN32
         if (overlap_mount && ps2::at1_text::requested()) {
-            // Install only after checked load_elf: publishing earlier would
+            // Install only after checked program load: publishing earlier would
             // arm the warm-reload refusal against our own first ELF.
             try { text_prepare = std::async(std::launch::async, bind_text); }
             catch (const std::system_error &) {}
