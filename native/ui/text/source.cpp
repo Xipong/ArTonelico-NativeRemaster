@@ -275,6 +275,34 @@ void save_slot_glyph(Cpu &c) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
+void apply_japanese_crystal_help(std::span<const std::uint8_t> elf) {
+    if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
+    // Retail labels both as equipment. Keep the table, pointer and authenticated
+    // source untouched; the shorter CP932 strings fit their original slots.
+    const auto correct=[&](unsigned crystal,const auto &text) {
+        constexpr auto bias=RetailElf::guest_base-RetailElf::file_offset;
+        const auto row=crystal_row(crystal);
+        const auto source=word(elf,row-bias+64);
+        if(!RetailElf::contains_initialized(source,sizeof text) ||
+           !equal(row,elf.subspan(row-bias,68)) ||
+           indexed_row(state.static_sources,source)!=state.targets.size())return;
+        const auto bytes=elf.subspan(source-bias,RetailElf::initialized_size-(source-RetailElf::guest_base));
+        const auto end=std::find(bytes.begin(),bytes.end(),0);
+        if(end==bytes.end())return;
+        const auto original=bytes.first(std::size_t(end-bytes.begin())+1);
+        if(original.size()<sizeof text || !equal(source,original))return;
+        copy_to_ram(source,text,sizeof text);
+    };
+    // 【赤魔法用】 赤魔法のＧＤを３０下げる。
+    correct(319,"\x81\x79\x90\xd4\x96\x82\x96\x40\x97\x70\x81\x7a" "CR"
+                "\x90\xd4\x96\x82\x96\x40\x82\xcc\x82\x66\x82\x63\x82\xf0"
+                "\x82\x52\x82\x4f\x89\xba\x82\xb0\x82\xe9\x81\x42");
+    // 【青魔法用】 青魔法の効果を２００％増加。
+    correct(339,"\x81\x79\x90\xc2\x96\x82\x96\x40\x97\x70\x81\x7a" "CR"
+                "\x90\xc2\x96\x82\x96\x40\x82\xcc\x8c\xf8\x89\xca\x82\xf0"
+                "\x82\x51\x82\x4f\x82\x4f\x81\x93\x91\x9d\x89\xc1\x81\x42");
+}
+
 // Disjoint half-open spans including the terminator. Only the predecessor
 // and successor can overlap, even when the new span contains a whole row.
 static bool overlaps_external(std::uint32_t begin,std::size_t size) {

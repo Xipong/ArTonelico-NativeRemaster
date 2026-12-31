@@ -113,6 +113,15 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         (out/'native-result.txt').write_text(native.stdout + native.stderr, encoding='utf-8')
         self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
         cases = [json.loads(line) for line in native.stdout.splitlines() if line.startswith('{')]
+        stock = {case['index']: bytes.fromhex(case['hex']).decode('cp932')
+                 for case in cases if case['case'] == 'japanese_crystal'}
+        self.assertEqual(stock, {319: '【赤魔法用】CR赤魔法のＧＤを３０下げる。',
+                                 339: '【青魔法用】CR青魔法の効果を２００％増加。'})
+        pairs = ui.font_pairs(elf)
+        for text in stock.values():
+            # The stock detail card has seven full-width cells per row, three rows.
+            self.assertLessEqual(sum((len(line)+6)//7 for line in text.split('CR')), 3)
+            self.assertTrue(all(c.encode('cp932') in pairs for c in text.replace('CR', '')))
         pools = [case for case in cases if case['case'] == 'campaign_shared_pool']
         self.assertEqual(len(pools), 1)
         pool = pools[0]

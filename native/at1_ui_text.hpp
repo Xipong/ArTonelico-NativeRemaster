@@ -91,6 +91,9 @@ struct ColdNameRow {
 };
 std::optional<ColdNameRow> cold_name_row(std::uint32_t source);
 bool publish(std::uint32_t guest_base, std::string &error);
+// Apply stock-language errata to a newly installed or restored guest image.
+// The borrowed image is the authenticated, immutable installed restart source.
+void apply_japanese_crystal_help(std::span<const std::uint8_t> installed_elf);
 bool state_requires_cold_boot();
 // Read-only trigger for the parent's early shared-heap allocation. Only the two
 // entry seams are considered; no write/implicit allocation is performed here.

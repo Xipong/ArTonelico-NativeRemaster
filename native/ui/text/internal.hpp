@@ -149,6 +149,7 @@ inline constexpr CraftingHeadingEdge crafting_headings[]={
     {0xa5fef8,0x31f474,0x31f6fc,0x426d50,1100},
     {0xa5ff18,0x31fdd0,0x31fdf4,0x427f20,436},
 };
+constexpr unsigned crystal_row(unsigned index) { return 0x7056c8+68*index; }
 inline constexpr unsigned pickup_money=0xa0b260, pickup_topic=0xa105d8,
     pickup_delivery=0xa3c700;
 inline constexpr std::array<unsigned,4> procurement_formats{0xa3c538,0xa3c590,0xa3c5e0,0xa3c630};

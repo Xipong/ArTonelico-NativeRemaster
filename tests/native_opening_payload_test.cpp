@@ -24,6 +24,24 @@ std::vector<LoadSegment> load_elf(const Bytes &elf) {
     }
     check(!segments.empty(),"ELF PT_LOAD absent");return segments;
 }
+void japanese_crystal_case(const Bytes &elf) {
+    constexpr unsigned base=0x7056c8;
+    auto description=[](unsigned index){return ld32(base+68*index+64);};
+    const auto diamond=description(319),sphere=description(339);
+    // Do not redirect a changed descriptor or overwrite a non-stock string.
+    st16(base+68*319+12,3);
+    st8(sphere,0);
+    at1_ui_text::apply_japanese_crystal_help(elf);
+    check(!ld8(sphere)&&ld8(diamond+2)==elf[diamond+2-0xff000],"crystal source drift");
+    load_elf(elf);
+    at1_ui_text::apply_japanese_crystal_help(elf);
+    for(auto i:{319u,339u}) {
+        const auto p=description(i);
+        std::printf("{\"case\":\"japanese_crystal\",\"index\":%u,\"hex\":\"",i);
+        for(unsigned j=0;j<64 && ld8(p+j);++j)std::printf("%02x",unsigned(ld8(p+j)));
+        std::puts("\"}");
+    }
+}
 std::uint32_t va_for(const std::vector<LoadSegment> &segments,std::uint32_t off,std::uint32_t size){
     unsigned hits=0;std::uint32_t va=0;
     for(const auto &s:segments)if(off>=s.off&&std::uint64_t(off)+size<=std::uint64_t(s.off)+s.size){++hits;va=s.va+off-s.off;}
@@ -279,7 +297,9 @@ int main(int argc,char **argv){try{
         std::cout<<"{\"case\":\"checksum_refused\",\"pass\":true}\n";return 0;
     }
     check(mode=="full"||campaign, "unknown mode");check(admitted,why.c_str());
-    auto elf=read_file(std::filesystem::u8path(argv[4]),16u<<20);auto segments=load_elf(elf);Cpu c{};baseline(c);
+    auto elf=read_file(std::filesystem::u8path(argv[4]),16u<<20);
+    if(mode=="campaign-pool") {load_elf(elf);japanese_crystal_case(elf);}
+    auto segments=load_elf(elf);Cpu c{};baseline(c);
     check(guest_binding(c)&&equal_guest(0x644ef0,config.font),"actual ELF guest binding");
     check(config.targets.size()==std::size_t(dialogues)+choices&&config.proportional&&config.virtual_ascii,"full story target/provider admission");
     auto ui=read_file(std::filesystem::u8path(argv[3]),32u<<20);auto story_bytes=config.blob.size();
@@ -300,6 +320,8 @@ int main(int argc,char **argv){try{
           std::find(glyphs.begin(),glyphs.end(),U'№')!=glyphs.end(),"UI prewarm glyph domain drift");
     check(at1_ui_text::counters().deferred_templates==ui_templates&&state_requires_cold_boot(),"UI deferred template/cold gate");
     if(mode=="campaign-pool"){
+        // All admitted rows must still match their original Japanese sources.
+        at1_ui_text::apply_japanese_crystal_help(elf);
         campaign_pool_case(c,ui,segments,ui_rows,story_bytes,config.blob.size()-before_names);
         return 0;
     }

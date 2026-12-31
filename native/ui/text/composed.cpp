@@ -554,7 +554,7 @@ bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
         const auto id=c.r[6].w[0];
         if(item<226 || item>=566 || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
            !equal(fmt,Bytes{'I','M','%','0','2','X','%','s',0}))return false;
-        const auto row=0x7056c8+68*(item-226);
+        const auto row=crystal_row(item-226);
         const auto group=ld16(row+12),rank=ld16(row+6);
         if(group>3 || !rank || rank>4 || id!=9u+4u*group+rank || c.r[7].w[0]!=ld32(row))return false;
         p.badge={'I','M',std::uint8_t(hex[id/16]),std::uint8_t(hex[id%16])};

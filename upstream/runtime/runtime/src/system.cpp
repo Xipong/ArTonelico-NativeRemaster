@@ -62,6 +62,7 @@
 #include "quick_files.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_ui_text.hpp"
 #include "at1_retail_elf.hpp"
 #include "at1_sha256.hpp"
 #include "at1_texture_labels.hpp"
@@ -379,6 +380,7 @@ struct MachineCheckpoint {
             if (!profile) at1_fastboot::session().cancel();
         }
     }
+    static void restored() { at1_ui_text::apply_japanese_crystal_help(installed_restart.image); }
     static void restored_clock() {
         // Use restored time only to open the next wide frame. Each restore
         // (including rollback) issues a fresh generation for pointer ACKs.
@@ -538,6 +540,7 @@ struct Boot {
         if (replacing) kernel::retire_replaced_heap();
     }
     static void started() {
+        at1_ui_text::apply_japanese_crystal_help(installed_restart.image);
         // Publish the same nonzero timeline to the visual clock, wide
         // frame owner and pointer receipts before the first VBlank.
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
