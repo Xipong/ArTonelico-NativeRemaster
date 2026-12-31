@@ -1162,7 +1162,7 @@ struct Roster {
     unsigned base{},end{};
     std::vector<Placement> placements;
     std::map<std::tuple<unsigned,Role,unsigned>,DrawState> by_context;
-    bool panorama_owner{};
+    enum class Panorama { none, base, side } panorama{};
     std::shared_ptr<at1_geometry::WorldResources::InputChange> panorama_inputs;
 };
 struct MeshInput;
@@ -1242,7 +1242,7 @@ public:
     }
 
     static void refresh_panorama(Roster &roster) {
-        if(!roster.panorama_owner ||
+        if(roster.panorama==Roster::Panorama::none ||
            (roster.panorama_inputs && !roster.panorama_inputs->pending))return;
         auto input=std::make_shared<at1_geometry::WorldResources::InputChange>();
         auto &resources=at1_geometry::world_resources;
@@ -1269,7 +1269,9 @@ public:
             previous.reserve(roster.placements.size());
             for(auto &item:roster.placements)
                 previous.push_back(std::exchange(item.panorama,scene_source::PanoramaEdge::none));
-            mark_panorama(roster.placements);
+            if(roster.panorama==Roster::Panorama::side)
+                roster.placements.front().panorama=side_panel(roster.placements.front());
+            else mark_panorama(roster.placements);
             if(!std::ranges::equal(previous,roster.placements,{},{},&Placement::panorama))
                 std::erase_if(roster.by_context,[](const auto &entry){return std::get<1>(entry.first)==Role::panorama;});
         }
@@ -1278,6 +1280,28 @@ public:
 
 private:
     enum class RosterKind { layer, floor, decor };
+
+    // A parallax wall can end in its own single, upright type-0 panel.
+    // Its outer seam is independent of the sky behind it. The renderer
+    // checks the projected seam against the actual aperture at draw time.
+    static scene_source::PanoramaEdge side_panel(const Placement &item) {
+        using Edge=scene_source::PanoramaEdge;
+        const auto record=item.record,descriptor=item.descriptor;
+        if(!field_camera::span(descriptor,52) || ld32(descriptor+48) ||
+           ld32(record)!=descriptor || !ld32(descriptor) || ld16(descriptor+12)!=0 ||
+           ld16(record+4)!=1 || ld8(record+352)!=4)return Edge::none;
+        scene_source::Matrix corners;
+        std::memcpy(corners.data(),ram_access_range(record+192,sizeof corners),sizeof corners);
+        const auto &[a,b,c,d]=corners;
+        if(!(a[0]<b[0] && a[1]<0 && d[1]>0 && a[0]==d[0] && b[0]==c[0] &&
+             a[1]==b[1] && c[1]==d[1]))return Edge::none;
+        for(const auto &v:corners)
+            if(!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) ||
+               v[2]!=a[2] || v[3]!=1.f)return Edge::none;
+        if(b[0]<0)return Edge::left;
+        if(a[0]>0)return Edge::right;
+        return Edge::none;
+    }
 
     static void mark_panorama(std::span<Placement> placements) {
         using Edge=scene_source::PanoramaEdge;
@@ -1398,7 +1422,10 @@ private:
                 if(slot>4 && !(ld16(row+14)&0x100u))item.resident_run=1;
             }
         }
-        roster.panorama_owner=kind==RosterKind::layer && base==stage+roster_offset;
+        if(kind==RosterKind::layer) {
+            if(base==stage+roster_offset)roster.panorama=Roster::Panorama::base;
+            else if(roster.placements.size()==1)roster.panorama=Roster::Panorama::side;
+        }
         unsigned next=0;
         for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
             next=it->resident_run ? next+1u : 0u;
@@ -1484,7 +1511,7 @@ inline scene_source::PanoramaEdge edge(unsigned mesh,unsigned sp) {
     if(caller==town_return)return town_edge(mesh-16);
     if(caller!=panorama_return)return none;
     auto *roster=stage_lists.find(mesh-16);
-    if(!roster || !roster->panorama_owner || mesh-16==roster->end)return none;
+    if(!roster || roster->panorama==Roster::Panorama::none || mesh-16==roster->end)return none;
     StageLists::refresh_panorama(*roster);
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }

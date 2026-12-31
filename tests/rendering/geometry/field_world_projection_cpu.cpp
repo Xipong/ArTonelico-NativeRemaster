@@ -262,9 +262,8 @@ void exercise_stage_environment(unsigned context) {
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
     // At the guest recursion limit the list has already unwound when the
     // fan runs. Suspend its palette call once more before the first draw.
-    const auto resume_fan=[&](unsigned caller,bool break_band) {
+    const auto resume_fan=[&](unsigned caller,bool break_band,unsigned mesh=panorama+env::record_bytes+16) {
         constexpr unsigned item=0x1d0000;
-        const auto mesh=panorama+env::record_bytes+16;
         Cpu exec{};set32(exec.r[29],item);set32(exec.r[31],0x15ab60);
         set32(exec.r[4],context);set32(exec.r[5],mesh);set32(exec.r[16],mesh-16);
         st64(item+384,decor.resume);st64(item+400+16,caller);
@@ -317,6 +316,27 @@ void exercise_stage_environment(unsigned context) {
     assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
     const auto rebound=draw_list(panorama,decor,0x1ddaac);
     assert(rebound!=restored_layer && rebound->size()==2 && (*first)[0]->geometry->count==4);
+    // A separate parallax layer can be a single full-height end panel.
+    // A floating prop, a centred panel and a non-terminal list are not edges.
+    constexpr auto side=panorama+env::layer_bytes, panel=source+0x600;
+    placement(side,panel,-12);
+    st16(panel+12,0);st32(panel+48,0);st32(side+env::record_bytes,0);
+    st32(stage+env::source_globals+env::layer_count_offset,2);
+    env::stage_lists.publish(stage);
+    const auto side_edge=[&] {return resume_fan(0x1ddaac,false,side+16)->panorama_edge;};
+    using Edge=scene_source::PanoramaEdge;
+    assert(side_edge()==Edge::none);
+    const auto side_quad=[&](float x) {
+        const scene_source::Matrix corners{{{x,-12,4,1},{x+8,-12,4,1},{x+8,4,4,1},{x,4,4,1}}};
+        std::memcpy(PS2_RAM+side+192,corners.data(),64);
+        at1_geometry::world_resource_written(side+192,64);
+    };
+    side_quad(-12);assert(side_edge()==Edge::left);
+    assert(resume_fan(0x1dd904,false,side+16)->panorama_edge==Edge::none);
+    st32(panel+48,material);assert(side_edge()==Edge::none);
+    st32(panel+48,0);side_quad(-4);assert(side_edge()==Edge::none);
+    side_quad(2);assert(side_edge()==Edge::right);
+    st32(stage+env::source_globals+env::layer_count_offset,1);
     // A fixed stage strip must carry the same certified cell as a room
     // placement, including when only the material row changes in RAM.
     st16(decor_list+4,2);st32(decor_list+env::record_bytes,0);
