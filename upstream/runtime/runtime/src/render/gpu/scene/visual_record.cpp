@@ -1142,8 +1142,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 scene_copy_exact_depth(draw.run.look) && !(planes[slot]&snapshot::depth) ? 1u : 0u;
             stats->snapshot(i+slot,planes[slot],compare);
         }
-        // Preserve the single transfer boundary for a paired read. Multiple
-        // readers can merge regions independently for color and depth.
+        // If both planes need the same regions, merge them once and keep
+        // each pair on one transfer boundary. Cached Z can split the sets.
         const auto snapshot_regions=[&](std::span<Box> regions,bool color,bool depth) {
             feedback_planes(color,depth);
             finish_pass();
@@ -1160,8 +1160,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 });
             });
         };
-        if (count==1 && planes[0]==(snapshot::color|snapshot::depth))
-            snapshot_regions(std::span(boxes).first(1),true,true);
+        if (count && std::ranges::all_of(std::span(planes).first(count),[](auto mask) {
+                return mask==(snapshot::color|snapshot::depth);
+            })) snapshot_regions(std::span(boxes).first(count),true,true);
         else for (unsigned plane=0;plane<2;++plane) {
             std::array<Box,128> regions;
             unsigned used=0;
@@ -1528,6 +1529,32 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // before all depth writes, without changing either plane's values.
         // Keep the material, pipeline and ordered pass unchanged.
         bool disjoint_split=false;
+        // Each reader in this frontier sees frozen RGB and exact Z. Since
+        // these triangles also write both planes, snapshot_frontier already
+        // proved exclusive samples. Their setup indices travel with the
+        // vertices, so contiguous ranges can share the descriptor and draw.
+        auto raster_bounds=draw_bounds;
+        if (i+1<copied_until && exact_depth && draw.destination && !damage.area() && !cache_prefix && !world_prefix.key &&
+            !under && !sprites && !selected && !run.effect && !draw.self_source && !draw.source && !draw.material &&
+            run.vertices==3 && run.shapes==1 && look.zwrite && !look.reads_fork_alpha &&
+            !look.fused_afail && !look.ct24_depth_sprite && !look.ct24_sprite) {
+            const auto sampler=sampler_for(draw);
+            while (i+1<copied_until) {
+                const auto &next=std::get<Draw>(actions[i+1]);
+                const auto &range=next.run;
+                if (range.effect || range.vertices!=3 || range.shapes!=1 || range.first_vertex!=at+count ||
+                    !same_material(draw,next) || !(range.look==look) || range.look.live_exact_depth ||
+                    range.look.reads_fork_alpha || range.look.fused_afail ||
+                    flat_attachment_compare(range,replay_depth.exact_float_view,replay_depth.raw_upper_bound()) ||
+                    sampler_for(next)!=sampler) break;
+                const auto box=sampled[n];
+                after_draw_depth(look,next,range,box);
+                raw_depth_write(range,box);
+                raster_bounds=snapshot::unite(raster_bounds,box);
+                count+=range.vertices;++i;++n;++joined;
+            }
+            disjoint_split=look.two_pass && count>run.vertices;
+        }
         if(paired && look.two_pass && !under && !damage.area() && !snapshots &&
             !cache_prefix && !world_prefix.key && !selected && !sprites) {
             struct Member {Box bounds;const Draw *draw;};
@@ -1621,7 +1648,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::array<Box,scene_snapshot_batch::DisjointRects::capacity> regions;
         std::size_t region_count=0;
         const bool clipped=damage.area() || snapshots;
-        if (clipped) for_replay(draw_bounds,[&](Box part) {regions[region_count++]=part;});
+        if (clipped) for_replay(raster_bounds,[&](Box part) {regions[region_count++]=part;});
         const RasterPipelines prepared=paired ? RasterPipelines{pipeline_for(look,false,WorldPath::none,true),
                 look.two_pass ? pipeline_for(look,true,WorldPath::none,true) : nullptr} :
             RasterPipelines{g_gpu.sprite_ordered_pipeline};

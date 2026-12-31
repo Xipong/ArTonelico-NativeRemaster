@@ -4441,11 +4441,14 @@ void opaque_screen_depth() {
         }
         auto encoder=at1VkBeginEncoding(g_device);
         measure_world=true;world_color_copies=world_depth_copies=0;
-        need(scene.record_at(1,encoder,*target),"record adjacent raw Screen triangles");
+        OwnedScene::RasterStats stats{};
+        need(scene.record(1,encoder,*target,nullptr,{},nullptr,nullptr,&stats),"record adjacent raw Screen triangles");
         measure_world=false;
         const auto expected=barrier || pull_edge ? 3u : 2u;
         need(world_color_copies==expected && world_depth_copies==(depth_test ? expected : 0u),
              "only matching opposite diagonal halves can share the previous RGB and Z");
+        if (depth_test) need(stats.joined==3u-expected,
+             "only sample-disjoint Screen triangles may share both FB_ONLY passes");
         visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
