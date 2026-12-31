@@ -211,6 +211,14 @@ int main(int argc,char** argv) {
     fixture::labels_cold_boot = false;
     ps2::reset_native_input();
 
+    std::ofstream(states) << "not a directory";
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    expect_quick(4, "F5 reports a blocked states folder", ps2::QuickKey::save,
+                 "Не удалось создать папку для сохранения");
+    check(fs::is_regular_file(states) && fixture::snapshots == prior_snapshots,
+          "blocked F5 leaves the file and live state alone");
+    fs::remove(states);
     fs::create_directory(states);
     ps2::quick_request(ps2::QuickKey::load);
     expect_quick(0, "F8 acknowledges a pending load");
@@ -239,6 +247,18 @@ int main(int argc,char** argv) {
     queue_input();
     check(!ps2::load_state(quick_file.string()), "startup load rejects v66");
     expect_old_state(66, "PS2STATE");
+    // Future builds have no entry in the static table of previous versions.
+    // Keep recovery instructions visible in Russian and the precise ID in the log.
+    auto newer = invalid;
+    const std::uint32_t future_version = UINT32_MAX;
+    std::memcpy(newer.data() + 8, &future_version, sizeof future_version);
+    write_quick(newer);
+    ps2::quick::load();
+    ps2::QuickNotice future;
+    check(ps2::quick_notice(future) && future.kind == 4 && future.key == ps2::QuickKey::load &&
+          future.text.find("v4294967295") != std::string::npos &&
+          future.localized_text.find("с карты памяти") != std::string_view::npos,
+          "future F8 keeps the exact version in the log and localized card recovery on screen");
     invalid[0] ^= 1;
     write_quick(invalid);
     ps2::quick::load();

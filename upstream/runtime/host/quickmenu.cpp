@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <string>
 
 namespace quickmenu {
 namespace {
@@ -92,6 +93,30 @@ void draw_note(int window_width, int window_height, std::string_view text, Pictu
         if (width>window_width-units_h || units_h>window_height-y) continue;
         units_w=width+units_h;
         break;
+    }
+    // File diagnostics append unbounded paths and OS errors after ": ".
+    // Keep the failure visible in fullscreen; the title and log retain the
+    // full detail. Never cut a UTF-8 scalar or show only an ellipsis.
+    std::string abbreviated;
+    if (!units_w && units_h<=window_height-y && text.find(": ")!=text.npos) {
+        divisor=3;
+        const int dots=ui_width("...",divisor);
+        const int available=window_width-units_h-dots;
+        int width=0;
+        std::size_t at=0;
+        while (at<text.size()) {
+            const auto bytes=at1::utf8::next(text,at).bytes;
+            const int advance=ui_width(text.substr(at,bytes),divisor);
+            if (advance>available-width) break;
+            width+=advance;
+            at+=bytes;
+        }
+        if (at && at>=text.find(' ')) {
+            abbreviated=text.substr(0,at);
+            abbreviated+="...";
+            text=abbreviated;
+            units_w=width+dots+units_h;
+        }
     }
     if (!units_w) {out={};return;}
     const int s = std::max(1,std::min(window_height/240,
