@@ -35,6 +35,7 @@ auto ld32(unsigned address) { return load<std::uint32_t>(address); }
 auto ld64(unsigned address) { return load<std::uint64_t>(address); }
 void st16(unsigned address, std::uint16_t value) { store(address, value); }
 void st64(unsigned address, std::uint64_t value) { store(address, value); }
+#include "fixtures/scalar_gprs64.inc"
 void set32(Reg128 &reg, std::uint32_t value) { reg.sd[0] = static_cast<std::int32_t>(value); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption inside history callback"); }
 }
@@ -81,7 +82,7 @@ def test_original_loop_predictor_history(tmp_path):
     fixture = tmp_path / 'history.cpp'
     fixture.write_text(FIXTURE)
     binary = NativeProgram(
-        (fixture,), includes=('upstream/runtime/runtime/include',),
+        (fixture,), includes=('upstream/runtime/runtime/include', 'tests'),
         flags=('-O1', '-fsanitize=undefined', '-fno-sanitize-recover=all'),
         compiler='g++', timeout=60,
     ).build(tmp_path / 'history')

@@ -189,7 +189,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         # mode-5 continuation. Read its packed vertices after the author runs.
         unit_9 = (units/'unit_0009.cpp').read_text('ascii')
         unit_a = (units/'unit_000A.cpp').read_bytes()
-        assert sha256(unit_a).hexdigest() == '63b8e469472bc4549bc93305e8c3cc81a6006535d03243e7352f35253d324a57'
+        assert sha256(unit_a).hexdigest() == '35effddd3255f02f42b4ff383ed1c7c1606b9e8a6e76b98542e465ba82c5ef3a'
         unit_a = unit_a.decode('ascii')
         actor = body(unit_9,0x127a0c).replace('L_00127A58:\n','L_00127A58:\n    collect_projected_hse();\n')
         actor = actor.replace('L_00127F08:\n','L_00127F08:\n    capture_projected_hse(c,2);\n')
@@ -226,7 +226,7 @@ def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
     authenticate_elf(elf.read_bytes())
     original = (generated/'unit_001F.cpp').read_text('ascii')
     source = body(original,0x17e5f0,0x17e7ac)
-    assert sha256(source.encode('ascii')).hexdigest() == '0b5336dbeb78d8a63cdf1fff965299a918f34d83d922ab569d0482262fa87962'
+    assert sha256(source.encode('ascii')).hexdigest() == '8f8feff6fec449e1b16dea35143d9c5b742907763d92f975c6d2aa95280879c2'
     (tmp_path/'hse_wave_prologue.inc').write_text(
         'void prologue(Cpu &c,unsigned depth=0) {\n'
         '    if(c.pc==0x17e64c)goto L_0017E64C;\n'

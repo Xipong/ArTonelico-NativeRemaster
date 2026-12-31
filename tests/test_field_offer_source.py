@@ -13,7 +13,7 @@ def test_rebuild_field_offer(raw_aot):
     unit = (raw_aot / "unit_0079.cpp").read_text()
     fixture = Path(__file__).with_name("field_offer_source.cpp").read_text()
     for name, start, end, digest in (
-        ("original_build", 0x2e4758, 0x2e4908, "6f799bd6a86a27277678dbe26b326567af136907a0cdaa5a8f2195afdd8c94aa"),
+        ("original_build", 0x2e4758, 0x2e4908, "e356fdc1ed5981900733b1c13a9bdfde07b28d147b3116c3a2df73eac8f042c8"),
         ("original_append", 0x2e4fa4, 0x2e4fc4, "569be256dfec93f40c4dba7cc0982fb396ffbc09fac17734aba1ade03dc8705d"),
     ):
         body = part(unit, start, end)

@@ -11,7 +11,7 @@ def test_items_list_cancel(raw_aot, desktop_kernel):
  raw=raw_aot
  bodies=desktop_list_bodies(elf, raw, cancel=True)
  u10=(raw/'unit_0010.cpp').read_text();u71=(raw/'unit_0071.cpp').read_text();u86=(raw/'unit_0086.cpp').read_text()
- assert hashlib.sha256(u86.encode()).hexdigest()=='a01f96a01f9c9c72b3190ca0259fd753d9059cb9c572f6f24606651eed555d4f', 'original unit0086 source drift'
+ assert hashlib.sha256(u86.encode()).hexdigest()=='2a6a997e972d220ac0b06e410c8b59d5a8567299a105e11fec47fa50a4ab3e12', 'original unit0086 source drift'
  u7=(raw/'unit_0007.cpp').read_text()
  for name,text,a,b in [('empty_show',u10,0x1427a8,0x142870),('selector_dimensions',u7,0x11f3fc,0x11f420),('selector_fill',u7,0x11f420,0x11f540),('selector_clear',u7,0x11f3d0,0x11f3fc),('scroll_setup',u10,0x142c4c,0x142ca8),('scroll_init',u10,0x142058,0x1420e0),('scroll_position',u10,0x1420e0,0x1420e8),('list_input',u10,0x142294,0x142338),('list_enable',u10,0x14302c,0x14305c),('items_list_input',u86,0x31add8,0x31adf4),('items_tick',u71,0x2c48ec,0x2c492c)]:bodies+=src.wrap(name,src.part(text,a,b))
  # The exact stage result branch; item-use branches fail loudly, not mocked success.

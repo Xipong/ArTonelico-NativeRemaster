@@ -18,6 +18,7 @@ template<class T>T load(unsigned a){assert(a<=ram.size()&&sizeof(T)<=ram.size()-
 template<class T>void store(unsigned a,T v){assert(a<=ram.size()&&sizeof(T)<=ram.size()-a);std::memcpy(&ram[a],&v,sizeof v);}
 auto ld8(unsigned a){return load<std::uint8_t>(a);}auto ld16(unsigned a){return load<std::uint16_t>(a);}auto ld32(unsigned a){return load<std::uint32_t>(a);}auto ld64(unsigned a){return load<std::uint64_t>(a);}
 void st8(unsigned a,std::uint8_t v){store(a,v);}void st16(unsigned a,std::uint16_t v){store(a,v);}void st32(unsigned a,std::uint32_t v){store(a,v);}void st64(unsigned a,std::uint64_t v){store(a,v);}
+#include "fixtures/scalar_gprs64.inc"
 }
 namespace gen {using namespace ps2;constexpr unsigned kMaxDepth=192;unsigned data_size,heap=0x500000;
 void unit_0009(Cpu&,unsigned,unsigned);void unit_000A(Cpu&,unsigned,unsigned);

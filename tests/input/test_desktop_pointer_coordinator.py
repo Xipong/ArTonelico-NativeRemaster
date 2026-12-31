@@ -166,11 +166,11 @@ bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::r
     for entry,pc in [(1,0x2c4000),(3,0x2c400c),(4,0x2c4010)]:
         tabs=tabs.replace(f'[[clang::musttail]] return unit_0071(c, {entry}u, depth);',f'goto L_{pc:08X};')
     tail=(GENERATED/'unit_0071.cpp').read_bytes()
-    assert hashlib.sha256(tail).hexdigest()=='fcfd461d37a1a32f6ef6a2d461ce0a9248f32bf7262331e2dff63760ceb04c00'
+    assert hashlib.sha256(tail).hexdigest()=='b9a2026f4998716ad673e0400a03c1b2e52b7651eb009ccfff2505414afd77f0'
     tabs+='\n'+part(tail.decode(),0x2c4000,0x2c401c)
     source+=wrap('status_tabs_native',tabs)
     slot_source=(GENERATED/'unit_0082.cpp').read_bytes()
-    assert hashlib.sha256(slot_source).hexdigest()=='23a2ebea61b685558e12255dc7e3705010c6a83a187f206a35de5f18c98efe0d'
+    assert hashlib.sha256(slot_source).hexdigest()=='617b3a3f87efd647a85f692b68a356bdc3544affe09646f4a07004e8e744f160'
     source=source.replace('void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==327){if(c.r[4].w[0]!=5)throw std::runtime_error("unexpected slot preview");c.pc=c.r[31].w[0];return;}')
     source=source.replace('c.r[4].w[0]!=16)', 'c.r[4].w[0]!=16 && c.r[4].w[0]!=17 && c.r[4].w[0]!=18 && c.r[4].w[0]!=20)')
@@ -184,7 +184,7 @@ bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::r
     source+='void shop_list(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0079(Cpu&c,std::uint32_t e,std::uint32_t d){if(e!=249)throw std::runtime_error("unselected Shop list");shop_list(c,0,d);}\n'
     source+='void install_slot_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0087(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==136){install_slot_hide(c,0,d);return;}throw std::runtime_error("unselected Shop preview refresh");}\n'
     shop_unit=(GENERATED/'unit_0079.cpp').read_bytes()
-    assert hashlib.sha256(shop_unit).hexdigest()=='423db5c3224a0269c416b8678de33ea19a8aa0e2dd99e21a7747377c66ab9bf5'
+    assert hashlib.sha256(shop_unit).hexdigest()=='149159c2bd468fbf7695aaaa2e1206d96e7b9acd9cdd5978be674f36285dcd78'
     source+=wrap('shop_list',part(shop_unit.decode(),0x2e62b0,0x2e62d4))
     source+=wrap('shop_generic',part((GENERATED/'unit_0010.cpp').read_text(),0x142294,0x142338))
     source+=wrap('shop_hide',part((GENERATED/'unit_0010.cpp').read_text(),0x14302c,0x14305c))
@@ -224,10 +224,10 @@ bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::r
     source+='void unit_0021(Cpu&,std::uint32_t,std::uint32_t);void unit_0022(Cpu&,std::uint32_t,std::uint32_t);\n'
     for unit_id in ['0076']:source+=f'void unit_{unit_id}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected Cards game-data edge");}}\n'
     for i,lo,hi in [(1,0x2c67a0,0x2c68c4),(2,0x2c6974,0x2c69fc),(3,0x2c6aac,0x2c6b34),(4,0x2c6be4,0x2c6c6c)]:source+=wrap('cards_child_'+str(i),part((out/'unit_0071.cpp').read_text(),lo,hi))
-    card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='dd29634152f6dad4366c0e601867d01e64c8efdb9c3db6c35f20c878e1a5e2a2'
+    card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='656caf59406ffc44e777b3aad65cd7e98bff547200a06dfb7898d54cedf24455'
     source+='void cards_detail_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==15)cards_detail_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
     source+=wrap('cards_detail_hide',part(card_source.decode(),0x2c8118,0x2c8134))
-    card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='4e869db719f9dc4e73977313721ba8cc15483d0867eea72ef0dc7337b9c04ec5'
+    card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='4c416ffaa870a75cbd34eea988750306b1263e416af0d88245492b3989596344'
     source+='void cards_item_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_007C(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==156)cards_item_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
     source+=wrap('cards_item_hide',part(card_source.decode(),0x2f10e8,0x2f1104))
     for name,lo,hi in [('formation_root_selector',0x2c939c,0x2c93bc),('formation_party_selector',0x2c9d8c,0x2c9da8),('formation_support_selector',0x2ca540,0x2ca57c)]:
@@ -241,14 +241,14 @@ bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::r
     for name,lo,hi in [('popup_initialize',0x11e6d4,0x11e7ac),('popup_size',0x11f3fc,0x11f420),('popup_cells',0x11f420,0x11f540),('popup_clear',0x11f3d0,0x11f3fc)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
     source+=wrap('popup_activate',part((out/'unit_006F.cpp').read_text(),0x2beb6c,0x2bebb8))
     title=(GENERATED/'unit_0074.cpp').read_bytes()
-    assert hashlib.sha256(title).hexdigest()=='1ad79756f064adc1855e5cf17b4486a21c14c9e50ad741f9946558d140ee8ca2'
+    assert hashlib.sha256(title).hexdigest()=='7953a3682e12991eb6e1a03753008c70dc6e681eab68d456df5f551a4129e35b'
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void title_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==116){title_fade(c,0,d);return;}')
     source+=wrap('title_fade',part((out/'unit_0007.cpp').read_text(),0x11e504,0x11e530))
     source+=wrap('title_stage_initialize',part(title.decode(),0x2d3a00,0x2d3a48))
     source+=wrap('title_choices_initialize',part(title.decode(),0x2d3a48,0x2d3bec))
     source+=wrap('title_selector_call',part(title.decode(),0x2d3c04,0x2d3c0c))
     extra=(GENERATED/'unit_0075.cpp').read_bytes()
-    assert hashlib.sha256(extra).hexdigest()=='5ccd2ee48ae2def110820954b0825725c5b23bd5815b043a6a8c3d7630e4a8a7'
+    assert hashlib.sha256(extra).hexdigest()=='2d61016e8e1906f7313ace61b49ea4a487dc897840471f4fc57ea03cbf1bb3eb'
     source=source.replace('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
         'void extra_popup_init(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_bind(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_position(Cpu&,std::uint32_t,std::uint32_t);void popup_activate(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==265){extra_popup_init(c,0,d);return;}if(e==268){popup_activate(c,0,d);return;}if(e==270){extra_popup_bind(c,0,d);return;}if(e==273){extra_popup_position(c,0,d);return;}')
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void popup_initialize(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==127){popup_initialize(c,0,d);return;}')
@@ -386,7 +386,7 @@ void unit_0075(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::
     # endpoint are fixture boundaries; the retail magnitude test is not stubbed.
     field=(out/'unit_0030.cpp').read_text()
     field_math=(GENERATED/'unit_0002.cpp').read_bytes()
-    assert hashlib.sha256(field_math).hexdigest()=='3553d134a22e5f318948597b4a56752976fb422dad9de558c61ea8e2a9c9b970'
+    assert hashlib.sha256(field_math).hexdigest()=='1e765f11e44bd66872d5a51429c08198ad47dfa52c95ebfc576c999f3854e8a3'
     source=source.replace('void unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){',
         'void field_stick_measure(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==52){field_stick_measure(c,0,d);return;}')
     source+='''

@@ -13,7 +13,7 @@ def main():
  elf=Path(os.environ['AT1_ELF'])
  original,out=wide_features(elf=elf)
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
- hashes={'0003':'de9c0446a7ef8248af91e088a6525154e4bd4f3165c4e821418668cd17a03b7f','0006':'50f1c8964fec9d215e70db8902eec60b4cb158f1274461fe0b610c40b1a599f3','0008':'18fa3a66c61d46d842b3ff21275203371dbf7dafe9a5b08e617ded584f932b0b','0009':'c91b39f05a9f49530899587001dddc74448b17e3b510d7377dcfd994f293cecd','000D':'d3e7c27edc5a2f3bec30ecd560cd69331755f2ed29e75df22ff87bbf258cd6bd'}
+ hashes={'0003':'777e7513a4bc7cf7e10650468b30ec2d5b732115567c7447a39bd2bc878ba65e','0006':'8539f286d4c17a571bd6477b5771731bc4df5846ba927c70502b7b46b6720e65','0008':'99e4664914f5371bc1ef7b85ccf6f7707712c9377708cf827c5bd4f9f98f5a61','0009':'57eb63613050acc31bdda57f007703b97ad3126ad6f5df91cba7d945afa6af1f','000D':'e2cd3293af9008f3f67c24213871a8bb7161bb48c77d8e97051cea72b156cf3d'}
  s={}
  for n,h in hashes.items():
   data=original[f'unit_{n}.cpp']; assert hashlib.sha256(data).hexdigest()==h;s[n]=data.decode()

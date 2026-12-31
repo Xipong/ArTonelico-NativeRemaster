@@ -13,9 +13,9 @@ from ui_source_oracle import wide_features
 from aot_stage import sha
 
 AUX_UNITS = {
-    '0004': '892abfa950d42220ecdd6827aaee7b44af43dc6527c3dc2211f53c66b587c96f',
-    '0007': 'b287b64c75753c1d531fd706fbaec24dc46261b036f03f46facc4c2024458fa5',
-    '0074': '1ad79756f064adc1855e5cf17b4486a21c14c9e50ad741f9946558d140ee8ca2',
+    '0004': 'b5328869b8545868f60df2d6671aab9cf4db9a58d12b03802d6cd429fcd884c1',
+    '0007': 'a7e35d84fc6f3eccc2f523aac20c06242fa34f31c38dd222d53d0fb545faecd4',
+    '0074': '7953a3682e12991eb6e1a03753008c70dc6e681eab68d456df5f551a4129e35b',
 }
 
 

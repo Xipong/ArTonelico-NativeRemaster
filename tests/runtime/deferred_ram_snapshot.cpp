@@ -9,6 +9,30 @@ namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
 std::uint8_t slow_ld8(std::uint32_t) {throw std::logic_error("read outside RAM");}
 std::uint32_t slow_ld32(std::uint32_t) {throw std::logic_error("read outside RAM");}
+std::uint64_t slow_ld64(std::uint32_t) {throw std::logic_error("read outside RAM");}
+void slow_st64(std::uint32_t,std::uint64_t) {throw std::logic_error("write outside RAM");}
+}
+
+static void check_register_spans() {
+    using namespace ps2;
+    constexpr auto edge=kRamSize-(2u<<ram_write_pages::shift);
+    Cpu c{};
+    c.r[29].w[0]=edge;
+    c.r[16].d[0]=11;
+    c.r[31].d[0]=22;
+    assert(ram_policy::group_ram_writes(edge-8,16));
+    store_gprs64<16,31>(c,29,-8);
+    bool read=false;
+    publish_ram_probe(edge,8,[&](auto *out){read=true;std::memset(out,1,8);});
+    load_gprs64<17,18>(c,29,-8);
+    assert(read && c.r[17].d[0]==11 && c.r[18].d[0]==0x0101010101010101ull);
+    // Only the second slot is tracked. Rewriting the same bytes must still
+    // advance the proof even if the first page allows a direct store.
+    store_gprs64<16,31>(c,29,-8);
+    const auto revision=ram_revision::stamp(edge,8,true);
+    assert(!ram_policy::group_ram_writes(edge-8,16));
+    store_gprs64<16,31>(c,29,-8);
+    assert(ram_revision::stamp(edge,8,false)>revision && ld64(edge)==22);
 }
 
 struct Bytes final : ps2::DeviceRamBytes {
@@ -389,6 +413,7 @@ int main() {
     ram_observe_all();
     assert(std::ranges::equal(std::span(g_ram+base,expected.size()),expected));
     check_owner_handoff();
+    check_register_spans();
     check_writes_between_captures();
     check_combined_owner_gaps();
 }

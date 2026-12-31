@@ -5,7 +5,7 @@ import items_list_sources as src
 def attach(bodies,endpoints,raw):
  u={n:(raw/f'unit_{n}.cpp').read_text() for n in ('0007','0010','0071','0086')}
  for n,text in u.items():
-  expected=src.PINS.get(n,'a01f96a01f9c9c72b3190ca0259fd753d9059cb9c572f6f24606651eed555d4f')
+  expected=src.PINS.get(n,'2a6a997e972d220ac0b06e410c8b59d5a8567299a105e11fec47fa50a4ab3e12')
   assert hashlib.sha256(text.encode()).hexdigest()==expected, f'original unit{n} drift'
  specs=[('empty_show','0010',0x1427a8,0x142870),('selector_dimensions','0007',0x11f3fc,0x11f420),('selector_fill','0007',0x11f420,0x11f540),('selector_clear','0007',0x11f3d0,0x11f3fc),('scroll_setup','0010',0x142c4c,0x142ca8),('scroll_init','0010',0x142058,0x1420e0),('scroll_position','0010',0x1420e0,0x1420e8),('list_input','0010',0x142294,0x142338),('list_enable','0010',0x14302c,0x14305c),('items_list_input','0086',0x31add8,0x31adf4),('items_tick','0071',0x2c48ec,0x2c492c)]
  for name,n,a,b in specs:bodies+=src.wrap(name,src.part(u[n],a,b))

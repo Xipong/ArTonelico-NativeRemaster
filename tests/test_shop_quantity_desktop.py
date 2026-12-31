@@ -14,8 +14,8 @@ def test_shop_quantity_desktop(raw_aot, desktop_kernel):
  elf,cpp=base.build_cpp();raw=raw_aot
  product=compilation('recipe_pointer',raw=raw,elf=elf)
  src={u:product.files[f'unit_{u}.cpp'].decode() for u in ('0005','0006','0007','0077','0082')}
- pins=old.PINS|{'0077':'b4a04ae91e8bb3f35d5516c8ec7f7aebfc562ddeef2107d0bdf66219446369bf',
-                '0082':'23a2ebea61b685558e12255dc7e3705010c6a83a187f206a35de5f18c98efe0d'}
+ pins=old.PINS|{'0077':'611debd405e97e5607841328800f18e2d09fa73f4da27b011bdef0f1a745d173',
+                '0082':'617b3a3f87efd647a85f692b68a356bdc3544affe09646f4a07004e8e744f160'}
  for u in src:
   assert hashlib.sha256(product.original[f'unit_{u}.cpp']).hexdigest()==pins[u],u
  specs=[('0077','buy_qty',0x2dc5e8,0x2dc650),('0077','sell_qty',0x2dcf9c,0x2dd004),('0082','quantity_draw',0x30944c,0x309598),('0082','quantity_input',0x3093d4,0x30944c),('0082','quantity_hide',0x3095e4,0x30961c),('0007','numeric',0x11f7e4,0x11fa80),('0007','increase',0x11fa80,0x11fb28),('0007','decrease',0x11fb28,0x11fbf0),('0007','reset_descriptors',0x11d770,0x11d94c),('0006','template_draw',0x119060,0x119088),('0005','template_loop',0x1163b0,0x116420)]

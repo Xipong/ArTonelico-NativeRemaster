@@ -23,7 +23,7 @@ def source_fixture(tmp_path):
     generated=Path(generated)
     from instrument_authored_effect_units import graph_unit,body
     raw=(generated/'unit_0018.cpp').read_text(encoding='ascii')
-    assert sha256(raw.encode()).hexdigest()=='e9f60dd123014a37ec99d43db7c371a6490dd4a92e9c7f08eac7bd92e90fc6ef'
+    assert sha256(raw.encode()).hexdigest()=='4a0ac8832be567811d973fbaf5cea050e03aad78f27bb559b69e51c7e66a8884'
     native=graph_unit('unit_0018.cpp',raw)
     leaf=body(raw,0x1622bc,0x162878)
     assert sha256(leaf.encode()).hexdigest()=='35c5990731b998cccb54f86363646c4211380bfe828b960d2ac643eb70d8e557'

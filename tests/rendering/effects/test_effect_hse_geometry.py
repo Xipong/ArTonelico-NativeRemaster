@@ -13,7 +13,7 @@ ENGINE = ROOT/'upstream/runtime/engine'
 
 def run_geometry(tmp_path, *inputs):
     exe = tmp_path/'hse-geometry'
-    includes = (ENGINE/'include', tmp_path, ENGINE.parent/'runtime/include', ROOT/'native', ENGINE.parent/'host')
+    includes = (ENGINE/'include', tmp_path, ENGINE.parent/'runtime/include', ROOT/'native', ENGINE.parent/'host', ROOT/'tests')
     flags = ('-DAT1_HSE_GEOMETRY_AOT',) if inputs else ()
     NativeProgram((ENGINE/'hse_geometry.cpp', Path(__file__).with_name('effect_hse_geometry_cpu.cpp')),
                   includes, ('-O1', *WARNINGS, *SANITIZERS, *flags), compiler='clang++').build(exe)
