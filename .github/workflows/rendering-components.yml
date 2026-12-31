@@ -541,6 +541,14 @@ jobs:
       - &validate-vulkan-sdk
         name: Revalidate Vulkan SDK
         run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
+      # ps2runtimechecks opens a real device before the save tests run.
+      - &restore-vulkan-runtime
+        name: Restore unpacked Vulkan dependencies
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/at1-vulkan-root
+          key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
+      - uses: ./.github/actions/native-vulkan
       - name: Exercise shared runtime and native save publication
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
@@ -568,11 +576,7 @@ jobs:
       - *python
       - *restore-vulkan-sdk
       - *validate-vulkan-sdk
-      - name: Restore unpacked Vulkan dependencies
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/at1-vulkan-root
-          key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
+      - *restore-vulkan-runtime
       - name: Install GPU test dependencies
         run: python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
       - uses: ./.github/actions/native-vulkan
@@ -878,11 +882,7 @@ jobs:
       - *python
       - *restore-vulkan-sdk
       - *validate-vulkan-sdk
-      - name: Restore unpacked Vulkan dependencies
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/at1-vulkan-root
-          key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
+      - *restore-vulkan-runtime
       - uses: ./.github/actions/native-vulkan
       - name: Install HUD oracle dependency
         run: python -m pip install 'numpy==2.2.6' 'pytest==8.4.2'

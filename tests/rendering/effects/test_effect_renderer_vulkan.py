@@ -39,7 +39,7 @@ def test_projected_hse_retail_world_vulkan(tmp_path, linux_vulkan_sdk):
     binary = build_retail_effect(
         tmp_path / 'projected-hse-world', linux_vulkan_sdk,
         'effect_projected_hse_cpu.cpp',
-        defines=('AT1_PROJECTED_HSE_VULKAN',), includes=(RUNTIME.parent / 'host',),
+        defines=('AT1_PROJECTED_HSE_VULKAN',), includes=(RUNTIME.parent / 'host', ROOT / 'tests'),
         effect_wave=False, cxx=os.environ.get('CXX'), timeout=180)
     env = linux_run_env(tmp_path / 'runtime', tmp_path / 'cache')
     subprocess.run([binary, elf], check=True, timeout=60, env=env)

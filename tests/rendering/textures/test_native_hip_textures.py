@@ -70,7 +70,8 @@ def hip_source(hip_author, tmp_path_factory):
     directory = tmp_path_factory.mktemp('native-hip-textures')
     extract(raw, elf, directory/'native_hip_texture_oracle.inc')
     binary = directory/'native-hip-textures'
-    return build_probe(binary, elf, Path(__file__).with_name('native_hip_textures_cpu.cpp'), compiler='c++', includes=(ROOT / 'upstream/runtime/runtime/src/render/gpu',))
+    return build_probe(binary, elf, Path(__file__).with_name('native_hip_textures_cpu.cpp'),
+                       compiler='c++', includes=(ROOT / 'upstream/runtime/core/runtime/src/render/gpu',))
 
 
 @pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'submission', 'section-material', 'lifetime', 'restore',

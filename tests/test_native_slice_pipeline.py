@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import zipfile
 import pytest
 
@@ -24,9 +25,16 @@ def write_zip(target,payload,manifest):
 
 
 def test_actual_builder_executes_complete_native_profile(build_inputs, tmp_path, monkeypatch, raw_aot):
-    runtime = build_inputs['runtime']
-    shutil.copytree(R, runtime, dirs_exist_ok=True)
-    bw.stage_complete_native_runtime(runtime)
+    # Keep the committed gitlink at its real prefix. Copying core/.git would
+    # point the fixture back at the original checkout's submodule metadata.
+    checkout = tmp_path / 'project'
+    runtime = checkout / 'upstream/runtime'
+    for source, target in ((ROOT, checkout), (R / 'core', runtime / 'core')):
+        subprocess.run(['git', 'clone', '--quiet', '--shared', '--no-checkout', source, target], check=True)
+        subprocess.run(['git', '-C', target, 'read-tree', 'HEAD'], check=True)
+    # Preserve the exact build inputs even if Git's default checkout EOL differs.
+    shutil.copytree(R, runtime, ignore=shutil.ignore_patterns('.git'), dirs_exist_ok=True)
+    build_inputs['runtime'] = runtime
     build_inputs['elf'] = Path(os.environ['AT1_ELF'])
     units = sorted(raw_aot.glob('*.cpp'))
     build_inputs['compile']['units'] = {p.name: bw.FIXTURE_FLAGS.copy() for p in units}
@@ -34,6 +42,8 @@ def test_actual_builder_executes_complete_native_profile(build_inputs, tmp_path,
         build_inputs, tmp_path, monkeypatch, real_transforms=True)
     assert build.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
+    assert receipt['runtime_source']['root_prefix'] == 'upstream/runtime'
+    assert 'core/runtime/src/ee/kernel.cpp' in receipt['runtime_source']['source_files']
     final = Path(receipt['generated'])
     record = build.read_native_compilation(final, receipt)
     assert list(record['stages']) == list(ep.port.compilation_tools().NATIVE_STAGES)
