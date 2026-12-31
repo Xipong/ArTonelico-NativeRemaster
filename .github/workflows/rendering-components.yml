@@ -550,6 +550,9 @@ jobs:
           key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
       - uses: ./.github/actions/native-vulkan
       - name: Exercise shared runtime and native save publication
+        env:
+          AT1_TEST_SOFTWARE_ADAPTER: '1'
+          LP_NUM_THREADS: '2'
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-22 \
