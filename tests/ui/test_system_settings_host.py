@@ -113,7 +113,8 @@ int main() {
     binary=tmp_path/'native-preview-caption'
     compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'
-    result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror','-I'+str(ROOT/'native'),str(cpp),'-o',str(binary)],capture_output=True,text=True,timeout=120)
+    result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror','-I'+str(ROOT/'native'),
+                    '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),str(cpp),'-o',str(binary)],capture_output=True,text=True,timeout=120)
     assert result.returncode==0,result.stdout+result.stderr
     result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr

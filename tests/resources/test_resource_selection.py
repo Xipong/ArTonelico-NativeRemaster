@@ -19,6 +19,7 @@ class ResourceSelection(unittest.TestCase):
             work=Path(temporary);binary=work/'selection'
             subprocess.run([compiler,'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),
+                '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
                 str(ROOT/'tests/resources/resource_selection_cpu.cpp'),'-o',str(binary)],check=True,timeout=90)
             result=subprocess.run([str(binary),str(work/'pack')],text=True,capture_output=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
