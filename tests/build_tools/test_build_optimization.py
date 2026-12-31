@@ -1,4 +1,5 @@
 """Exercise compiler flags and profile ownership with real CMake/compiler work."""
+import argparse
 import hashlib
 import json
 import os
@@ -12,6 +13,35 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_shared_inputs_preserve_player_receipt_and_workspace_key(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    from build_windows import build_optimization_tools
+
+    tools = build_optimization_tools()
+    parser = argparse.ArgumentParser()
+    tools.add_arguments(parser)
+
+    def parse(*args):
+        return tools.Optimization.from_arguments(parser.parse_args(list(map(str, args))))
+
+    assert parse().cache_identity() == {}
+    training = tmp_path / 'training'
+    assert parse('--pgo-generate', training).cache_identity() == {'optimization': {
+        'format': 'at1-build-optimization-v1', 'lto': 'off', 'pgo': 'generate',
+        'output': str(training.resolve()), 'counter_update': 'atomic'}}
+    profile, other = tmp_path / 'input.profdata', tmp_path / 'copy.profdata'
+    profile.write_bytes(b'first')
+    other.write_bytes(b'first')
+    use = parse('--lto', 'thin', '--pgo-use', profile)
+    identity = {'format': 'at1-build-optimization-v1', 'lto': 'thin', 'pgo': 'use',
+                'profile_sha256': hashlib.sha256(b'first').hexdigest()}
+    assert use.receipt() == {'identity': identity, 'profile_input': str(profile.resolve())}
+    assert use.cache_identity() == {'optimization': identity}
+    assert parse('--lto', 'thin', '--pgo-use', other).cache_identity() == use.cache_identity()
+    profile.write_bytes(b'second')
+    assert parse('--lto', 'thin', '--pgo-use', profile).cache_identity() != use.cache_identity()
 
 
 def compiler_tools():

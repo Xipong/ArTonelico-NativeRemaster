@@ -74,7 +74,7 @@ _TEXTURE_LABEL_LOCAL = native(
     'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
     'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp', 'at1_item_sheet.hpp',
     'at1_caption_outline.hpp', 'stb_truetype.h',
-    'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
+    'at1_hud_source.hpp', 'at1_presented_geometry.hpp',
 )
 
 # These files also belong to the runtime source manifest. A detached runtime
@@ -97,13 +97,19 @@ HD_RUNTIME = (
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
 _TEXTURE_LABEL_RUNTIME = (
-    'core/runtime/include/ps2/gs_types.hpp',
+    'core/runtime/include/ps2/font_raster.hpp',
+    'core/runtime/include/ps2/utf8.hpp', 'core/runtime/include/ps2/gs_types.hpp',
     'core/runtime/include/at1_image_data.hpp', 'core/runtime/include/ps2/image_source.hpp',
     'core/runtime/include/at1_sha256.hpp', 'core/runtime/include/ps2/camera_projection.hpp',
     'core/runtime/include/ps2/ui_coordinates.hpp', 'core/runtime/include/ps2/hud_layout.hpp',
 )
 TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
 RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BANK_TOOL.removeprefix(RUNTIME_PREFIX),
+                    'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
+                    'core/runtime/src/async_raster_spool.hpp', 'core/runtime/src/render/ordered_pages.hpp',
+                    'core/runtime/include/ps2/text_flow.hpp', 'core/runtime/include/ps2/text_flow_ru.hpp',
+                    'core/runtime/include/ps2/font_gdi.hpp',
+                    'core/runtime/include/ps2/named_text.hpp', 'core/runtime/include/ps2/localization.hpp',
                     *_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
                     'core/runtime/include/ps2/video_geometry.hpp', 'core/runtime/include/ps2/window_target.hpp',
                     'core/runtime/include/ps2/scripted_input.hpp', 'core/runtime/include/ps2/capture_tiles.hpp',
@@ -169,7 +175,7 @@ SCENE_CAMERA_HEADERS = tuple(f'runtime/include/at1_{name}.hpp' for name in (
 ))
 AUDIO_PROJECT_ADAPTERS = (
     'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-    'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_guest_read.inc',
+    'at1_audio_trace.hpp', 'at1_audio_guest_read.inc',
     'at1_audio_trace.inc', 'at1_adx_decoder.cpp', 'at1_mono_audio.hpp',
 )
 
@@ -244,6 +250,7 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'core/runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
                           'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
 ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
+               'core/runtime/include/ps2/audio_codec.hpp', 'core/runtime/include/ps2/audio_mix.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'core/runtime/src/iop/native_pcm.hpp',
@@ -272,10 +279,8 @@ HOST_SUPPORT_HEADERS = (
     'at1_resource_selection.hpp',
     'at1_font_profiles.hpp',
     'at1_input_events.hpp',
-    'at1_utf8.hpp',
     'at1_battle_text.hpp',
     'at1_battle_numbers.hpp',
-    'at1_named_text.hpp',
     'at1_pc_settings_text.hpp',
     'at1_battle_glyphs.hpp',
     'at1_battle_materials.hpp',

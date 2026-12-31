@@ -3,7 +3,7 @@
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
-#include "../../at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>
@@ -303,7 +303,7 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
         const std::string_view text(separator+1,end_text);
         seen.set(index);
         std::u32string decoded;
-        require(at1::utf8::decode(text,23,decoded)==at1::utf8::Error::none,"crystal help UTF-8/length");
+        require(::ps2::utf8::decode(text,23,decoded)==::ps2::utf8::Error::none,"crystal help UTF-8/length");
         Bytes target;
         unsigned lines=1,cells=0;
         for(auto scalar:decoded) {

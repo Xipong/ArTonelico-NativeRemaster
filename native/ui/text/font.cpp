@@ -57,18 +57,9 @@ bool bundled_label_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
         constexpr int width=ui::label_font_units;
         const auto glyph=portable_face->font.rasterize_pixels(ch,portable_face->em);
         const int x=4+glyph.x,y=portable_face->baseline+glyph.y;
-        advance=(glyph.advance+32)/64;
-        if (advance<1 || advance>width || x<0 || y<0 ||
-            x+int(glyph.width)>width || y+int(glyph.height)>width) return false;
-        tile.fill(0);
-        for (unsigned row=0; row<glyph.height; ++row) {
-            for (unsigned col=0; col<glyph.width; ++col) {
-                const auto alpha=(glyph.alpha[std::size_t(row)*glyph.width+col]*15+127)/255;
-                const auto px=x+col;
-                tile[(y+row)*(width/2)+px/2]|=std::uint8_t(alpha<<((px&1)*4));
-            }
-        }
-        return true;
+        advance=glyph.advance_pixels();
+        return advance>=1 && advance<=width &&
+               ps2::font::pack_alpha4<width>(glyph.bitmap(), x, y, tile);
     } catch (const std::exception &) {
         return false;
     }

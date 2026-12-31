@@ -57,7 +57,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
         }
         TrackKey track{};
         if(!number(a,track.archive)||!number(m,track.member)||name.empty())return fail("invalid unsigned 32-bit track identity or empty path");
-        if(!at1::utf8::valid(name))return fail("source path is not valid UTF-8");
+        if(!::ps2::utf8::valid(name))return fail("source path is not valid UTF-8");
         std::filesystem::path relative;
         try{relative=std::filesystem::path(std::u8string(name.begin(),name.end()));}catch(const std::exception&){return fail("source path is not valid UTF-8");}
         if(relative.is_absolute()||relative.has_root_name())return fail("source path must be relative");

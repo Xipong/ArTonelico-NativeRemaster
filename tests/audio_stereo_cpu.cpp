@@ -3,7 +3,7 @@
 #include "stretch_test.cpp"
 #undef main
 
-#include "at1_audio_codec.hpp"
+#include "ps2/audio_codec.hpp"
 #include <array>
 #include <fstream>
 
@@ -251,7 +251,7 @@ void test_restart_history(const char *source, const Frames &fresh) {
 // bounded compressed prefix, as extracted by test_audio_cpu.py. The retail
 // codec arithmetic is the same kernel used by the in-game native ADX adapter.
 bool read_retail_pcm(const char *path, Frames &out) {
-    using namespace at1::audio::adx;
+    using namespace ps2::audio::adx;
     std::ifstream in(path, std::ios::binary);
     std::array<std::uint8_t, 8> seeds;
     if (!in.read(reinterpret_cast<char *>(seeds.data()), seeds.size())) return false;
@@ -263,11 +263,8 @@ bool read_retail_pcm(const char *path, Frames &out) {
         for (std::size_t ch = 0; ch < 2; ++ch) {
             std::array<std::uint8_t,18> enc;
             if (!in.read(reinterpret_cast<char *>(enc.data()), enc.size())) return false;
-            const auto h = Header::read(std::span<const std::uint8_t,2>(enc.data(), 2), 0, 0, 0);
-            if (h.end) return false;
             std::array<std::int16_t,32> pcm;
-            histories[ch] = decode_block_into(std::span<const std::uint8_t,16>(enc.data() + 2, 16), h.scale,
-                                              {7400, -3342}, histories[ch], pcm);
+            if (!decode_block(enc, ScaleMask::low13, {7400, -3342}, histories[ch], pcm)) return false;
             if (frame >= first)
                 for (std::size_t i = 0; i < 32; ++i) out[(frame - first + i) * 2 + ch] = pcm[i];
         }

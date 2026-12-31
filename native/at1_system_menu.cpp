@@ -905,16 +905,9 @@ void prepare_pc_font(const std::filesystem::path &root) {
         const auto glyph = face.rasterize_pixels(scalar, profile.em);
         const int x = 1 + glyph.x, y = profile.baseline + glyph.y;
         tile.advance = (glyph.advance + 32) / 64;
-        if (tile.advance < 1 || tile.advance > 24 || x < 0 || y < 0 ||
-            x + int(glyph.width) > 24 || y + int(glyph.height) > 24)
+        if (tile.advance < 1 || tile.advance > 24 ||
+            !ps2::font::pack_alpha4<24>(glyph.bitmap(), x, y, tile.alpha4))
             throw std::runtime_error(profile.file + ": settings glyph exceeds its tile");
-        for (unsigned row = 0; row < glyph.height; ++row) {
-            for (unsigned col = 0; col < glyph.width; ++col) {
-                const auto alpha = (glyph.alpha[row * glyph.width + col] * 15 + 127) / 255;
-                const auto px = x + col;
-                tile.alpha4[(y + row) * 12 + px / 2] |= std::uint8_t(alpha << ((px & 1) * 4));
-            }
-        }
     }
 #else
     throw std::runtime_error(profile.file + ": window build lacks its settings font inventory");
@@ -935,16 +928,9 @@ void prepare_pc_font(const std::filesystem::path &root) {
         for (unsigned i = 0; i < atlas->size(); ++i) {
             const auto glyph = outline.rasterize_pixels(at1::caption_outline::scalar(i), profile.em*density);
             const int x = density + glyph.x, y = profile.baseline*density + glyph.y;
-            if (x < 0 || y < 0 || x + int(glyph.width) > side || y + int(glyph.height) > side)
-                throw std::runtime_error("settings outline exceeds its tile");
             auto high = std::make_shared<at1::native_ui::HighGlyph>();
-            for (unsigned row = 0; row < glyph.height; ++row) {
-                for (unsigned col = 0; col < glyph.width; ++col) {
-                    const auto alpha = (glyph.alpha[row*glyph.width+col]*15+127)/255;
-                    const auto px = x+col;
-                    (*high)[(y+row)*(side/2)+px/2] |= std::uint8_t(alpha<<((px&1)*4));
-                }
-            }
+            if (!ps2::font::pack_alpha4<side>(glyph.bitmap(), x, y, *high))
+                throw std::runtime_error("settings outline exceeds its tile");
             (*atlas)[i].high = std::move(high);
         }
     } catch (const std::exception &error) {

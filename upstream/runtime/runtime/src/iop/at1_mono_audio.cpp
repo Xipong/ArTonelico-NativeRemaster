@@ -1,6 +1,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_audio_contract.hpp"
 #include "at1_installed_stream.hpp"
+#include "ps2/audio_mix.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
@@ -51,7 +52,6 @@ constexpr std::array member_counts{190u, 1000u, 1000u, 1000u, 1000u, 1000u, 1000
 constexpr std::uint32_t member_limit = 1u << 20;
 constexpr std::uint32_t slot_count = 2;
 constexpr std::uint32_t mixer_rate = 48000;
-constexpr std::uint32_t phase_one = 1u << 15;
 constexpr std::size_t stream_window = 64 * 1024;
 constexpr std::size_t stream_frames = 4096;
 constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
@@ -808,8 +808,8 @@ bool ready(Slot &slot) {
     // CRI_ADXI +0x98a8 computes a Q15 source step. The 2x path
     // (+0xa3bc) emits its last carried sample after the last midpoint.
     const auto rate = slot.clip->sample_rate;
-    slot.sample_step = rate * phase_one / mixer_rate;
-    const auto source_extent = std::uint64_t(slot.clip->pcm.size()) * phase_one;
+    slot.sample_step = rate * audio::phase_one_q15 / mixer_rate;
+    const auto source_extent = std::uint64_t(slot.clip->pcm.size()) * audio::phase_one_q15;
     slot.output_limit = (source_extent + slot.sample_step - 1) / slot.sample_step + (rate == mixer_rate / 2);
     if (slot.output_frame >= slot.output_limit) {
         silence(slot);
@@ -864,34 +864,6 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
     return produced;
 }
 
-// The common 24 kHz cues alternate carried samples and midpoints. Run
-// whole pairs without re-extracting the Q15 phase and reloading the same
-// source samples twice, while preserving the original signed rounding.
-void mix_half_rate(std::int32_t (*bus)[2], std::size_t count,
-                   std::span<const std::int16_t> pcm, std::uint32_t frame, std::int32_t gain) {
-    auto index = frame / 2;
-    std::int32_t previous = index ? pcm[index - 1] : 0;
-    const auto emit = [gain](std::int32_t (&out)[2], std::int32_t sample) {
-        const auto output = (sample * gain) >> 8;
-        out[0] += output;
-        out[1] += output;
-    };
-    if ((frame & 1u) && count) {
-        const std::int32_t next = pcm[index++];
-        emit(*bus++, (previous + next) >> 1);
-        previous = next;
-        --count;
-    }
-    while (count >= 2) {
-        const std::int32_t next = pcm[index++];
-        emit(*bus++, previous);
-        emit(*bus++, (previous + next) >> 1);
-        previous = next;
-        count -= 2;
-    }
-    if (count) emit(*bus, previous);
-}
-
 bool mix(std::int32_t (*bus)[2], std::size_t frames) {
     if (!initialized || !disc::native_read_current(mount)) return false;
     bool produced = mix_music(bus, frames);
@@ -901,22 +873,8 @@ bool mix(std::int32_t (*bus)[2], std::size_t frames) {
         // Both retail paths start with a carried zero. The fractional-rate
         // path (+0xaca8) advances the source only when the phase crosses 1.
         const auto count = std::min(frames, slot.output_limit - slot.output_frame);
-        const auto &pcm = slot.clip->pcm;
-        if (count >= 3 && slot.sample_step == phase_one / 2) {
-            mix_half_rate(bus, count, pcm, slot.output_frame, slot.gain);
-        } else {
-            auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
-            for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
-                const auto index = phase >> 15;
-                const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
-                const std::int32_t previous = index ? pcm[index - 1] : 0;
-                auto sample = previous;
-                if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
-                const auto output = (sample * slot.gain) >> 8;
-                bus[i][0] += output;
-                bus[i][1] += output;
-            }
-        }
+        audio::mix_mono_linear({bus, count}, slot.clip->pcm, slot.output_frame, slot.sample_step,
+                               static_cast<std::int16_t>(slot.gain));
         slot.output_frame += count;
         produced |= count != 0;
         if (slot.output_frame == slot.output_limit) silence(slot);
