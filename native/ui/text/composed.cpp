@@ -109,7 +109,7 @@ void capture_recipe_message(const Cpu &c,const RecipeEdge &e) {
     if(e.pc==0x315810) {
         // 3157f0 resolves the selected name, NOT necessarily the base item.
         // Follow the returned variant field without repeating the recipe scan.
-        const auto selected=db::recipe_variant_at(live_database(),c.r[15].w[0]+8);
+        const auto selected=db::retail::recipe_variant_at(live_database(),c.r[15].w[0]+8);
         if(selected && (selected->recipe.product()!=std::int16_t(ld16(owner+0x2f08a)) ||
                         selected->recipe.variant_name(selected->number)!=n.source))return;
     }
@@ -412,7 +412,7 @@ std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru
         const auto record=ld32(slot+4);
         if(!record || (id&0x8000) || ld8(slot+8))continue;
         const auto skill=db::skills.find(database,id);
-        if(!skill || record!=skill->address)return none;
+        if(!skill || !skill->fields.matches(record))return none;
         if(skill->level()>int(level))continue;
         const auto alternate=skill->alternate_name();
         if(!span(alternate,1))return none;

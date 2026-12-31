@@ -11,13 +11,10 @@
 #include <stdexcept>
 
 namespace ps2::at1_ui_text::detail {
-bool skill_description_offset(unsigned offset,const db::SkillDescriptions &descriptions) {
-    return std::ranges::binary_search(descriptions,address(offset,1));
-}
-static unsigned bind_recipe_format(Target &target,db::View database) {
-    for(unsigned i=0;i<db::recipe_speakers.count;++i) {
+static unsigned bind_recipe_format(Target &target,db::TextId text,const db::retail::Cold &database) {
+    for(unsigned i=0;text!=db::TextId{} && i<db::recipe_speakers.count;++i) {
         const auto speaker=db::recipe_speakers.find(database,i).value();
-        const auto slots=target.source==speaker.missing()?1u:target.source==speaker.made()?2u:0u;
+        const auto slots=text==speaker.missing()?1u:text==speaker.made()?2u:0u;
         if(!slots)continue;
         target.recipe_speaker=std::uint8_t(i);
         return slots;
@@ -145,7 +142,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         if(package.empty())return true;
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"UI mode");
         require(source_elf.supported(),"actual UI ELF hash drift");
-        const db::View database{elf,RetailElf::guest_base-RetailElf::file_offset};
+        const auto database=db::retail::from_image(elf);
         const auto descriptions=db::physical_descriptions(database);
         constexpr auto font_offset = RetailElf::file_offset + (0x644ef0 - RetailElf::guest_base);
         const auto font_list = elf.subspan(font_offset, 4558);
@@ -167,12 +164,13 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             auto off=u32(),ns=u32(),nt=u32(),flags=u32();
             require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
             Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
-            t.skill_description=skill_description_offset(off,descriptions);
+            const auto text=db::retail::text_id(t.source);
+            t.skill_description=db::is_physical_description(descriptions,text);
             const auto slots=t.source==pickup_plural || t.source==pickup_topic ||
                 t.source==next_skill || t.source==learned_skills?2u:
                 t.source==pickup_single || t.source==pickup_full || t.source==0xa2d0b0 ||
                 t.source==pickup_delivery || t.source==pickup_money || t.source==first_skill ||
-                std::ranges::find(procurement_formats,t.source)!=procurement_formats.end()?1u:bind_recipe_format(t,database);
+                std::ranges::find(procurement_formats,t.source)!=procurement_formats.end()?1u:bind_recipe_format(t,text,database);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             parse_authenticated_elf_source(t,elf.subspan(off,ns));
             parse(t,true);

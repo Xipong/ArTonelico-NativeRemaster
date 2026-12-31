@@ -278,8 +278,6 @@ void save_slot_glyph(Cpu &c) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
-static constexpr auto elf_bias=RetailElf::guest_base-RetailElf::file_offset;
-
 std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,const RetailElf &retail) {
     if(path.empty())return {};
     const auto elf=retail.bytes();
@@ -294,7 +292,7 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
     };
     require(next() && line=="AT1-CRYSTAL-HELP 1","crystal help header");
     std::vector<CrystalHelp> result;
-    const db::View database{elf,elf_bias};
+    const auto database=db::retail::from_image(elf);
     std::bitset<db::crystals.count> seen;
     while(next()) {
         unsigned index{};
@@ -328,12 +326,10 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
         for(unsigned i=0;i<db::crystals.count;++i)
             require(i==index || db::crystals.row(database,i).value().description()!=source,
                     "shared crystal help slot");
-        require(RetailElf::contains_initialized(source,target.size()),"crystal help address");
-        const auto slot=elf.subspan(source-elf_bias,RetailElf::initialized_size-(source-RetailElf::guest_base));
-        const auto end=std::ranges::find(slot,0);
-        require(end!=slot.end() && target.size()<=std::size_t(end-slot.begin())+1,"crystal help exceeds original slot");
+        const auto slot=database.text(source);
+        require(target.size()<=slot.size(),"crystal help exceeds original slot");
         // Retain the full tail so both directions compare the entire slot.
-        target.insert(target.end(),slot.begin()+target.size(),end+1);
+        target.insert(target.end(),slot.begin()+target.size(),slot.end());
         result.push_back({index,std::move(target)});
     }
     require(!result.empty(),"empty crystal help catalog");
@@ -342,13 +338,16 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
 
 void present_crystal_help(std::span<const CrystalHelp> help,std::span<const std::uint8_t> elf,bool present) {
     if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
+    const auto database=db::retail::from_image(elf);
     for(const auto &[index,replacement]:help) {
-        const auto row=db::crystals.row({elf,elf_bias},index);
-        if(!row)continue;
-        const auto source=row->description();
-        if(!equal(row->address,elf.subspan(row->address-elf_bias,db::crystals.stride)) ||
-           indexed_row(state.static_sources,source)!=state.targets.size())continue;
-        const auto original=elf.subspan(source-elf_bias,replacement.size());
+        const auto row=db::crystals.row(database,index);
+        const auto live=db::crystals.row(live_database(),index);
+        if(!row || !live || !live->fields.unchanged(row->fields))continue;
+        const auto description=row->description();
+        const auto original=database.text(description);
+        if(original.empty() || original.size()!=replacement.size())continue;
+        const auto source=db::retail::source(description);
+        if(indexed_row(state.static_sources,source)!=state.targets.size())continue;
         const std::span<const std::uint8_t> localized=replacement;
         if(!equal(source,present?original:localized))continue;
         const auto text=present?localized:original;

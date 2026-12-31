@@ -13,26 +13,45 @@ import program_image
 from at1_iso_root import ELF_SHA256
 
 
-def test_database_views_and_bank_extents(tmp_path):
-    binary = NativeProgram(('tests/at1_database_cpu.cpp',), includes=('native',), flags=WARNINGS).build(
-        tmp_path / 'database')
+database = NativeProgram(('tests/at1_database_cpu.cpp',), includes=('native',), flags=WARNINGS).fixture()
+
+
+def test_independent_tables_without_ee_or_image(database):
+    run_native(database, '--local', drop_prefixes=('AT1_',))
+
+
+def test_database_views_and_bank_extents(database):
     actual = {}
-    for line in run_native(binary).stdout.splitlines():
+    for line in run_native(database).stdout.splitlines():
         bank, start, length = line.split()
-        actual.setdefault(f'database/{bank}.at1db', []).append((int(start), int(length)))
-    # Family bounds, type codes and names are separate from the item records.
-    actual['database/items.at1db'].extend([(0x797e40, 26), (0x797e60, 24), (0x797e78, 48)])
-    for path, spans in actual.items():
-        assert set(spans) <= set(program_image._BANKS[path]), path
+        path = 'localization/ja/ui.at1strings' if bank == 'strings' else f'database/{bank}.at1db'
+        actual.setdefault(path, []).append((int(start), int(length)))
+    assert {path: tuple(spans) for path, spans in actual.items()} == {
+        path: spans for path, spans in program_image._BANKS.items() if path.endswith(('.at1db', '.at1strings'))}
 
 
-def test_database_recipe_links_and_item_selector():
+def test_database_recipe_links_and_item_selector(database, tmp_path):
     path = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     if not path.is_file():
         raise SkipTest('requires the pinned Japanese retail image')
     image = path.read_bytes()
     assert hashlib.sha256(image).hexdigest() == ELF_SHA256
     banks = program_image.split(image)
+    # Only compact banks plus the four speaker records (not a named bank).
+    # Do not publish the image, its complement or a guest allocation to C++.
+    parts = [banks[f'database/{name}.at1db'] for name in
+             ('skills', 'enemies', 'crystals', 'songs', 'items', 'cards', 'recipes')]
+    parts.extend((banks['localization/ja/ui.at1strings'], image[0x7bcfa8:0x7bd038]))
+    paths = [tmp_path / str(i) for i in range(len(parts))]
+    for target, payload in zip(paths, parts, strict=True):
+        target.write_bytes(payload)
+    result = run_native(database, *paths, drop_prefixes=('AT1_',), cwd=tmp_path)
+    # Some blank song slots point outside the installed UI pools. All and
+    # only the non-empty descriptions must resolve back to the same source.
+    songs = struct.iter_unpack('<132xI8x', banks['database/songs.at1db'])
+    assert [tuple(map(int, row.split())) for row in result.stdout.splitlines()] == [
+        (i, ref) for i, (ref,) in enumerate(songs) if image[ref - 0xff000]]
+
     def read(address, fmt):
         return struct.unpack_from('<' + fmt, image, address - 0xff000)
     # 2d7768 and 2d77cc: the family selector and twelve distinct name paths.

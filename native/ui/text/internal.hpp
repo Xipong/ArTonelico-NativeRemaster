@@ -17,7 +17,7 @@
 
 namespace ps2::at1_ui_text::detail {
 namespace db=::at1::database;
-inline db::View live_database() { return {guest_source_ram()}; }
+inline db::retail::Live live_database() { return {guest_source_ram()}; }
 constexpr unsigned retail_rgb(unsigned intensity) { return std::min(255u,(intensity*255u+64u)/128u); }
 using Bytes = std::vector<std::uint8_t>;
 using IndexedRow = std::pair<std::uint32_t,std::size_t>;
@@ -164,7 +164,6 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
 bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::uint8_t> b);
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p);
 Bytes read(const std::filesystem::path &p, std::size_t limit);
-bool skill_description_offset(unsigned offset,const db::SkillDescriptions &descriptions=db::physical_descriptions(live_database()));
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});
