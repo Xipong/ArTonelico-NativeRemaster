@@ -206,8 +206,12 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
         {{132,107,123},{107,82,90},{198,189,189},{181,173,181}},
         {{107,123,132},{82,90,107},{189,189,198},{173,181,181}},
     };
-    if(palette>=std::size(songs))return false;
-    const auto &song=songs[palette];
+    // Other sheets have their own CLUT numbering (e.g. card bank 3).
+    // Only the CARD_MAGIC paint roles index this three-bank table.
+    const bool song_ink = style==CaptionStyle::song_page || style==CaptionStyle::song_level ||
+                          style==CaptionStyle::song_total;
+    if(song_ink && palette>=std::size(songs))return false;
+    const auto &song=songs[song_ink ? palette : 0];
     // A heading occupies the shared menu rail, not the Japanese glyph cell.
     // Use the entire line at the chosen cap height, with denser spacing only
     // in this role. The two longest complete translations need 64-67% width.

@@ -37,7 +37,8 @@ def caption_consumer(elf,out):
     (out/'caption_source_binding.hpp').write_text(labels.binding_header(elf.read_bytes(),p,digest))
     binary=out/'caption-test'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer',
+        *(['-Wl,--stack,16777216'] if sys.platform=='win32' else ['-no-pie']),
         '-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
         '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
         str(ROOT/'tests/ui/native_caption_font_test.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(binary)]
@@ -217,6 +218,10 @@ class CaptionFontTests(unittest.TestCase):
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
             self.assertEqual(report['count'],80)
+            # Bank 3 on the collection sheet is legal. The native load below
+            # must not reject the entire catalog using CARD_MAGIC's bank count.
+            read_sprite=labels.elf_reader(elf.read_bytes(),labels.profile()[0])
+            self.assertEqual(read_sprite(0x4167b0,20)[14],3)
             self.assertEqual({row['sprite']: (row['render'], row['admitted_extent'])
                               for row in report['labels'] if row['asset_id']=='r2553-m7' or row['sprite']=='00411bc4'},
                              {'00411bc4': ('Вещь', [50, 18]), '00416788': ('Рецепт синтеза', [155, 15]),
@@ -354,7 +359,7 @@ class CaptionFontTests(unittest.TestCase):
     @staticmethod
     def visual(captures,report,destination):
         from PIL import Image,ImageDraw,ImageFont
-        font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
+        font=ImageFont.truetype(str(labels.FONT_FILE),16)
         rows=[r for r in report['labels'] if r['fit']]
         sheet=Image.new('RGB',(1060,70+len(rows)*152),(23,29,42)); draw=ImageDraw.Draw(sheet)
         draw.text((12,8),'PRODUCTION C++ / Days One / fitted source boxes / alpha0..128 / no game',font=font,fill='white')
