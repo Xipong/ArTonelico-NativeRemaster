@@ -461,8 +461,12 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         require(font != nullptr, "unknown text_font_profile (see assets/fonts/profiles.json)");
         return *font;
     };
-    if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
-        bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui")) {
+    if (sources) {
+        // The manifest owns game text. Switching the built-in PC menu locale
+        // on this route does not need the bundled story or UI packages.
+        p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
+    } else if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
+               bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui")) {
         // Availability is advisory; only an explicit native text request fails
         // on a bad/missing font catalog. Japanese uses the original glyphs.
         try {

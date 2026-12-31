@@ -478,6 +478,7 @@ class LauncherTests(LauncherFixture):
         payload = self.accepted('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(payload['user_data'], builder.winpath(selected))
         e = payload['environment']
+        self.assertEqual(e['PS2_FULLSCREEN'], '1')
         self.assertEqual([e[k] for k in ('PS2_WINDOW_WIDTH','PS2_WINDOW_HEIGHT','PS2_RENDER_PERCENT','PS2_PRESENT_FPS','PS2_CURSOR_SCALE','PS2_NO_LIMIT')], ['1600','1000','150','165','200','1'])
         payload = self.accepted('--dry-run', '--config', builder.winpath(config), '--profile', 'desktop-fhd', '--fps-limit', '30', '--cursor-scale', 'auto')
         self.assertEqual((payload['environment']['PS2_WINDOW_WIDTH'], payload['environment']['PS2_PRESENT_FPS']), ('1920', '30'))
@@ -822,6 +823,28 @@ class LauncherTests(LauncherFixture):
         manifest.write_text(header + 'music "music.txt"\n', encoding='utf-8')
         self.rejected('--dry-run', '--resource-pack', builder.winpath(manifest),
                       '--user-data', builder.winpath(pack), error='overlap')
+
+    def test_manifest_keeps_pc_language_independent_of_game_text(self):
+        manifest = self.fixture / 'menu-language.at1pack'
+        data = self.root / 'menu-language-user'
+        data.mkdir()
+        prefs = data / 'player-settings.ini'
+        prefs.write_text('[launcher]\nlanguage=ru-opening\n', encoding='utf-8')
+        args = ('--dry-run', '--resource-pack', builder.winpath(manifest), '--user-data', builder.winpath(data))
+        backup = self.ru_ui.with_suffix('.saved')
+        self.ru_ui.rename(backup)
+        try:
+            # No bundled translation is needed when language only controls the PC menu.
+            for choice, package in [('original', ''), (f'"{self.text_package.name}"', builder.winpath(self.text_package))]:
+                manifest.write_text(f'AT1_RESOURCE_SOURCES_V1\ntext {choice}\n', encoding='utf-8')
+                for override, language in [((), 'ru-opening'), (('--language', 'japanese'), 'japanese')]:
+                    with self.subTest(choice=choice, language=language):
+                        env = self.accepted(*args, *override)['environment']
+                        self.assert_environment(env, PS2_PLAYER_LANGUAGE=language, PS2_PLAYER_RU_AVAILABLE='1',
+                                                PS2_AT1_TEXT_PACKAGE=package, PS2_AT1_UI_PACKAGE='')
+            self.assertEqual(prefs.read_text(encoding='utf-8'), '[launcher]\nlanguage=ru-opening\n')
+        finally:
+            backup.rename(self.ru_ui)
 
     def test_explicit_music_pack_resolves_from_player_and_rejects_missing_files(self):
         directory = self.fixture / 'музыка CLI'
