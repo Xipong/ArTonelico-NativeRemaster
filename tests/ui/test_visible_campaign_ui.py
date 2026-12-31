@@ -186,6 +186,21 @@ def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
     names = {read(0x7056c8+i*68,'<I')[0]-0xff000 for i in range(340)}
     descriptions = {read(0x7056c8+i*68+64,'<I')[0]-0xff000 for i in range(340)}
     assert len(names) == 340 and len(descriptions) == 335
+    # The retail prose mislabels two song crystals as equipment (#483).
+    # Read the installation slot from each crystal, not from its help text.
+    categories = ('[Для красной магии]', '[Для синей магии]', '[Для зелёной магии]', '[Для экипировки]')
+    for i in range(340):
+        record = 0x7056c8 + i * 68
+        slot, = read(record + 12, '<H')
+        off = read(record + 64, '<I')[0] - 0xff000
+        parts = authored['targets'][key(off)]['parts']
+        assert parts[0] == categories[slot], key(off)
+        if i == 319:  # Cosmic Diamond
+            assert read(record + 56, '<h') == (-30,)
+            assert parts[1] == 'Снижает GD красной песни на 30.'
+        if i == 339:  # Seraph Sphere
+            assert read(record + 8, '<HH') == (28, 200)
+            assert parts[1] == 'Усиливает эффект синей магии на 200%.'
     for off in names | descriptions:
         # Fullwidth numbers, units and symbols occupy one complete Japanese
         # cell apiece next to the stock quantity and crystal model.
