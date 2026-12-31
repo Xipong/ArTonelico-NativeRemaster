@@ -9,6 +9,7 @@
 #include "ps2/system.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_retail_elf.hpp"
+#include "ps2/native_image.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_texture_labels.hpp"
@@ -130,6 +131,7 @@ static int run_game(int argc, char **argv) {
 
     ps2::disc::AssetBytes boot_bytes;
     std::optional<ps2::RetailElf> retail_elf;
+    std::optional<ps2::ee::BoundImage> installed;
     std::optional<std::uint32_t> boot_entry;
     const auto load_boot = [&] {
         if (boot_entry) return 0;
@@ -139,7 +141,8 @@ static int run_game(int argc, char **argv) {
             retail_elf.emplace(*boot_bytes);
         }
         std::uint32_t entry = 0;
-        if (!ps2::load_installed_program(*retail_elf, entry)) {
+        installed = ps2::ee::compiled_image().bind(retail_elf->bytes());
+        if (!installed || !ps2::load_program(installed->program(), entry)) {
             std::fputs("cannot load installed program image\n", stderr);
             return 1;
         }
@@ -416,7 +419,7 @@ static int run_game(int argc, char **argv) {
             std::fprintf(stderr, "[at1-text] startup state loading requires a new cold process; memory cards unchanged\n");
             return 2;
         }
-        if (!ps2::arm_installed_restart(*retail_elf, ps2::host::game_program)) {
+        if (!ps2::arm_installed_restart(*retail_elf, std::move(*installed), ps2::host::game_program)) {
             std::fputs("[ee] cannot bind the authenticated installed restart program\n", stderr);
             return 2;
         }

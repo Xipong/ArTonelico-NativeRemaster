@@ -189,7 +189,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         # mode-5 continuation. Read its packed vertices after the author runs.
         unit_9 = (units/'unit_0009.cpp').read_text('ascii')
         unit_a = (units/'unit_000A.cpp').read_bytes()
-        assert sha256(unit_a).hexdigest() == 'd0e1186aef174c554088356ce582ae8417abe828d6f39f4a055401b57c5cae02'
+        assert sha256(unit_a).hexdigest() == '63b8e469472bc4549bc93305e8c3cc81a6006535d03243e7352f35253d324a57'
         unit_a = unit_a.decode('ascii')
         actor = body(unit_9,0x127a0c).replace('L_00127A58:\n','L_00127A58:\n    collect_projected_hse();\n')
         actor = actor.replace('L_00127F08:\n','L_00127F08:\n    capture_projected_hse(c,2);\n')

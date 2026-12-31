@@ -12,6 +12,22 @@ import at1_iso_root as source
 import program_image as image
 
 
+def test_v1_bank_bytes_and_flat_fixtures():
+    # Independent reference from the original AT1MEM01 writer, no disc required.
+    elf = (bytes(range(256)) * 39_000)[:9_974_324]
+    parts = image.split(elf)
+    memory = parts[image.MEMORY]
+    count, = struct.unpack_from('<I', memory, 12)
+    assert hashlib.sha256(memory[:16 + count * 12]).hexdigest() == (
+        '791a1ecc7cc7ae882bea51542de7462d2065f94bb3ee9f344db79ea888b7a526')
+    assert hashlib.sha256(b''.join(parts[path] for path in image.PATHS)).hexdigest() == (
+        '73a38963709d51e948a991b5086c209b1f25fd9aac8a9d5435f90961a2614e0e')
+    assert image.restore(lambda name, limit: parts[name]) == elf
+    flat = image.split(b'fixture')
+    assert flat == {image.MEMORY: struct.pack('<8sII', b'AT1MEM01', 7, 0) + b'fixture'}
+    assert image.restore(lambda name, limit: flat[name]) == b'fixture'
+
+
 def test_exact_retail_banks_and_recovery():
     path = ROOT / 'game-data/boot.elf'
     if not path.is_file():

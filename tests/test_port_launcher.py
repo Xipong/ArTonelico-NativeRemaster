@@ -65,6 +65,7 @@ def native_json(exe, *args, env=None, cwd=None):
 
 SOURCE_BINDINGS = ('upstream/runtime/core/runtime/include/ps2/scripted_input.hpp',
                    'native/at1_program_image.hpp', 'tools/program_image.py',
+                   'upstream/runtime/core/tools/tkte_banks.py', 'upstream/runtime/core/runtime/include/ps2/program_banks.hpp',
                    'native/port_launcher.cpp', 'upstream/runtime/core/runtime/include/at1_sha256.hpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
                    'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',

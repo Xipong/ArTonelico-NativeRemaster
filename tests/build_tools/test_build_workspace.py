@@ -195,6 +195,7 @@ def native_chain(tmp_path, monkeypatch):
         return transform
     (project / 'tools').mkdir()
     for path in (*stage_api.AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
         (project / path).write_text('# test entry point')
     (project / 'tools/native_plan.py').write_text('# test plan')
     (project / 'tools/instrument_one_units.py').write_text('import helper\n')

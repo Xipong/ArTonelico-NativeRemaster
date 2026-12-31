@@ -22,8 +22,9 @@ import test_package_port as base
 # Reuse the producer suite's synthetic ISO without sharing output directories.
 disc = importer_fixture.disc
 port = base.port
-TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
-         'tools/at1_iso_root.py', 'tools/program_image.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
+TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py', 'tools/native_sources.py',
+         'tools/at1_iso_root.py', 'tools/program_image.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
+         'upstream/runtime/core/tools/tkte_banks.py')
 READERS = ('native/at1_game_data_layout.hpp', 'native/at1_game_data_layout.cpp',
            'native/at1_program_image.hpp', 'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
 
@@ -119,6 +120,7 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component,
     assert record['format'] == 'at1-native-component-data-v1'
     assert record['files'] == files
     assert set(record['producer_sources']) == {*TOOLS, 'native/at1_program_image.hpp',
+                                               'upstream/runtime/core/runtime/include/ps2/program_banks.hpp',
                                                'native/at1_installed_rpk.hpp', 'native/at1_installed_stream.hpp'}
     with zipfile.ZipFile(case.destination) as archive:
         assert {n for n in archive.namelist() if n.startswith('game-data/')} == files.keys()
@@ -211,6 +213,7 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
     assert port.binding(iso) == before
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
                    'tools/program_image.py', 'native/at1_program_image.hpp',
+                   'upstream/runtime/core/tools/tkte_banks.py', 'upstream/runtime/core/runtime/include/ps2/program_banks.hpp',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
                    'native/at1_game_data_layout.cpp'):
         with pytest.raises(ValueError, match='required archive inventory missing|archive complete runtime source inventory mismatch'):

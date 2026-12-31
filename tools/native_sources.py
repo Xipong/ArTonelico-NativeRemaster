@@ -80,6 +80,8 @@ _TEXTURE_LABEL_LOCAL = native(
 # These files also belong to the runtime source manifest. A detached runtime
 # checkout must match the corresponding project paths byte for byte.
 RUNTIME_PREFIX = 'upstream/runtime/'
+PROGRAM_BANK_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_banks.py'
+PROGRAM_BANK_READER = RUNTIME_PREFIX + 'core/runtime/include/ps2/program_banks.hpp'
 HD_RUNTIME = (
     *('runtime/src/render/gpu/' + name for name in (
         'at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp',
@@ -101,7 +103,8 @@ _TEXTURE_LABEL_RUNTIME = (
     'core/runtime/include/ps2/ui_coordinates.hpp', 'core/runtime/include/ps2/hud_layout.hpp',
 )
 TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
-RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
+RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BANK_TOOL.removeprefix(RUNTIME_PREFIX),
+                    *_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
                     'core/runtime/include/ps2/video_geometry.hpp', 'core/runtime/include/ps2/window_target.hpp',
                     'core/runtime/include/ps2/scripted_input.hpp', 'core/runtime/include/ps2/capture_tiles.hpp',
                     'core/cmake/desktop.cmake', 'core/host/window/display_mode.hpp',

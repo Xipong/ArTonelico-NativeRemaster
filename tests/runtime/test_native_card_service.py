@@ -36,7 +36,7 @@ def witness(tmp_path_factory):
 def build_witness(result, *extra):
     build(
         '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-pthread', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-        *extra,
+        '-DPS2_SAVE_FILES_TEST', *extra,
         ROOT / 'tests/runtime/native_card_service_cpu.cpp', ROOT / 'native/at1_card_service.cpp',
         runtime_core() / 'runtime/src/iop/card_filesystem.cpp', runtime_core() / 'runtime/src/iop/sio2.cpp',
         ROOT / 'native/at1_native_controller.cpp', runtime_core() / 'runtime/src/os.cpp', '-o', result,

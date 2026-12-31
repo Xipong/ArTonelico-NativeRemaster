@@ -86,16 +86,16 @@ def original_model_fixture(tmp_path_factory):
     generated, elf, _ = visibility_inputs()
     from ui_source_oracle import wide_features
     digests = {
-        '000B': 'b6c23368c56f38da1cb84d37ff4d67877edf98459dc3f5b5b7e473c1d6b4ca63',
-        '0013': 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
-        '0014': '230c92205fd601492237fc3f7bc33ed5dace0d9edc6be13f8240c5601606d2c2',
-        '0015': '4bf036b4854648f519af7c7f4dc17c58a3ec9d557f8b035e7d1190b3c45c43fc',
-        '0073': 'dde92e0b8589d2e3310715bb9aa8a27147c9584a34405314fbf3745bb82f61b8',
-        '0088': 'dc8e6623355f1dc9d2aef9d8c21dad2056f871d9091465c293416e249bda2c15',
-        '008D': '6c1863adeb356ee01f560f1993ef8bf1820401632d681312482bfcc8c8729ccf',
-        '008E': '81e984faa9eac86f048972f8658af417b5ea5cc0a2211b50c0afc5037f5681cf',
+        '000B': 'af51122a16bbfa98d4fcfbf9689c87b3db2cdea12d5e5e0c0a1521e22eab487e',
+        '0013': '97bca5c7de728dfdf9b3906f6fe3cda8fbe61b0167c0cb79cae92ab881907b48',
+        '0014': 'f7663fbb39e48ddef895300d267dabbd4fe8934546c8fb3bbdd153c9bf1ccef8',
+        '0015': '3a35d7ce0b65a71b5920fc4dd937adcdf6967c1298694310703495172dceb273',
+        '0073': '490ebc79156aa6e7a194ca927a563bc0cbda7c5a5d14aef989fb950811575b3f',
+        '0088': '7f765333a28ea558e3c856a25e0062f071299de4b92f57c13a8a9fcada9844c7',
+        '008D': '791ca06c0cd29a94ff226455eeb8c2559a8f57ffe487f38aea416279dcb65a58',
+        '008E': '6085f81d837d3295eff99b3295e90d5522c0b3bc07b76c85d65d5ff131f9d0d3',
         '008F': '66949b3070f70fe2a51d3e153eb876fed487a55cf537596688a10027421aab10',
-        '0090': 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9',
+        '0090': '44d8a9868d0dbcdec0280654c02cf648756a85a56a0ee719d430dddea480cd68',
     }
     raw = {}
     for unit, digest in digests.items():

@@ -135,7 +135,7 @@ namespace {
 bool boot_started = false;
 struct InstalledRestart {
     disc::AssetBytes image;
-    ee::Region initial;
+    ee::BoundImage initial;
     std::string program;
     std::optional<disc::Entry> entry;
     std::vector<at1_ui_text::CrystalHelp> help;
@@ -364,7 +364,15 @@ struct MachineCheckpoint {
     MachineCheckpoint(const WideQuickProfile *wide=nullptr, std::string_view *failure=nullptr)
         : profile(wide), read_failure(failure) {}
     const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
+    static state::MemorySeed memory_seed() {
+        // Only arm_installed_restart binds this immutable, digest-checked SLPS.
+        // Standalone machines have no initializer and use a zero baseline.
+        if (!installed_restart.image) return {};
+        const auto &region = installed_restart.initial.regions.front();
+        return {region.at, region.initial};
+    }
     void resources(state::Stream &s, bool restore) const {
+        s.use_memory_pages();
         if (profile) {
             auto saved = *profile;
             s.fields(saved.text, saved.labels);
@@ -560,27 +568,20 @@ struct Boot {
     }
 };
 
-// The AOT program is linked for this placement. Headers, symbol tables and
-// disc padding remain file data, not a second source of execution policy.
-ee::Region initial_region(const RetailElf &retail) {
-    return {RetailElf::guest_base, retail.initialized(), RetailElf::memory_size, false};
-}
-ee::Program linked_program(const ee::Region &region) {
-    return {RetailElf::entry_point, {&region, 1}};
-}
 } // namespace
 
-bool load_installed_program(const RetailElf &retail, std::uint32_t &entry) {
-    const auto region = initial_region(retail);
-    return !region.initial.empty() && install_program(linked_program(region), entry, Boot{});
-}
-
-bool arm_installed_restart(const RetailElf &retail, const std::string &program) {
+bool arm_installed_restart(const RetailElf &retail, ee::BoundImage initial, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
     // before guest execution. Normal load_elf/load_state keep their admission.
     if (boot_started || installed_restart.entry) return false;
     auto image = disc::program_image();
     if (!image || retail.bytes().empty() || retail.bytes().data() != image->data()) return false;
+    // The title's content bindings and checkpoint seed require the same
+    // single authenticated initializer as the one installed by the AOT host.
+    if (initial.regions.size() != 1) return false;
+    const auto &region = initial.regions.front();
+    if (region.scratch || region.at != RetailElf::guest_base || region.initial.data() != retail.initialized().data() ||
+        region.initial.size() != retail.initialized().size()) return false;
     const auto entry = disc::find(program);
     if (!entry || entry->directory || !entry->component || entry->size != image->size()) return false;
     std::vector<at1_ui_text::CrystalHelp> help;
@@ -592,7 +593,7 @@ bool arm_installed_restart(const RetailElf &retail, const std::string &program) 
             return false;
         }
     }
-    installed_restart = {std::move(image), initial_region(retail), program, entry, std::move(help)};
+    installed_restart = {std::move(image), std::move(initial), program, entry, std::move(help)};
     return true;
 }
 
@@ -623,7 +624,7 @@ static void restart_installed_machine() {
     if (installed_restart.entry->mount != disc::mount_revision() ||
         installed_restart.image != disc::program_image())
         throw std::runtime_error("installed restart lost its authenticated source");
-    replace_process(linked_program(installed_restart.initial), {installed_restart.program}, Boot{true});
+    replace_process(installed_restart.initial.program(), {installed_restart.program}, Boot{true});
 }
 
 namespace {

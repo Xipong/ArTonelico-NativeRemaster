@@ -56,7 +56,15 @@ static void installed_banks(char **paths) {
     };
     const auto skills=read(paths[0]),enemies=read(paths[1]),crystals=read(paths[2]),songs=read(paths[3]),
         items=read(paths[4]),cards=read(paths[5]),recipes=read(paths[6]),strings=read(paths[7]),speakers=read(paths[8]);
-    const auto cold=retail::from_banks({skills,enemies,crystals,songs,items,cards,recipes,strings,speakers,{},{},{}});
+    const auto suffixes=read(paths[9]),letters=read(paths[10]);
+    const auto cold=retail::from_banks({skills,enemies,crystals,songs,items,cards,recipes,strings,speakers,{},suffixes,{},letters});
+    for(unsigned i=0;i<5;++i) {
+        const auto id=db::enemy_suffixes.find(cold,i)->text();
+        assert(retail::source(id)==0xa79b60+8*i);
+        const auto text=cold.text(id);
+        assert(text.size()==(i?3:1) && text.data()==letters.data()+8*i);
+        if(i)assert(text[0]==0x82 && text[1]==0x5f+i);
+    }
     assert(db::usable_family_matches(cold));
     assert(db::recipes.find(cold,2)->product()==99 && !db::recipes.find(cold,108));
     assert(db::weapons.find(cold,191)->fields.bytes.data()==items.data()+72*64);
@@ -103,10 +111,10 @@ static void installed_banks(char **paths) {
 }
 
 int main(int argc,char **argv) {
-    if(argc==10){installed_banks(argv+1);return 0;}
+    if(argc==12){installed_banks(argv+1);return 0;}
     if(argc==2){independent_tables();return 0;}
     assert(argc==1);
-    Buffer ram(0xa00000);
+    Buffer ram(0xa79b88);
     const retail::Live live{{ram.data(),ram.size(),observe}};
     auto store=[&](unsigned at,unsigned value,unsigned size=4) {
         for(unsigned i=0;i<size;++i)ram.at(at+i)=std::uint8_t(value>>(8*i));
@@ -147,8 +155,13 @@ int main(int argc,char **argv) {
     constexpr unsigned last=0x7056c8+339*68;
     store(last+64,0x8a3600+0xff000);
     store(at+20,0x8a3600+0xff000);store(0x8a3600+0xff000,0x5678);
+    store(0x8bc0b0+4*4,0xa79b80);store(0xa79b80,0x6382);
     const Buffer image(ram.begin()+0xff000,ram.end());
     const auto cold=retail::from_image(image);
+    const auto suffix=db::enemy_suffixes.find(cold,4)->text();
+    assert(cold.text(suffix).size()==3 && retail::source(suffix)==db::enemy_suffixes.find(live,4)->text());
+    assert(retail::text_id(0xa79b5f)==db::TextId{} && retail::text_id(0xa79b88)==db::TextId{});
+    assert(retail::from_image(std::span(image).first(image.size()-1)).text(suffix).empty());
     const auto description=retail::text_id(0x8a3600+0xff000);
     const auto frozen=db::crystals.find(cold,565);
     const auto current=db::crystals.find(live,565);
@@ -169,7 +182,8 @@ int main(int argc,char **argv) {
     emit("skills",&retail::Banks::skills);emit("enemies",&retail::Banks::enemies);emit("songs",&retail::Banks::songs);
     emit("recipes",&retail::Banks::recipes);emit("crystals",&retail::Banks::crystals);
     emit("items",&retail::Banks::items);emit("cards",&retail::Banks::cards);
-    for(const auto &pool:retail::pools)std::cout<<"strings "<<pool.start<<' '<<pool.end-pool.start<<'\n';
+    for(const auto &pool:retail::pools)if(pool.bank==&retail::Banks::strings)
+        std::cout<<"strings "<<pool.start<<' '<<pool.end-pool.start<<'\n';
     unsigned next_id=0;
     auto family=[&](unsigned address,auto table,unsigned name_offset) {
         assert(table.first_id==next_id);

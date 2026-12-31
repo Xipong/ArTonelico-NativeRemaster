@@ -34,7 +34,7 @@ def prepare_projected_hse_retail(tmp_path):
                                    'requires private pinned retail ELF/AOT')
     from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
     authenticate_elf(elf.read_bytes())
-    pins = {**UNIT_PINS, 'unit_000A.cpp': 'd0e1186aef174c554088356ce582ae8417abe828d6f39f4a055401b57c5cae02'}
+    pins = {**UNIT_PINS, 'unit_000A.cpp': '63b8e469472bc4549bc93305e8c3cc81a6006535d03243e7352f35253d324a57'}
 
     def unit(n, spans):
         name = f'unit_{n:04X}.cpp'
@@ -68,7 +68,7 @@ def prepare_projected_hse_retail(tmp_path):
         unit(10, ((0x128000, 0x1287d8), (0x128f2c, 0x12903c)))
     # The retail runtime's billboard camera preparation (0x1302e4, kinds 1/4).
     camera_unit = (generated / 'unit_000C.cpp').read_bytes()
-    assert sha256(camera_unit).hexdigest() == '88737bcd10da42400e49938e3cce7c377bb5b250154ad3a3bf7c4b292fa5fcd8'
+    assert sha256(camera_unit).hexdigest() == 'e819b1792494828c4313941440131e21f7d2122374cce74dc108be2800571148'
     camera_unit = camera_unit.decode('ascii')
     first = camera_unit.index('\nL_00130364:\n') + 1
     last = camera_unit.index('\nL_00130438:\n') + 1

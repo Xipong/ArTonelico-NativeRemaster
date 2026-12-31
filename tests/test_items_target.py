@@ -8,7 +8,7 @@ from pathlib import Path
 from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
-TARGET_PIN='cd859e252c945a2e8abea3770454e007020b05dea1b6b4a69808e63cb71794af'
+TARGET_PIN='02466e48fb8cfb6b503ef3dadf68cdd314a8e2fb4c848d7a518b6b7bf5ba9bd9'
 
 def source_parts():
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])

@@ -1593,10 +1593,13 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
-    if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4)
+    // The verified footer also runs without an installed window HUD (classic
+    // scene, replay or offscreen). Only Hor+ depends on the active wide frame.
+    if(encounter_movie() || (enabled_ && !active_frame_) ||
+       !(scale>0.f && scale<=1.f) || x!=origin || c.r[31].d[0]!=0x1163f4)
         return x;
     const auto footer=field_footer(sp);
-    if(footer==FieldFooter::none)return x;
+    if(footer==FieldFooter::none || (footer==FieldFooter::menu && (!enabled_ || scale==1.f)))return x;
     constexpr unsigned positions[]{448,576,588,600,612};
     constexpr unsigned resources[]{0xc265b0,0x40ce90,0x40cf94,0x40ce90,0x40ce90};
     static source_memory_revision::CachedCheck witness;
@@ -1609,14 +1612,12 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
         return !ld32(camp_footer_list+7*48);
     }))return x;
 
-    // Leave room between the last timer digit and the right-docked gauge
-    // art. Both coordinates are expressed in the same authored UI chart.
-    using coord::Anchor;
+    // The camp gauge can stay in the scene or dock to the right in the
+    // window HUD. Reserve its authored footprint: docking can only move it
+    // farther right. The clock must not jump when canvas admission changes.
     constexpr double gauge_left=436, gap=16, last_digit_end=624;
-    const auto right_extension=coord::original_x(coord::width,Anchor::center,scale)-coord::width;
-    const auto gauge_edge=coord::wide_x(gauge_left,Anchor::right,scale);
-    const auto gauge_limit=coord::original_x(gauge_edge,Anchor::center,scale)-gap-last_digit_end;
-    const auto offset=footer==FieldFooter::camp ? std::clamp(gauge_limit,-300.0,0.0) : right_extension;
+    const auto offset=footer==FieldFooter::camp ? gauge_left-gap-last_digit_end :
+        coord::original_x(coord::width,coord::Anchor::center,scale)-coord::width;
     return std::uint64_t(std::int64_t(x)+coord::floor_fixed(offset*coord::gs_units));
 }
 

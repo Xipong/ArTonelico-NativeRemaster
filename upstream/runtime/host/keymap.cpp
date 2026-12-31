@@ -57,11 +57,11 @@ Config defaults() {
 namespace {
 bool pointer_button(int input) {return input==kMouseLeft || input==kMouseRight;}
 
-// Old in-game edits could replace Tab/T with only pointer-owned clicks. Keep
-// the stored buttons and give the menu a route without stealing other binds.
+// Pointer-owned clicks cannot open the menu everywhere. Keep the stored
+// buttons and give the menu a route without stealing other binds.
 int recover_menu_binding(Config &config) {
     auto &menu=config.inputs[Triangle];
-    if(menu.empty() || !std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
+    if(!std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
     const auto free=[&](int input) {
         return !is_reserved(input) && std::none_of(std::begin(config.inputs),std::end(config.inputs),
             [input](const auto &keys){return std::find(keys.begin(),keys.end(),input)!=keys.end();});
@@ -78,6 +78,7 @@ int recover_menu_binding(Config &config) {
 
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
     parse_bindings(text, config, problems, [](const auto &, const auto &, const auto &) { return false; });
+    if(config.inputs[Triangle].empty())return; // Respect an explicit "triangle = none".
     if(int recovered=recover_menu_binding(config))
         problems.push_back("triangle: pointer clicks cannot open the menu everywhere; added " + input_name(recovered));
 }
@@ -124,8 +125,10 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
                 if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
         changed.push_back(other);
     }
-    if (recover_menu_binding(config) && std::find(changed.begin(), changed.end(), Triangle) == changed.end())
-        changed.push_back(Triangle);
+    // Swapping with an unbound action can take the last menu key. Only
+    // repair a displaced menu; its row is already part of this save.
+    if (std::find(changed.begin(), changed.end(), Triangle) != changed.end())
+        recover_menu_binding(config);
     return true;
 }
 

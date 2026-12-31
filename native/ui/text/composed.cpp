@@ -843,7 +843,7 @@ bool begin_song_description(const Cpu &c,std::uint32_t o) {
 }
 
 bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
-    constexpr unsigned widget=0x4a4788,suffix_base=0xa79b60;
+    constexpr unsigned widget=0x4a4788,suffix_base=db::retail::relocation+db::retail::enemy_suffix_pool.start;
     constexpr unsigned result_count=432,row_base=96,row_size=96,name_offset=12,name_capacity=23;
     const auto sp=c.r[29].w[0];
     if(state.mode!=at1_text::Mode::present || !state.proportional ||

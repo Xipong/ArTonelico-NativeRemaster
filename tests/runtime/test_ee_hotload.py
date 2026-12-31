@@ -9,7 +9,7 @@ import subprocess
 import zlib
 
 import pytest
-from native_fixture_build import runtime_core, core_includes
+from native_fixture_build import build_fixture, runtime_core, core_includes
 
 
 def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False):
@@ -29,13 +29,17 @@ def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False
     if with_spu2:
         flags.append('-DAT1_STATE_FIXTURE_WITH_SPU2')
         sources.append(core / 'runtime/src/iop/spu2.cpp')
-    command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
+    options = ['-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'host'),
                '-I' + str(runtime / 'engine/include'),
                '-I' + str(runtime / 'runtime/include'), '-I' + str(project / 'native'), '-I' + str(runtime / 'runtime/src'),
-               *('-I' + str(path) for path in core_includes()),
-               *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
+               *('-I' + str(path) for path in core_includes())]
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
+    if os.name == 'nt' and 'clang' in Path(compiler[0]).name:
+        build_fixture(exe, sources[1:], compiler, options, ['-Wl,--gc-sections', '-lsynchronization'],
+                      llvm_entry=sources[0], compile_timeout=360, link_timeout=360)
+        return env
+    command = [*compiler, *options, *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     build = subprocess.run(command, env=env, capture_output=True, text=True, timeout=360)
     assert build.returncode == 0, build.stdout + build.stderr
     return env

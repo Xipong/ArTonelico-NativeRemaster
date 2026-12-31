@@ -24,9 +24,9 @@ from aot_stage import (Compilation, COMPILATION_RECEIPT, ELF_SHA256, file_hashes
 # Raw oracle identity belongs to the test, independently of native codegen.
 OWNER = 'unit_0013.cpp'
 RAW_UNITS = {
-    OWNER: 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
-    'unit_0074.cpp': '4ae135de56dc9b2c809f7fb62b03a9ca18ae3027b33ed77d8569492857f8dc01',
-    'unit_0081.cpp': 'e2e4dc3697ea7dc16bbe9d5f41a0e29196caaffafb10f65f0f1601ab210d8d3f',
+    OWNER: '97bca5c7de728dfdf9b3906f6fe3cda8fbe61b0167c0cb79cae92ab881907b48',
+    'unit_0074.cpp': '1ad79756f064adc1855e5cf17b4486a21c14c9e50ad741f9946558d140ee8ca2',
+    'unit_0081.cpp': 'ffeced4b0cc773295a3542968e7807231410cc31408432601a98f2e795069afb',
 }
 
 

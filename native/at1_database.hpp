@@ -245,6 +245,7 @@ inline constexpr auto relocation=ps2::RetailElf::guest_base-ps2::RetailElf::file
 struct Banks {
     Bytes skills,enemies,crystals,songs,items,cards,recipes,strings;
     Bytes recipe_speakers,recipe_grades,enemy_suffixes,actor_names;
+    Bytes enemy_suffix_strings{};
 };
 struct Extent {
     Part part;
@@ -271,14 +272,17 @@ static_assert([]{
     for(unsigned i=0;i<std::size(extents);++i)if(unsigned(extents[i].part)!=i)return false;
     return std::size(extents)==unsigned(Part::count);
 }());
-struct Pool { unsigned start,end; };
+struct Pool { unsigned start,end; Bytes Banks::*bank=&Banks::strings; };
+// The reward formatter's empty suffix and fullwidth A–D live in the
+// complement, not in ui.at1strings. Do not span the gap between the two.
+inline constexpr Pool enemy_suffix_pool{0x97ab60,0x97ab88,&Banks::enemy_suffix_strings};
 inline constexpr Pool pools[]={
     {0x84e298,0x84e7c0},{0x8a1e00,0x8b2528},{0x8b2ca0,0x8b2d38},{0x8b3220,0x8b3240},
     {0x8b41f8,0x8bd6a8},{0x8bee70,0x8c6e80},{0x8c7f30,0x8c9588},{0x8d44e8,0x902e00},
     {0x90c260,0x90c350},{0x9115d8,0x911620},{0x911ac0,0x912730},{0x912c18,0x91d010},
     {0x924498,0x9244d0},{0x92a3e0,0x93a8c0},{0x93bcf8,0x93cdc0},{0x93d380,0x93dad8},
     {0x93ed68,0x940650},{0x941860,0x960f48},{0x9616b8,0x9622f0},{0x979448,0x9796d0},
-    {0x979dd8,0x979de0},{0x97a428,0x97ab30}
+    {0x979dd8,0x979de0},{0x97a428,0x97ab30},enemy_suffix_pool
 };
 inline TextId text_id(std::uint32_t source) {
     const auto offset=source-relocation;
@@ -303,11 +307,14 @@ inline Cold from_banks(const Banks &banks) {
         cursor+=extent.size;
         previous=extent.bank;
     }
-    cursor=0;
+    previous=nullptr;
     for(unsigned i=0;i<std::size(pools);++i) {
-        const auto size=pools[i].end-pools[i].start;
-        view.strings[i]=slice(banks.strings,cursor,size);
+        const auto &pool=pools[i];
+        if(previous!=pool.bank)cursor=0;
+        const auto size=pool.end-pool.start;
+        view.strings[i]=slice(banks.*pool.bank,cursor,size);
         cursor+=size;
+        previous=pool.bank;
     }
     return view;
 }

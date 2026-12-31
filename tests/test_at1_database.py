@@ -37,11 +37,12 @@ def test_database_recipe_links_and_item_selector(database, tmp_path):
     image = path.read_bytes()
     assert hashlib.sha256(image).hexdigest() == ELF_SHA256
     banks = program_image.split(image)
-    # Only compact banks plus the four speaker records (not a named bank).
+    # Only compact banks plus the speaker and reward lookups from the complement.
     # Do not publish the image, its complement or a guest allocation to C++.
     parts = [banks[f'database/{name}.at1db'] for name in
              ('skills', 'enemies', 'crystals', 'songs', 'items', 'cards', 'recipes')]
-    parts.extend((banks['localization/ja/ui.at1strings'], image[0x7bcfa8:0x7bd038]))
+    parts.extend((banks['localization/ja/ui.at1strings'], image[0x7bcfa8:0x7bd038],
+                  image[0x7bd0b0:0x7bd0c4], image[0x97ab60:0x97ab88]))
     paths = [tmp_path / str(i) for i in range(len(parts))]
     for target, payload in zip(paths, parts, strict=True):
         target.write_bytes(payload)
