@@ -1119,12 +1119,26 @@ struct Placement {
     bool fixed{};
     scene_source::PanoramaEdge panorama{};
 
+    // The imported descriptor identifies the original panorama band. Material
+    // selection, however, follows the record even when its mesh is unchanged.
+    Placement live_material() const {
+        auto item=*this;
+        item.descriptor=ld32(record);
+        return item;
+    }
     unsigned material_row() const {
+        if(!field_camera::span(descriptor,32))return 0;
         const auto index=std::int16_t(ld16(descriptor+8));
         const auto base=ld32(descriptor);
         if(index<0 || !field_camera::span(base,20))return 0;
         const auto row=base+20u*index;
         return field_camera::span(row,20) ? row : 0;
+    }
+    unsigned resident_row() const {
+        const auto row=material_row();
+        if(!row || (ld16(row+14)&0x100u))return 0;
+        const auto type=ld16(descriptor+12);
+        return (type==50 || type==51) && ld16(record+4)==(fixed ? 2 : 1) ? row : 0;
     }
     std::optional<at1_qmap_records::Cell> cell(unsigned row,int slot) const {
         if(!fixed || !row || slot<=4 || ld16(descriptor+12)!=50 || ld16(row)!=slot ||
@@ -1411,15 +1425,12 @@ private:
             item.descriptor=descriptor;
             if(!field_camera::span(item.descriptor,32))
                 throw std::runtime_error("Invalid authored stage descriptor");
-            const auto shape=ld16(item.record+4);
-            const auto type=ld16(item.descriptor+12);
-            const auto row=item.material_row();
-            item.fixed=kind!=RosterKind::floor && shape==2;
+            item.fixed=kind!=RosterKind::floor && ld16(item.record+4)==2;
             roster.end+=record_bytes;
-            if((type==50||type==51) && (shape==1||item.fixed) && row) {
+            if(item.resident_row()) {
                 const auto mesh=item.record+16;
                 const auto slot=std::int16_t(ld16(mesh+(item.fixed ? 144u : 340u)));
-                if(slot>4 && !(ld16(row+14)&0x100u))item.resident_run=1;
+                if(slot>4)item.resident_run=1;
             }
         }
         if(kind==RosterKind::layer) {
@@ -1442,7 +1453,8 @@ inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot) 
     const auto record=mesh-16;
     const auto *roster=stage_lists.find(record);
     if(!roster || record==roster->end)return {};
-    const auto &item=roster->placements[(record-roster->base)/record_bytes];
+    const auto item=roster->placements[(record-roster->base)/record_bytes].live_material();
+    if(ld16(record+4)!=2)return {};
     return item.cell(item.material_row(),slot);
 }
 inline void retire_allocation(unsigned allocation) noexcept {
@@ -1523,11 +1535,12 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
     const auto &inputs=version.inputs;
     auto &last_palette_row=version.last_palette_row;
     draws.reserve(placements.size());
-    for(const auto &item:placements) {
+    for(const auto &placement:placements) {
         // A surface capture or additive bracket still executes at its
         // authored point in the ordered scene.
-        const auto row=item.material_row();
-        if(!row || (ld16(row+14)&0x100u))return false;
+        const auto item=placement.live_material();
+        const auto row=item.resident_row();
+        if(!row)return false;
         const auto record=item.record+16;
         const auto slot=std::int16_t(ld16(record+(item.fixed ? 144u : 340u)));
         if(slot<0 || slot==0 || at1_qmap_material::is_surface(slot))return false;
@@ -1563,7 +1576,7 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         }
         if(role==Role::panorama)draw.panorama_edge=item.panorama;
         const auto bytes=item.fixed ? 148u : 352u;
-        if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
+        if(!resources.watch_input<MeshInput>(item.record,16+bytes,{{item.record,6},{record+16,bytes-16}},inputs) ||
            !resources.watch_input<MaterialRowInput>(item.descriptor,32,
                {{item.descriptor,4},{item.descriptor+8,2},{item.descriptor+12,2},{item.descriptor+28,4}},inputs) ||
            !resources.watch_input<MaterialRowInput>(row,20,{{row,16}},inputs) ||
