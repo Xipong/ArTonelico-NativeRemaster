@@ -209,6 +209,8 @@ void begin_flow_scope(const Scope &scope);
 bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 bool begin_song_description(const Cpu &c,std::uint32_t o);
+unsigned caption_tier(unsigned maximum);
+void center_caption_height(Scope &s,unsigned height);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);

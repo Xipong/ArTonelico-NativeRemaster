@@ -83,7 +83,7 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==811,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==816,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
@@ -95,6 +95,7 @@ int main(int argc,char **argv) {try {
             const auto &t=ui::state.targets.at(ui::find_source(source));
             const auto peer=ld32(w+48+16);
             const unsigned stock_cell=(ld32(w+20)?ld32(w+20):18)*16;
+            unsigned rendered_cell=0;
             for(bool jp:{false,true}) {
                 auto cached=t;
                 if(jp){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
@@ -106,11 +107,12 @@ int main(int argc,char **argv) {try {
                 const bool direct=painter==0x31dce0 || painter==0x31d164;
                 st64(sp+2256,list?0:direct?painter:0x11907c);
                 st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac || painter==0x2c6368?0x11e4e8:painter);
+                if(painter==0x2cbb08)st64(sp+2224,detail);
                 if(painter==0x2c6368){st64(sp+2224,detail);st64(sp+2440,0x2c4988);}
                 st64(sp+2288,detail);
                 st64(sp+2304,0x11e430);st64(sp+2336,painter);
                 st64(sp+2280,list?(front?0x1426b8:0x142658):0);
-                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?(painter==0x2c6dd4?painter:0x31ae04):0);
+                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?(painter==0x2c6dd4 || painter==0x31bff0?painter:0x31ae04):0);
                 c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
                 const auto before=ui::stats.draws;
                 const bool centered=ld32(w+12)==16;
@@ -127,14 +129,23 @@ int main(int argc,char **argv) {try {
                 for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
                     const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
                     const auto cell=(b&65535)-(a&65535),pos=cached.ordinary.at(glyphs++);
+                    if(!jp) {
+                        if(!rendered_cell)rendered_cell=cell;
+                        check(cell==rendered_cell,"mixed glyph sizes in a single caption");
+                        if(painter==0x31bff0 && source==0x9b9de0)
+                            check(cell==16*16 && (a>>16)==y+ld16(w+6)*16+16,"song list role size or centering");
+                    }
                     const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
                     const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
                     if(!jp && (painter==0x2c6dd4 || painter==0x2c65ac)) {
                         const unsigned left=w==0x436b90?186:ld16(w+4);
                         check((a&65535)>=x+left*16 && (b&65535)<=x+limit*16 &&
-                              (b>>16)-(a>>16)==stock_cell && cell>=9*16 && cell<=stock_cell,
+                              (b>>16)-(a>>16)==(list?cell:stock_cell) && cell>=9*16 && cell<=stock_cell,
                               "collection title or naming field escaped its column");
                     } else check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
+                    if(!jp && (centered || list))
+                        check((a>>16)==y+ld16(w+6)*16+(stock_cell-cell)/2 && cell<=16*16,
+                              "caption not centered in its original row");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
                     if(!jp && centered)check((a&65535)>=x+19*16 && (b&65535)<=x+limit*16,
                         "synthesis heading escaped its plate");
@@ -144,7 +155,18 @@ int main(int argc,char **argv) {try {
                 check(glyphs==cached.ordinary.size(),"item label glyph loss");
                 ++complete;
             }
+            return rendered_cell;
         };
+        // The last visible row on the second singer used to paint right
+        // through the current / maximum counters. Rebind every row and pass.
+        st32(detail,0x41c880);st32(detail+12,10);st32(detail+16,6);st32(detail+20,7);
+        for(unsigned row=0;row<10;++row) {
+            const auto w=0x41ca00+row*7*48;
+            for(unsigned source:{0x9bb4d8u,0x9bb650u,0x9b9de0u,0x9bc3f0u}) {
+                st32(w+24,source);
+                for(bool front:{false,true})label(w,197,true,front,0x31bff0);
+            }
+        }
         // The scrolling list rebinds each slot to different sources; the number
         // ends at x=45, the divider at x=249, the scroll arrows start at x=257.
         st32(detail,0x41fd00);st32(detail+12,10);st32(detail+16,6);st32(detail+20,4);
@@ -172,6 +194,14 @@ int main(int argc,char **argv) {try {
         // Both song painters use level rows with a separate right-aligned GD amount.
         for(unsigned list:{0x42e670u,0x42f420u,0x4301d0u,0x41be30u}) {
             const bool battle=list==0x41be30;
+            if(!battle) {
+                st32(detail,list);
+                const auto w=list+8*48;
+                for(unsigned source:{0x9bb650u,0x9b9de0u}) {
+                    st32(w+24,source);
+                    check(label(w,269,false,false,0x2cbb08)==16*16,"song heading size");
+                }
+            }
             for(unsigned row=0;row<4;++row) {
                 const auto w=list+(battle?16+row*8:46+row*7)*48;
                 constexpr int costs[]={-3,12,3,-12};
@@ -185,9 +215,14 @@ int main(int argc,char **argv) {try {
         st32(detail,0x41f070);st32(detail+12,10);st32(detail+16,6);st32(detail+20,5);
         for(unsigned row=0;row<10;++row) {
             const auto w=0x41f190+row*240;
-            for(unsigned count:{0u,42u,127u}) {
+            st32(w+24,0x9c3780);
+            check(label(w,210,true,true)==16*16,"ordinary synthesis name not at the shared size");
+            unsigned long_cell=0;
+            for(unsigned count:{0u,3u,42u,127u}) {
                 st32(w+24,count?0x9c3a50:0x9c3a60);st32(w+48+16,count);
-                label(w,250-12*(count<10?1:count<100?2:3)-4,true,row==0);
+                const auto cell=label(w,250-12*(count<10?1:count<100?2:3)-4,true,row==0);
+                if(count==3)long_cell=cell;
+                if(count)check(cell==long_cell,"synthesis name changed size with quantity");
             }
         }
         st32(detail,0x421920);st32(detail+112,0x421920);st32(detail+96,1);
@@ -205,9 +240,12 @@ int main(int argc,char **argv) {try {
         for(unsigned i=0;i<340;++i) {
             const auto w=table+(6+(i%6)*4)*48;
             st32(w+24,ld32(0x7056c8+i*68));
+            unsigned size=0;
             for(unsigned count:{3u,99u,127u}) {
                 st32(w+48+16,count);
-                label(w,224-12*(count<10?1:count<100?2:3)-4,true,count==3);
+                const auto cell=label(w,224-12*(count<10?1:count<100?2:3)-4,true,count==3);
+                if(count==3)size=cell;
+                check(cell==size,"crystal size changed with quantity");
             }
         }
         for(unsigned w:{0x41db10u,0x41ded0u,0x428010u,0x4282e0u,0x421c80u})
@@ -251,6 +289,7 @@ int main(int argc,char **argv) {try {
                         if(!jp) {
                             const auto cell=(b&65535)-(a&65535);
                             check(cell==(b>>16)-(a>>16),"detail glyph lost aspect");
+                            check(cell==14*16 || cell==12*16,"unrecognised crystal body size");
                             const auto m=ui::glyph_metric(cached.target[offset]*256u+cached.target[offset+1]);
                             const auto ink=m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
                             if(ink && ((a&65535)+ink>x+141*16 || (b>>16)>y+(ld16(widget+6)+67)*16))

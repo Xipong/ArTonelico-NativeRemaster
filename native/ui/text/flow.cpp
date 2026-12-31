@@ -190,6 +190,14 @@ bool song_level_row(unsigned sp,unsigned w) {
 
 unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
 
+// Leave the row pitch and centre line to the original widget. The choice
+// of face belongs to the column, not to the current numeric value.
+constexpr unsigned caption_cells[]={16*16,14*16,12*16,11*16,10*16,9*16};
+constexpr unsigned list_cell=caption_cells[0];
+constexpr flow::Box list_row(unsigned width) {
+    return {width,18*16,list_cell,list_cell,18*16-list_cell};
+}
+
 // Type-15 defaults to 100 columns for a single line, regardless of the
 // actual plate. Bound it by the neighbouring number, star or divider.
 std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o) {
@@ -211,7 +219,8 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
         if(w==credit) {
             if(ld32(peer)!=0x413dd0 || ld16(peer+6)+20!=ld16(w+6))return {};
         } else if(ld32(peer)!=0x40cf80 || ld16(peer+6)!=ld16(w+6)+1)return {};
-        return flow::Box{(ld16(peer+4)-left-(w==credit?2:4))*16,cell*16,cell*16,cell*16,0};
+        if(recipe)return list_row((ld16(peer+4)-left-4)*16);
+        return flow::Box{(ld16(peer+4)-left-2)*16,cell*16,cell*16,cell*16,0};
     }
     if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
         if(ld64(sp+2216)==0x1163f4 && ld64(sp+2256)==0x11907c) {
@@ -244,15 +253,27 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
             if(ld64(sp+2272)==0x319f04 && w==strip+2*48 && ld32(strip)==0x41207c &&
                ld32(strip+12)==5 && ld32(strip+16)==314 && ld32(strip+5*48)==ld32(strip) &&
                ld32(strip+5*48+16)==ld32(strip+16) && left+4<ld32(strip+16))
-                return flow::Box{(ld32(strip+16)-left-4)*16,18*16,18*16,18*16,0};
+                return list_row((ld32(strip+16)-left-4)*16);
+        }
+        const bool scrolling=ld32(sp+2216)==0x116480 && span(sp,2392) &&
+            (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) && ld32(sp+2352)==0x14278c;
+        // Song Magic: a seven-widget row, with the current and maximum
+        // charges in two separate Type-15 widgets either side of a slash.
+        if(scrolling && ld32(sp+2384)==0x31bff0) {
+            constexpr unsigned table=0x41c880,first=table+8*48,stride=7*48;
+            const auto list=ld32(sp+2232);
+            if(!span(list,24) || ld32(list)!=table || ld32(list+12)!=10 || ld32(list+16)!=6 ||
+               ld32(list+20)!=7 || w<first || (w-first)%stride || (w-first)/stride>=10 ||
+               ld32(peer)!=0xc265b0 || ld32(peer+12)!=15 || ld16(peer+6)!=ld16(w+6) ||
+               ld32(w+96)!=0x40cfbc || ld32(w+108)!=0 || ld32(w+144)!=0xc265b0 ||
+               ld32(w+156)!=15 || ld16(peer+4)<=left+4)return {};
+            return list_row((ld16(peer+4)-left-4)*16);
         }
         unsigned inset=0;
         if(ld32(peer)==0x40ce90 && ld32(peer+12)==20) {
             const auto amount=static_cast<std::int32_t>(ld32(peer+16));
             if(amount < -128 || amount > 127)return {};
-            if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
-               span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
-               ld16(peer+6)==ld16(w+6)+1) {
+            if(scrolling && ld32(sp+2384)==0x31ae04 && ld16(peer+6)==ld16(w+6)+1) {
                 const auto list=ld32(sp+2232);
                 if(amount<0 || !span(list,24) || ld32(list+16)!=6)return {};
                 // 31AE04 paints both the six crystal rows and the ten
@@ -262,7 +283,11 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
                 const unsigned rows=synthesis?10:6,stride=synthesis?5:4;
                 if((!synthesis && table!=0x41e110) || ld32(list+12)!=rows || ld32(list+20)!=stride ||
                    w<first || (w-first)%(stride*48) || (w-first)/(stride*48)>=rows)return {};
-            } else if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
+                constexpr unsigned reserve=3*12+4; // up to 127, plus gutter
+                if(ld16(peer+4)<=left+reserve)return {};
+                return list_row((ld16(peer+4)-left-reserve)*16);
+            }
+            if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
             // A song discount occupies a sign slot as well as the digits.
             const auto count=amount<0?-amount:amount;
             inset=4+12*((amount<0)+(count<10?1:count<100?2:3));
@@ -423,9 +448,21 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
             return static_plain?readable_plan(t,cell,box.width,layout,false,rows):plain_plan(t,cell,box.width,layout);
         };
         std::shared_ptr<const flow::Fit> result;
-        bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
+        const auto at_size=[&](unsigned cell) {
+            return flow::fit_box(flow::scale_role_cell(box,cell),measured,fit);
+        };
+        bool complete;
+        if(skill)complete=flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
-        }):static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
+        });
+        else if(detail_card && rows==1 && box.cell_x==list_cell && box.cell_y==list_cell) {
+            complete=false;
+            for(unsigned cell:caption_cells)if(at_size(cell)){complete=true;break;}
+        }
+        else if(detail_card && rows==4)complete=flow::fit_box(box,measured,fit);
+        else if(static_plain && fixed_rows==items_card_rows)
+            complete=at_size(15*16) || at_size(13*16+8) || at_size(12*16);
+        else complete=static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
         if(!complete && detail_card && rows==1) {
             // The compact quality label has only two stock cells before
             // the stars. Keep the line pitch and scale both axes together.
@@ -559,6 +596,29 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
     return true;
 }
 
+// Pick a shared tier rather than stretching every caption to fill its box.
+unsigned caption_tier(unsigned maximum) {
+    for(unsigned cell:caption_cells)if(maximum>=cell)return cell;
+    return maximum;
+}
+
+void center_caption_height(Scope &s,unsigned height) {
+    const auto o=s.object;
+    s.caption_height=ld16(o+24);
+    st32(o+12,ld32(o+12)+(s.caption_height-height)/2);
+    st16(o+24,height);
+}
+
+void restore_caption(const Scope &s) {
+    if(!s.caption_cell)return;
+    st32(s.object+8,s.caption_anchor);
+    st16(s.object+22,s.caption_cell);
+    if(s.caption_height) {
+        st32(s.object+12,ld32(s.object+12)-(s.caption_height-ld16(s.object+24))/2);
+        st16(s.object+24,s.caption_height);
+    }
+}
+
 // Collection's four catalogues populate the same ten Type-15 rows (2c6de0).
 // The nominal 100 columns are a wrap threshold, not the available width.
 bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
@@ -605,9 +665,10 @@ bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
     }
     const auto units=caption_width(t,24,true);
     if(!units)return false;
-    const unsigned cell=std::min<unsigned>(ld16(o+22),available*24/units);
+    const unsigned cell=row?caption_tier(available*24/units):std::min<unsigned>(ld16(o+22),available*24/units);
     if(!cell || (left==ld16(w+4) && cell==ld16(o+22)))return false;
     s.caption_anchor=ld32(o+8);s.caption_cell=ld16(o+22);
+    if(row)center_caption_height(s,cell);
     st32(o+8,c.r[22].w[0]+left*16);st16(o+22,cell);
     return true;
 }
@@ -639,29 +700,32 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     auto width=caption_width(t,cell,true);
     if(!width)return false;
     unsigned fitted=cell;
-    // The Items sheet centers the name over a Type-25 strip. Reserve four
+    // Items and Song Magic center the name over a Type-25 strip. Reserve four
     // pixels on each side, including the final glyph quad, not just its ink.
-    constexpr unsigned title=0x421b00,plate=title-48;
-    if(w==title && type==16 && item_detail_owner(c) && ld32(w)==0xc265b0 &&
-       ld32(plate)==0x4135b0 && ld32(plate+12)==25 && ld32(plate+16)==258 &&
+    const unsigned plate=w-48;
+    const bool item=w==0x421b00 && item_detail_owner(c) && ld32(plate)==0x4135b0;
+    const bool song=(w==0x42e670+8*48 || w==0x42f420+8*48 || w==0x4301d0+8*48) &&
+        span(sp,2280) && ld32(sp+2216)==0x1163f4 && ld32(sp+2256)==0x11907c &&
+        ld32(sp+2272)==0x11e4e8 && span(ld32(sp+2224),4) && ld32(ld32(sp+2224))==w-8*48 &&
+        (ld32(plate)==0x4135b0 || ld32(plate)==0x413600 || ld32(plate)==0x413650);
+    if((item || song) && type==16 && ld32(w)==0xc265b0 &&
+       ld32(plate+12)==25 && ld32(plate+16)==258 && ld32(plate+20)==22 &&
        ld16(w+4)==ld16(plate+4)+ld32(plate+16)/2 && ld16(w+6)==ld16(plate+6)+2 &&
        ld32(o+12)==c.r[30].w[0]+ld16(w+6)*16u && ld16(o+24)==cell && cell==18*16) {
         const unsigned available=(ld32(plate+16)-8)*16;
-        if(width>available) {
-            const auto units=caption_width(t,24,true);
-            if(!units)return false;
-            fitted=available*24/units;
-            if(fitted<9*16)return false;
-            width=caption_width(t,fitted,true);
-        }
+        const auto units=caption_width(t,24,true);
+        if(!units)return false;
+        fitted=caption_tier(available*24/units);
+        if(fitted<9*16)return false;
+        width=caption_width(t,fitted,true);
     }
     const auto stock=std::uint64_t(count)*fitted;
     if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
     s.caption_anchor=anchor;
     if(!s.caption_cell)s.caption_cell=cell;
     if(fitted!=cell) {
-        s.caption_height=cell;
-        st16(o+22,fitted);st16(o+24,fitted);
+        center_caption_height(s,fitted);
+        st16(o+22,fitted);
     }
     st32(o+8,unsigned(anchor+stock/2-width/2));
     return true;
@@ -772,20 +836,13 @@ void end(Cpu &c,std::uint32_t pc) {
             require(equal(s.pointer,state.composed_draw.target) && state.composed_draw.pointer==s.pointer &&
                     state.composed_saved.size()==state.composed_draw.target.size(),"Composed heading scoped bytes drift; terminate session");
             st32(s.object,s.original);
-            if(s.caption_cell) {
-                st32(s.object+8,s.caption_anchor);
-                st16(s.object+22,s.caption_cell);
-            }
+            restore_caption(s);
             copy_to_ram(s.pointer,state.composed_saved.data(),state.composed_saved.size());
             state.composed_saved.clear();state.composed_draw={};
         } else {
             require(equal(s.pointer,state.targets[s.target].target),"UI scoped immutable buffer drift; terminate session");
             st32(s.object,s.original);
-            if(s.caption_cell) {
-                st32(s.object+8,s.caption_anchor);
-                st16(s.object+22,s.caption_cell);
-                if(s.caption_height)st16(s.object+24,s.caption_height);
-            }
+            restore_caption(s);
         }
         state.scopes.erase(state.scopes.begin()+i);return;
     }

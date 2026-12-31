@@ -125,7 +125,9 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
         pages.update(struct.unpack_from('<I', elf, 0x7056c8 - 0xff000 + 68*i)[0]-0xff000 for i in range(340))
         pages.add(0x84e440)  # Quality, immediately followed by stars in compact panels.
         # Item-sheet naming credit and both revealed/unknown long recipe titles.
-        pages.update((0x84e460, 0x8c4a50, 0x8c4a60, 0x8c4e58))
+        pages.update((0x84e460, 0x8c4780, 0x8c4a50, 0x8c4a60, 0x8c4e58))
+        # Song selector: two ordinary rows and the longest titles beside N / M.
+        pages.update((0x8bade0, 0x8bc4d8, 0x8bc650, 0x8bd3f0))
         # A selected carousel card takes the 2D Type-15 path, not 12c2a4.
         pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
                      for va in (0x844418+20*4,0x42b1c0+24,0x711d90+3*112))

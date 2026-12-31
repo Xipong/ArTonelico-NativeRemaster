@@ -743,8 +743,11 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
         }
     }
     if(shared_cell) {
-        if(shared_cell>cell)return false;
+        // The two left-aligned song rows share one square cell. Their
+        // descriptors own the 24px pitch, not the height of the glyphs.
+        if(shared_cell>cell || ld16(o+24)!=cell || max_width || !original.empty())return false;
         if(shared_cell!=cell) {
+            if(ld32(o+12)>UINT32_MAX-(cell-shared_cell)/2)return false;
             scope.caption_cell=cell;
             scope.caption_anchor=ld32(o+8);
             cell=shared_cell;
@@ -757,6 +760,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     // Center Type 16 captions with the fitted cell. Retain the original
     // cell in the scope so the stock epilogue restores both cell and anchor.
     if(scope.caption_cell)st16(o+22,cell);
+    if(shared_cell && scope.caption_cell)center_caption_height(state.scopes.back(),cell);
     if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
@@ -768,38 +772,41 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
 // buffer and the remainder into the next. Neither widget then carries an
 // ELF source pointer. Rejoin only after checking BOTH buffers against the
 // selected catalogue record. Lay out the translated whole, not two guessed
-// fragments; both stock text rows retain their positions and font height.
+// fragments; both stock rows retain their centers and their separate rails.
 struct SongDescriptionRows { std::array<Bytes,2> rows; unsigned cell{}; };
 SongDescriptionRows song_description_rows(const Target &target,unsigned cell,unsigned upper,unsigned lower) {
     const auto n=target.ordinary.size();
     if(!n || n>255 || target.target.size()!=2*n+1 || !recipe_plain_name(target.target))return {};
+    // At the metric base (24) the prefix sums are exact. Each row must
+    // reserve its last full quad, even when it is a separating blank.
+    auto tokens=plain_tokens(target,24,true);
+    if(!tokens || tokens->size()!=n)return {};
+    flow::mark_russian_links(*tokens,[&](unsigned at){
+        return at1_text::translated_glyph_scalar(std::uint16_t(target.target[at]*256u+target.target[at+1]));
+    },true);
     std::array<unsigned,256> advances{};
-    for(std::size_t i=0;i<n;++i) {
-        const auto pair=std::uint16_t(target.target[2*i]*256u+target.target[2*i+1]);
-        const auto metric=glyph_metric(pair);
-        advances[i+1]=advances[i]+(metric==state.metrics.end()?24u:unsigned(metric->second.advance));
-    }
+    for(std::size_t i=0;i<n;++i)advances[i+1]=advances[i]+(*tokens)[i].advance;
     const auto units=[&](std::size_t lo,std::size_t hi) {return lo==hi?0u:24+advances[hi-1]-advances[lo];};
-    if(units(0,n)*cell<=upper*24)return {{target.target,Bytes{0}},cell};
+    const auto normal=caption_tier(cell);
+    if(units(0,n)*normal<=upper*24)return {{target.target,Bytes{0}},normal};
+    // Rank whole phrases by the tighter of the two rails. Compare uncapped
+    // sizes to balance the rows even when several breaks fit the same tier.
     std::size_t split=0;unsigned best=0;
-    // Prefer a whole-word split that retains a readable common cell. If an
-    // unbroken word is too long, the same general glyph fallback is used.
-    std::size_t glyph_split=0;unsigned glyph_best=0;
-    for(std::size_t i=1;i<n;++i) {
-        // Compare uncapped cells to balance the two different line widths
-        // even when several word boundaries admit the stock cell.
+    for(std::size_t i=2;i<n;++i) {
+        const auto &blank=(*tokens)[i-1],&left=(*tokens)[i-2],&right=(*tokens)[i];
+        if(!blank.space || blank.join_space || left.space || right.space || left.link ||
+           blank.prose_break==flow::ProseBreak::discouraged || left.glue_right || right.glue_left ||
+           (left.decimal && right.decimal))continue;
         const auto fit=std::min(upper*24/units(0,i),lower*24/units(i,n));
-        if(fit>glyph_best){glyph_split=i;glyph_best=fit;}
-        const auto pair=std::uint16_t(target.target[2*i-2]*256u+target.target[2*i-1]);
-        if((pair==flow::ui_plain_space || pair==0x8140) && fit>best) {
-            split=i;best=fit;
-        }
+        if(fit>best){split=i;best=fit;}
     }
-    if(!split || best*4<std::min(cell,glyph_best)*3){split=glyph_split;best=glyph_best;}
-    if(!split || !best)return {};
+    // An indivisible phrase can still use the wider second row. Never split
+    // a word or truncate an unusually wide translation just to keep the size.
+    if(!split)best=lower*24/units(0,n);
+    if(!best)return {};
     Bytes left(target.target.begin(),target.target.begin()+2*split);left.push_back(0);
     Bytes right(target.target.begin()+2*split,target.target.end());
-    return {{std::move(left),std::move(right)},std::min(cell,best)};
+    return {{std::move(left),std::move(right)},caption_tier(std::min(cell,best))};
 }
 
 bool begin_song_description(const Cpu &c,std::uint32_t o) {

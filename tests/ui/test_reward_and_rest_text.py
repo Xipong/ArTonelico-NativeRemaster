@@ -63,6 +63,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
+        if pc == 0x1324fc:
+            hooks.append('check_song_restore(c);')
         sources['000C'] = insert(sources['000C'], pc, ' '.join(hooks))
     sources['000C'] = insert(sources['000C'], 0x13233c,
                              'if (ps2::at1_ui_text::draw_menu_label(c, {}, {}, {}, {}) == 2) return;')
@@ -93,7 +95,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     written = []
     for unit, source in sources.items():
         path = tmp_path / f'unit_{unit}.cpp'
-        path.write_text('#include "at1_ui_text.hpp"\nnamespace gen { void record_glyph(ps2::Cpu &); }\n' + source)
+        path.write_text('#include "at1_ui_text.hpp"\nnamespace gen { void record_glyph(ps2::Cpu &); '
+                        'void check_song_restore(ps2::Cpu &); }\n' + source)
         written.append(path)
     omitted = set(re.findall(r'unit_([0-9A-F]{4})\(c,', ''.join(sources.values()))) - set(UNITS)
     stub = tmp_path / 'omitted.cpp'
