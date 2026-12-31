@@ -15,9 +15,10 @@ void native_source_over_materials() {
     publish_image({{palette_id,1,0},16,16,PSMCT16,
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,1,0},0,256,0,0,scene_source::PaletteSource::Order::index8};
-    struct Case {unsigned w,h;bool wide,clip;unsigned alpha;};
+    struct Case {unsigned w,h;bool wide,clip;unsigned alpha;bool reverse=false;};
     constexpr Case cases[]{{640,448,false,false,143},{2560,1440,true,false,143},
-                           {1365,767,true,true,143},{1365,767,true,true,128}};
+                           {1365,767,true,true,143},{1365,767,true,true,128},
+                           {1365,767,true,true,128,true}};
     const unsigned xyuv[2][8]{{32384,32472,33216,33400,17,865,577,1489},
                               {32512,32536,33088,33112,1,385,385,769}};
     for(const auto scenario:cases) {
@@ -35,7 +36,8 @@ void native_source_over_materials() {
             materials[1].image=bind_native_image(materials[1].raster.data(),0,{image_id,0,0},palette);
             std::array<hw::ScenePrimitive,3> primitives{};
             auto &background=primitives[0];
-            background.geometry=hw::ScenePrimitive::Rectangle{{0,0},{640,448}};
+            background.geometry=scenario.reverse ? hw::ScenePrimitive::Rectangle{{640,448},{-640,-448}}
+                                                 : hw::ScenePrimitive::Rectangle{{0,0},{640,448}};
             background.fog[1]=255;
             background.rgba[1]=mode<0?0x009f4c1eu:0u;
             background.stq[1][2]=1.f;
