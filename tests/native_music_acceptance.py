@@ -174,6 +174,7 @@ def main(argv=None):
             parser.error('Windows Python is unavailable; set AT1_WINDOWS_PYTHON or put python.exe on PATH')
     report={'scope':'CPU only; no live game/device or active music routing', 'commands':[]}
     bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'runtime/src/iop/native_adx.cpp',
+           R/'core/runtime/include/ps2/audio_codec.hpp',
            R/'runtime/src/iop/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
            P/'tools/native_audio_plan.py',P/'tools/native_plan.py',Path(__file__).resolve()]
     report['bound_sources']={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}

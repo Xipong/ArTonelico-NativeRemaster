@@ -1,6 +1,7 @@
 #include "at1_native_music.hpp"
-#include "at1_audio_codec.hpp"
+#include "ps2/audio_codec.hpp"
 #include "ps2/memory.hpp"
+#include <bit>
 
 namespace ps2::at1_native_music {
 namespace {
@@ -8,8 +9,9 @@ std::int32_t signed_word(std::uint32_t bits) {
     return std::bit_cast<std::int32_t>(bits);
 }
 
-using ::at1::audio::adx::prediction;
-using ::at1::audio::adx::sample_sum;
+using audio::adx::prediction;
+using audio::adx::sample_sum;
+using audio::adx::signed_nibble;
 
 void multiply_result(Cpu &c, unsigned pipe, std::int32_t a, std::int32_t b) {
     const auto bits = std::uint64_t(std::int64_t(a) * b);
@@ -63,7 +65,7 @@ void decode_adx_pair(Cpu &c) {
     const auto newer = c.r[5].sw[0];
     const auto first_prediction = prediction(c.r[17].w[0] * std::uint32_t(newer),
                                              c.r[16].w[0] * c.r[14].w[0]);
-    const auto high = int(packed >> 4) - (packed & 0x80 ? 16 : 0);
+    const auto high = signed_nibble(packed >> 4);
     const auto raw = sample_sum(first_prediction, std::uint32_t(high), c.r[15].w[0]);
     multiply_result(c, 1, c.r[17].sw[0], newer);
     c.r[2].sd[0] = signed_word(std::uint32_t(raw) + c.r[9].w[0]);
@@ -79,7 +81,7 @@ void decode_adx_pair(Cpu &c) {
 void decode_adx_stereo_payload(Cpu &c) {
     const auto left = std::uint8_t(c.r[3].w[0]), right = ld8(c.r[15].w[0] + 18);
     const auto first = [&](unsigned packed, unsigned channel_scale, unsigned newest, unsigned older) {
-        const auto high = int(packed >> 4) - (packed & 0x80 ? 16 : 0);
+        const auto high = signed_nibble(packed >> 4);
         const auto pred = prediction(c.r[19].w[0] * c.r[newest].w[0], c.r[18].w[0] * c.r[older].w[0]);
         return limit_sample(sample_sum(pred, std::uint32_t(high), c.r[channel_scale].w[0]),
                             c.r[22].w[0], c.r[21].d[0], c.r[24].sd[0]);

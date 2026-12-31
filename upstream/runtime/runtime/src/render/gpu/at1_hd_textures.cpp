@@ -447,24 +447,18 @@ void Consumer::prepare_localization() {
 void Consumer::publish_ready(std::uint64_t intervals) {
     if (intervals) ++publication_;
     if (!worker_) return;
-    constexpr std::size_t frame_budget = 4u << 20;
     while(intervals--) {
-        std::size_t remaining = frame_budget;
-        // One larger base level may progress by itself. The limit applies to new
-        // cache arrivals, never to images already visible in successive frames.
-        while (auto job = worker_->take(remaining, remaining == frame_budget)) {
-            const auto it = cache_.find(job->source);
+        const bool charged = worker_->drain_ready([&](const OverrideSource &source, Intake &&intake) {
+            const auto it = cache_.find(&source);
             auto &entry = it->second; // a pending entry is retained until its job completes
             entry.pending = false;
-            const auto bytes = job->intake.image ? job->intake.bytes : 0;
-            if (!finish_intake(entry, *job->source, std::move(job->intake)))
+            if (!finish_intake(entry, source, std::move(intake)))
                 cache_.erase(it);
             else if (entry.image) {
                 touch(*entry.payload);
                 ++stats_.streamed;
             }
-            remaining -= std::min(remaining, bytes);
-        }
+        });
         if (frame_requested_) {
             previous_frame_clock_=frame_clock_;
             frame_clock_=clock_;
@@ -473,7 +467,7 @@ void Consumer::publish_ready(std::uint64_t intervals) {
         // An empty or unfinished queue has no ready item that another
         // budget could admit. The source cannot enqueue here, so catch-up
         // takes at most the bounded worker job count plus one empty check.
-        if(remaining==frame_budget)break;
+        if(!charged)break;
     }
 }
 void Consumer::reset() {

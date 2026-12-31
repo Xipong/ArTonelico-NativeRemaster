@@ -1,13 +1,8 @@
 #include "native_adx.hpp"
-#include "at1_audio_codec.hpp"
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <utility>
 #include <vector>
-#if defined(__SSE2__) || defined(_M_X64)
-#include <emmintrin.h>
-#endif
 
 namespace ps2::iop::native_adx {
 namespace {
@@ -18,7 +13,7 @@ std::int32_t signed16(const std::uint8_t *p) {
 }
 }
 std::uint32_t decode_mono(std::span<const std::uint8_t> member, std::vector<std::int16_t> &out) {
-    using namespace ::at1::audio::adx;
+    using namespace audio::adx;
     if (member.size() < 40) return 0;
     const auto *h = member.data();
     const auto offset = std::uint32_t(be16(h + 2)) + 4;
@@ -34,21 +29,14 @@ std::uint32_t decode_mono(std::span<const std::uint8_t> member, std::vector<std:
     constexpr unsigned samples_per_block = 32, block_bytes = 18;
     const auto blocks = (std::uint64_t(samples) + samples_per_block - 1) / samples_per_block;
     if (blocks > (member.size() - offset) / block_bytes) return 0;
-    const double b = std::sqrt(2.0) - 1.0;
-    const double a = b + 1.0 - std::cos(2.0 * std::acos(-1.0) * cutoff / rate);
-    const double c = (a - std::sqrt((a + b) * (a - b))) / b;
-    const Coefficients coefficients{static_cast<std::int16_t>(c * 8192),
-                                    static_cast<std::int16_t>(-c * c * 4096)};
+    const auto coef = coefficients(rate, cutoff);
     History history{static_cast<std::int16_t>(signed16(h + 24)),
                     static_cast<std::int16_t>(signed16(h + 26))};
     std::vector<std::int16_t> decoded(blocks * samples_per_block);
     for (std::uint64_t block = 0; block < blocks; ++block) {
-        const auto *p = h + offset + block * block_bytes;
-        const auto header = ::at1::audio::adx::Header::read(std::span<const std::uint8_t, 2>{p, 2}, 0, 0, 0);
-        if (header.end) return 0;
-        history = decode_block_into(std::span<const std::uint8_t, 16>{p + 2, 16},
-                                    header.scale, coefficients, history,
-                                    std::span<std::int16_t, 32>{decoded.data() + block * samples_per_block, 32});
+        const auto bytes = member.subspan(offset + block * block_bytes).first<block_bytes>();
+        auto pcm = std::span(decoded).subspan(block * samples_per_block).first<samples_per_block>();
+        if (!decode_block(bytes, ScaleMask::low13, coef, history, pcm)) return 0;
     }
     decoded.resize(samples);
     out = std::move(decoded);
@@ -102,17 +90,16 @@ bool Decoder::open(Source source) {
     }
     const auto marker = offset <= h.size() ? h.subspan(offset - 6,6) : source_.at(offset - 6,6);
     if (marker.empty() || std::memcmp(marker.data(), "(c)CRI", 6)) return fail("CRI marker");
-    // CRI v4 coefficient quantization truncates; FFmpeg 6.1.1 instead rounds
-    // and uses scale (not scale+1). Tests report that reference delta explicitly.
-    const double a = std::sqrt(2.0) - std::cos(2.0*std::acos(-1.0)*header_.cutoff/48000.0);
-    const double b = std::sqrt(2.0)-1.0;
-    const double c = (a-std::sqrt((a+b)*(a-b)))/b;
-    coef_ = {std::int32_t(c*8192), std::int32_t(-c*c*4096)};
+    coef_ = audio::adx::coefficients(48000, header_.cutoff);
     reset(); return true;
 }
 void Decoder::reset() {
     if (!header_.samples || status_ == Status::error) return;
-    state_ = {}; state_.history = header_.history;
+    state_ = {};
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        const auto [newest, older] = header_.history[ch];
+        state_.history[ch] = {static_cast<std::int16_t>(newest), static_cast<std::int16_t>(older)};
+    }
     loop_state_ = {}; loop_saved_ = false; rendered_ = loops_ = 0;
     status_ = Status::playing; error_ = "";
 }
@@ -178,59 +165,9 @@ bool Decoder::decode_block(std::span<std::int16_t, 64> pcm, EncodedWindow &input
         if (input.bytes.empty()) return fail("audio block read");
         input.offset = offset;
     }
-    const auto block = input.bytes.subspan(offset - input.offset,block_size);
-    const auto left_header = be16(block.data()), right_header = be16(block.data()+18);
-    if ((left_header | right_header) & 0x8000) return fail("premature end marker");
-    const std::int32_t left_scale = left_header + 1, right_scale = right_header + 1;
-    auto [left, previous_left] = state_.history[0];
-    auto [right, previous_right] = state_.history[1];
-    const auto sample = [&](int nibble, std::int32_t scale, std::int32_t recent, std::int32_t older) {
-        // Signed 16-bit histories and Q12 coefficients bounded by 8192 and
-        // 4096 keep both products, their sum and the final sample in int32_t.
-        const auto predictor = (coef_[0] * recent + coef_[1] * older) >> 12;
-        return std::clamp(((nibble ^ 8) - 8) * scale + predictor, -32768, 32767);
-    };
-#if defined(__SSE2__) || defined(_M_X64)
-    // Preroll needs only the two histories. Keep both decorrelated channels
-    // in the same integer lanes and use the exact signed 16-bit saturate.
-    if constexpr (!publish) {
-        const auto coefficients = _mm_setr_epi16(coef_[0], coef_[1], coef_[0], coef_[1], 0, 0, 0, 0);
-        auto history = _mm_setr_epi16(left, previous_left, right, previous_right, 0, 0, 0, 0);
-        const auto step = [&](int nl, int nr) {
-            const auto predict = _mm_srai_epi32(_mm_madd_epi16(history, coefficients), 12);
-            const auto input = _mm_setr_epi32(((nl ^ 8) - 8) * left_scale,
-                                             ((nr ^ 8) - 8) * right_scale, 0, 0);
-            const auto result = _mm_packs_epi32(_mm_add_epi32(predict, input), _mm_setzero_si128());
-            history = _mm_unpacklo_epi16(result, _mm_shufflelo_epi16(history, _MM_SHUFFLE(0, 0, 2, 0)));
-        };
-        for (unsigned i = 0; i < 16; ++i) {
-            const auto l = block[i+2], r = block[i+20];
-            step(l >> 4, r >> 4);
-            step(l & 15, r & 15);
-        }
-        left = static_cast<std::int16_t>(_mm_extract_epi16(history, 0));
-        previous_left = static_cast<std::int16_t>(_mm_extract_epi16(history, 1));
-        right = static_cast<std::int16_t>(_mm_extract_epi16(history, 2));
-        previous_right = static_cast<std::int16_t>(_mm_extract_epi16(history, 3));
-    } else
-#endif
-    for (unsigned i = 0; i < 16; ++i) {
-        const auto l = block[i+2], r = block[i+20];
-        previous_left = sample(l >> 4, left_scale, left, previous_left);
-        previous_right = sample(r >> 4, right_scale, right, previous_right);
-        if constexpr (publish) {
-            pcm[4*i] = static_cast<std::int16_t>(previous_left);
-            pcm[4*i+1] = static_cast<std::int16_t>(previous_right);
-        }
-        left = sample(l & 15, left_scale, previous_left, left);
-        right = sample(r & 15, right_scale, previous_right, right);
-        if constexpr (publish) {
-            pcm[4*i+2] = static_cast<std::int16_t>(left);
-            pcm[4*i+3] = static_cast<std::int16_t>(right);
-        }
-    }
-    state_.history[0] = {left,previous_left};
-    state_.history[1] = {right,previous_right};
+    const auto block = input.bytes.subspan(offset - input.offset).first<block_size>();
+    if (!audio::adx::decode_stereo_block<publish>(block, audio::adx::ScaleMask::low15, coef_, state_.history, pcm))
+        return fail("premature end marker");
     ++state_.next_block;
     return true;
 }

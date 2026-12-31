@@ -12,7 +12,7 @@
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
 #include "at1_story_controls.hpp"
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -310,7 +310,7 @@ Bytes encode_edit(std::string_view text) {
     require(!text.empty() && text.size() <= 4096,"translation must contain 1 to 4096 UTF-8 bytes");
     Bytes result;
     for (std::size_t offset=0;offset<text.size();) {
-        const auto decoded=::at1::utf8::next(text,offset);
+        const auto decoded=::ps2::utf8::next(text,offset);
         require(decoded.valid,"invalid UTF-8 translation");
         offset+=decoded.bytes;
         auto scalar=decoded.value;
@@ -343,7 +343,7 @@ StoryEdits read_edits(const std::filesystem::path &path,const Hash &package_hash
     require(!file.empty(),"dialogue edits file is empty");
     std::string_view text(reinterpret_cast<const char*>(file.data()),file.size());
     if(text.starts_with("\xef\xbb\xbf"))text.remove_prefix(3);
-    require(!text.empty() && text.find('\0')==std::string_view::npos && ::at1::utf8::valid(text),
+    require(!text.empty() && text.find('\0')==std::string_view::npos && ::ps2::utf8::valid(text),
             "dialogue edits file must be UTF-8 text");
     constexpr std::string_view magic="AT1TEXT1\t";
     for(std::size_t line=1;!text.empty();++line) {

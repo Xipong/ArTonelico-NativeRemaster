@@ -1,7 +1,7 @@
 #include "labels.hpp"
 #include "../../at1_crafting_pointer.hpp"
 #include "../../at1_story_controls.hpp"
-#include "../../at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include <charconv>
 #include <cstdio>
@@ -47,7 +47,7 @@ std::u32string_view system_label_edit(std::uint32_t source) {
 
 void parse_label_edits(std::string_view input) {
     if(input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
-    require(::at1::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
+    require(::ps2::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
     const auto line=[&]() {
         const auto end=input.find('\n');
         auto part=input.substr(0,end);
@@ -64,7 +64,7 @@ void parse_label_edits(std::string_view input) {
         require(eq!=std::string_view::npos,"native label edit requires key=value");
         auto &value=label_edit_row(next,row.substr(0,eq));
         require(value.empty(),"duplicate native label edit ID");
-        require(::at1::utf8::decode(row.substr(eq+1),21,value)==::at1::utf8::Error::none &&
+        require(::ps2::utf8::decode(row.substr(eq+1),21,value)==::ps2::utf8::Error::none &&
                 std::any_of(value.begin(),value.end(),[](char32_t ch){return ch!=U' ' && ch!=0x3000;}),
                 "invalid UTF-8, empty or overlong native label edit");
         require(std::all_of(value.begin(),value.end(),[](char32_t ch) {

@@ -230,12 +230,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     configure.append(f'-DAT1_VULKAN_LIBRARY={vulkan_library}')
     started=time.perf_counter()
     profile_snapshot=optimization.stage_profile(workspace.root/'pgo-inputs')
-    if optimization.generate is not None:optimization.generate.mkdir(parents=True,exist_ok=True)
     configure.extend(optimization.cmake_options(profile_snapshot))
-    if optimization.lto=='thin':
-        for name in ('llvm-ar.exe','llvm-ranlib.exe'):
-            if not (cc.parent/name).is_file():raise ValueError('ThinLTO requires the matching LLVM archive tool: '+name)
-        configure.extend([f'-DCMAKE_AR={cc.parent}/llvm-ar.exe',f'-DCMAKE_RANLIB={cc.parent}/llvm-ranlib.exe'])
+    configure.extend(optimization.windows_archive_options(cc))
     run(*configure,f'-DPS2_GENERATED={workspace.generated}')
     run(cmake,'--build',build,'--target','ps2run','ps2windowscrashreporttest','--parallel',jobs)
     timings['compile']=round(time.perf_counter()-started,3)

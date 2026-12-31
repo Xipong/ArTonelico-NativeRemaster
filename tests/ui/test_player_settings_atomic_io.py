@@ -52,7 +52,8 @@ int main(int argc,char**argv){assert(argc==2);namespace fs=std::filesystem;const
 '''
     cpp=tmp_path/'io.cpp';cpp.write_text(source)
     exe=tmp_path/'io'
-    subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-Wl,--wrap=write,--wrap=fsync,--wrap=close',str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),
+                    '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),'-Wl,--wrap=write,--wrap=fsync,--wrap=close',str(cpp),'-o',str(exe)],check=True)
     data=tmp_path/'data';data.mkdir()
     subprocess.run([str(exe),str(data)],check=True,timeout=10)
 
@@ -105,6 +106,7 @@ int main(int argc,char**argv){
 '''
     cpp=tmp_path/'late.cpp';cpp.write_text(source);exe=tmp_path/'late'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),'-Wl,--wrap=fsync',str(cpp),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),
+                    '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),'-Wl,--wrap=fsync',str(cpp),'-o',str(exe)],check=True)
     data=tmp_path/'data';data.mkdir()
     subprocess.run([str(exe),str(data/'player.ini')],check=True,timeout=10)

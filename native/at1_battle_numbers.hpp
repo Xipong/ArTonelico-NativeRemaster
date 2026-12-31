@@ -3,7 +3,7 @@
 #include "at1_hud_source.hpp"
 #include "ps2/gs_types.hpp"
 
-#include "at1_named_text.hpp"
+#include "ps2/named_text.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_ui_layout_data.hpp"
 
@@ -257,13 +257,13 @@ bool paint(const Row &row,Pixel pixel,std::span<std::uint32_t> out) {
 }
 
 namespace detail {
-inline std::optional<std::u32string> formatted_text(const Row &row, const named_text::Program &pattern) {
+inline std::optional<std::u32string> formatted_text(const Row &row, const ::ps2::named_text::Program &pattern) {
     const auto current = row.current.number.text();
     const auto maximum = row.maximum.number.text();
     const std::u32string a(current.begin(), current.end()), b(maximum.begin(), maximum.end());
     const std::array<std::u32string_view, 2> values{a,b};
     const auto count = row.kind == Kind::burst ? 1u : 2u;
-    return named_text::render(pattern, std::span(values).first(count));
+    return ::ps2::named_text::render(pattern, std::span(values).first(count));
 }
 
 template<class Pixel>
@@ -271,7 +271,7 @@ bool paint_formatted(const Row &row, std::u32string_view text, Pixel pixel, std:
     // Explicit alternate patterns use the available glyph advances. Keep the
     // entire line inside the original draw extent and align it at the right.
     const auto width = row.width(), height = row.height();
-    std::array<Glyph, named_text::max_pattern_scalars> glyphs{};
+    std::array<Glyph, ::ps2::named_text::max_pattern_scalars> glyphs{};
     if (out.size() != std::size_t(width)*height || text.size() > glyphs.size()) return false;
     unsigned text_width = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -300,7 +300,7 @@ bool paint_formatted(const Row &row, std::u32string_view text, Pixel pixel, std:
 }
 
 template<class Pixel>
-bool paint_display(const Row &row, const named_text::Program *format, Pixel pixel, std::span<std::uint32_t> out) {
+bool paint_display(const Row &row, const ::ps2::named_text::Program *format, Pixel pixel, std::span<std::uint32_t> out) {
     if (format) {
         const auto text = detail::formatted_text(row, *format);
         bool changed = text && text->size() != row.glyphs();

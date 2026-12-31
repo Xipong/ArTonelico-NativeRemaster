@@ -13,7 +13,7 @@
 #include <type_traits>
 #include <utility>
 #include <stdexcept>
-#include "ordered_pages.hpp"
+#include "render/ordered_pages.hpp"
 
 namespace ps2::renderer::queue {
 

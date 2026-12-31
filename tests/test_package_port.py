@@ -463,7 +463,7 @@ class ExportTests(unittest.TestCase):
     def test_complete_slice_profile_refuses_source_or_receipt_downgrade(self):
         # The former dependency selector was test-only. Exercise the actual
         # SOURCE/PLAYER admission, including self-consistently removed hints.
-        owners = {'at1_audio_codec.hpp': 'audio', 'at1_surface_resources.hpp': 'resource',
+        owners = {'at1_adx_decoder.cpp': 'audio', 'at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
                   'at1_resource_file.cpp': 'resource'}
         for source in (False, True):

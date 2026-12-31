@@ -2,7 +2,7 @@
 #ifndef AT1_PLAYER_SETTINGS_HPP
 #define AT1_PLAYER_SETTINGS_HPP
 // Canonical UTF-8 [launcher] overlay shared by the native entrypoint and in-game menu.
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <chrono>
@@ -60,7 +60,7 @@ inline bool ini_key(const std::string &key) {
 }
 inline void valid_utf8(const std::string &text) {
     require(text.find('\0') == text.npos, "NUL in INI");
-    require(at1::utf8::valid(text), "INI must be valid UTF-8 (optional UTF-8 BOM)");
+    require(::ps2::utf8::valid(text), "INI must be valid UTF-8 (optional UTF-8 BOM)");
 }
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
