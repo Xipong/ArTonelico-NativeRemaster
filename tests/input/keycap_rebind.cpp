@@ -1,5 +1,9 @@
 #include "at1_host_input.hpp"
 #include "at1_native_ui.hpp"
+#ifdef _WIN32
+// COFF resolves the guest prompt reader even in the keycap-only executable.
+#include "../fixtures/ee_ram_only.hpp"
+#endif
 #include <cassert>
 #include <iostream>
 #include <map>

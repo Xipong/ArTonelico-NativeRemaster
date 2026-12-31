@@ -82,7 +82,8 @@ void set_video_options(std::uint32_t){}
 bool card_ok=true;
 unsigned flushes=0,halts=0;
 bool flush_memory_card(bool){++flushes;return card_ok;}
-bool memory_card_write_failed() noexcept{return false;}
+bool memory_card_write_failed() noexcept{return !card_ok;}
+bool quick_notice(QuickNotice &){return false;}
 bool halted() { return halts != 0; }
 void halt(const std::string&){++halts;}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
@@ -614,19 +615,34 @@ void keymap_scenario(const std::filesystem::path &directory) {
 }
 
 static unsigned card_errors=0;
-extern "C" int __wrap_SDL_ShowSimpleMessageBox(Uint32 flags,const char *,const char *,SDL_Window *window) {
+static std::string card_message;
+extern "C" int __wrap_SDL_ShowSimpleMessageBox(Uint32 flags,const char *,const char *message,SDL_Window *window) {
     assert(window==g_window && (flags & SDL_MESSAGEBOX_ERROR));
+    card_message=message;
     ++card_errors;
     return 0;
 }
 void quit_scenario() {
     using C=page::Command;
+    // A failed background write warns once, without exiting. A successful
+    // retry must rearm that warning if a later save fails again.
+    quickmenu::use_font(nullptr,true);
+    for(unsigned failure=1;failure<=2;++failure) {
+        ps2::card_ok=false;
+        show_notice();show_notice();
+        assert(card_errors==failure && !ps2::halts && !ps2::flushes);
+        assert(card_message.starts_with("Ошибка записи карты памяти"));
+        ps2::card_ok=true;show_notice();
+    }
+    card_errors=0;
     assert(send(C::begin) && !send(C::quit_to_desktop) && send(C::cancel));
     g_desktop.set_focus(false);
     assert(!send(C::quit_to_desktop) && !ps2::flushes && !ps2::halts);
     g_desktop.set_focus(true);
     ps2::card_ok=false;
     assert(!send(C::quit_to_desktop) && ps2::flushes==1 && !ps2::halts && card_errors==1);
+    show_notice();
+    assert(card_errors==1 && card_message.starts_with("Не удалось записать карту памяти"));
     ps2::card_ok=true;
     page::current=false; // withdrawn while the card was being flushed
     assert(!send(C::quit_to_desktop) && ps2::flushes==2 && !ps2::halts);
@@ -669,16 +685,18 @@ void text_scenario(const std::filesystem::path &directory) {
     std::u32string line;assert(at1::pc_settings::russian_line(0,pc_settings_source_oracle::build({},0),line,&*installed) && line==U"Native options");
 
     installed.reset();
+    // Check the link with the same accepted bytes, not the oversized input
+    // below, which would be rejected even if the host followed the link.
+    std::filesystem::copy_file(file,directory/"original"/"pc-settings.lang");
+    assert(std::filesystem::equivalent(file.parent_path()/"original"/"pc-settings.lang",
+                                       directory/"linked"/"pc-settings.lang"));
+    load_pc_settings_text(directory/"linked"/"player-settings.ini");
+    assert(!installed);
     {
         std::ofstream out(file, std::ios::binary);
         out << "AT1-PC-SETTINGS-LANG 1\nsettings.title = Native options\n"
             << std::string(at1::pc_settings_text::max_catalog_bytes, 'x');
     }
-    load_pc_settings_text(settings);
-    assert(!installed);
-    const auto destination = settings.parent_path() / "other.lang";
-    std::filesystem::rename(file, destination);
-    std::filesystem::create_symlink(destination, file);
     load_pc_settings_text(settings);
     assert(!installed);
 }

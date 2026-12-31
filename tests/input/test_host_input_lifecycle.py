@@ -53,7 +53,8 @@ class HostInputLifecycle(unittest.TestCase):
             cpp.write_text(fixture)
             binary = str(Path(directory) / "controller-queue")
             subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie", *flags,
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            *([] if os.name == 'nt' else ['-no-pie']), *flags,
                             "-I" + str(ROOT / "upstream/runtime/host"), "-I" + str(ROOT / "upstream/runtime/core/host"),
                             "-I" + str(ROOT / "native"),
                             "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "upstream/runtime/core/runtime/include"),
