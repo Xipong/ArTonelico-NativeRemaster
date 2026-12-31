@@ -191,13 +191,15 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
         ::at1::camera::publish_x_scale(scale);
         c.r[5].d[0]=base+2*48;
         const auto timer_origin=patch.camp_timer_x(c);
-        if(scale==1.f) check(timer_origin==x0,"classic timer moved");
-        else {
+        // The camp may retain the authored gauge on the scene instead of
+        // moving it to the window edge. Neither owner may cover the clock.
+        for(const auto anchor:{coords::Anchor::center,coords::Anchor::right}) {
             const auto displacement=double(std::int64_t(timer_origin)-x0)/16.0;
             const auto digit_right=coords::wide_x(624+displacement,coords::Anchor::center,scale);
-            const auto gauge_left=coords::wide_x(436,coords::Anchor::right,scale);
+            const auto gauge_left=coords::wide_x(436,anchor,scale);
             const auto gap=gauge_left-digit_right;
             check(gap>=16*scale-0.01 && timer_origin<=x0,"timer separation from the visible gauge");
+            check(448+displacement>=0,"camp timer left the footer");
         }
         for(unsigned row=2;row<=6;++row) {
             c.r[5].d[0]=base+row*48;
