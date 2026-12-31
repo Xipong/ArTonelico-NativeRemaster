@@ -60,8 +60,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
                 # Host readiness can let CRI release this request before
                 # any checkpoint. A released descriptor must stay released
                 # and the full decoder buffer must match the installed file.
-                stream.seek(layout.ram_offset + 0x8E8418)
-                descriptor = stream.read(20)
+                descriptor = layout.ram.read(stream, 0x8E8418, 20, game_data=install)
                 request = struct.unpack_from("<III", descriptor, 8)
                 if descriptor[2] == 2:
                     assert not completed, "completed CRI read became pending again"
@@ -69,8 +68,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
                 else:
                     assert descriptor[2] == 0
                     assert request == (0, 0, 0)
-                    stream.seek(layout.ram_offset + extent[2])
-                    payload = stream.read(extent[1] * 2048)
+                    payload = layout.ram.read(stream, extent[2], extent[1] * 2048, game_data=install)
                     assert hashlib.sha256(payload).hexdigest() == payload_digest
                     completed = True
         stop = re.search(r"\[ee\] stopped after 150 frames, (\d+) cycles: frame limit reached", result.stderr)

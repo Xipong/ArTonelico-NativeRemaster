@@ -35,14 +35,14 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def inspect_state(path):
+def inspect_state(path, game_data=None):
     raw = path.read_bytes()
-    layout = state_layout.read_layout(io.BytesIO(raw))
-    ram = memoryview(raw)[layout.ram_offset:layout.ram_offset + RAM_SIZE]
+    stream = io.BytesIO(raw)
+    layout = state_layout.read_layout(stream)
     def read(fmt, address):
         size = struct.calcsize(fmt)
         require(0 <= address <= RAM_SIZE - size, 'out of bounds state RAM read')
-        return struct.unpack_from(fmt, ram, address)[0]
+        return struct.unpack(fmt, layout.ram.read(stream, address, size, game_data=game_data))[0]
     u32 = lambda addr: read('<I', addr)
     s32 = lambda addr: read('<i', addr)
     s16 = lambda addr: read('<h', addr)
@@ -234,6 +234,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest='mode',required=True)
     state=sub.add_parser('state');state.add_argument('path',type=Path)
+    state.add_argument('--game-data',type=Path,help='installed game data for unchanged program pages')
     step=sub.add_parser('step')
     step.add_argument('--pid',type=int,required=True);step.add_argument('--hwnd',type=lambda s:int(s,0),default=0)
     step.add_argument('--desktop',required=True);step.add_argument('--exe',type=Path,required=True)
@@ -243,7 +244,7 @@ def main():
     points.add_argument('--xy',nargs=2,type=float,metavar=('GAME_X','GAME_Y'),help='canonical 4:3 coordinate')
     points.add_argument('--client-xy',nargs=2,type=int,metavar=('CLIENT_X','CLIENT_Y'),help='exact client pixels from a matching-size render capture')
     a=p.parse_args()
-    result=inspect_state(a.path) if a.mode == 'state' else window_step(a)
+    result=inspect_state(a.path,a.game_data) if a.mode == 'state' else window_step(a)
     print(json.dumps(result,ensure_ascii=False,indent=2))
 
 
