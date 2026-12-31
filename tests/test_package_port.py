@@ -91,7 +91,7 @@ class InstalledProgramTests(unittest.TestCase):
         cd.write_new = zipfile.ZipFile.writestr
         cd.synced_output = lambda archive, name: archive.open(name, 'w')
         producers = {name: port.binding(PROJECT / name) for name in (*port.COMPONENT_TOOLS, *port.COMPONENT_READERS)}
-        canonical = {name: producers[name]['sha256'] for name in port.COMPONENT_READERS}
+        canonical = {name: producers[name]['sha256'] for name in (*port.COMPONENT_READERS, port._NATIVE_SOURCES.PROGRAM_BANK_TOOL)}
 
         def sha(data):
             return hashlib.sha256(data).hexdigest()

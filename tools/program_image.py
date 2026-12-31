@@ -5,18 +5,18 @@ of the named banks resides in memory.at1data; no second boot file or database
 copy is needed. The tables use their native fixed-width little-endian records.
 """
 import argparse
+from functools import cache
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import stat
-import struct
+
+from native_sources import PROGRAM_BANK_TOOL, source_file
 
 MEMORY = 'system/memory.at1data'
 _SIZE = 9_974_324
 _MAGIC = b'AT1MEM01'
-_HEADER = struct.Struct('<8sII')
-_EXTENT = struct.Struct('<III')
-_LIMIT = 64 << 20
 
 # Stable bank numbers. Multiple extents in one bank concatenate in source order.
 # Retain alignment, terminators, and the original aliases within string pools.
@@ -50,66 +50,25 @@ _BANKS = {
 PATHS = (MEMORY, *_BANKS)
 
 
-def _layout(size):
-    if not 0 < size <= _LIMIT:
-        raise ValueError('invalid program image size')
-    # Only SLPS-25604 has a known decomposition. Small stand-alone component
-    # fixtures have no known tables. Source identity is checked by the owner.
-    banks = _BANKS if size == _SIZE else {}
-    entries = sorted((offset, length, i) for i, spans in enumerate(banks.values(), 1)
-                     for offset, length in spans)
-    header = bytearray(_HEADER.pack(_MAGIC, size, len(entries)))
-    cursor = 0
-    for offset, length, i in entries:
-        if offset < cursor or length <= 0 or offset + length > size:
-            raise ValueError('overlapping or invalid program bank')
-        header.extend(_EXTENT.pack(i, offset, length))
-        cursor = offset + length
-    return bytes(header), entries
+@cache
+def _codec():
+    # Resolve relative to the selected SOURCE tree, never the caller's sys.path.
+    # Tools that only inspect PATHS need no live runtime (frozen ZIP verifier).
+    path = source_file(Path(__file__).resolve().parents[1], PROGRAM_BANK_TOOL)
+    spec = importlib.util.spec_from_file_location('tkte_banks', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def split(elf: bytes) -> dict[str, bytes]:
-    header, entries = _layout(len(elf))
-    parts = {MEMORY: bytearray(header)}
-    cursor = 0
-    for offset, length, i in entries:
-        parts[MEMORY].extend(elf[cursor:offset])
-        cursor = offset + length
-        parts.setdefault(PATHS[i], bytearray()).extend(elf[offset:cursor])
-    parts[MEMORY].extend(elf[cursor:])
-    return {path: bytes(data) for path, data in parts.items()}
+    # Only SLPS-25604 has a known decomposition. Small fixtures have no tables.
+    return _codec().split(elf, MEMORY, _BANKS if len(elf) == _SIZE else {}, _MAGIC)
 
 
 def restore(read) -> bytes:
-    """Read bounded banks via the caller's filesystem/ZIP capabilities.
-
-    This checks the partition, not the identity of the assembled source.
-    """
-    memory = read(MEMORY, _LIMIT + _HEADER.size)
-    if len(memory) < _HEADER.size:
-        raise ValueError('truncated program image')
-    _, size, _ = _HEADER.unpack_from(memory)
-    header, entries = _layout(size)
-    if not memory.startswith(header) or len(memory) != len(header) + size - sum(n for _, n, _ in entries):
-        raise ValueError('program image layout or size mismatch')
-    program = bytearray(size)
-    cursor, at = 0, len(header)
-    for offset, length, _ in entries:
-        end = at + offset - cursor
-        program[cursor:offset] = memory[at:end]
-        at, cursor = end, offset + length
-    program[cursor:] = memory[at:]
-    if entries:
-        for path, spans in _BANKS.items():
-            bound = sum(n for _, n in spans)
-            payload = read(path, bound)
-            if len(payload) != bound:
-                raise ValueError(f'wrong program bank size: {path}')
-            at = 0
-            for offset, length in spans:
-                program[offset:offset+length] = payload[at:at+length]
-                at += length
-    return bytes(program)
+    """The caller owns bounded filesystem/ZIP reads and authenticates the result."""
+    return _codec().restore(read, MEMORY, _BANKS, _MAGIC, _SIZE, allow_flat=True)
 
 
 def _checked(path):

@@ -61,9 +61,11 @@ RPK_READER = 'native/' + RPK_NATIVE
 PROGRAM_TOOL = 'tools/program_image.py'
 PROGRAM_READER = 'native/at1_program_image.hpp'
 PROGRAM_SUFFIXES = {Path(path).suffix for path in build_helper().load_tool(PROJECT / PROGRAM_TOOL).PATHS}
-COMPONENT_READERS = (STREAM_READER, RPK_READER, PROGRAM_READER)
+COMPONENT_READERS = (STREAM_READER, RPK_READER, PROGRAM_READER, _NATIVE_SOURCES.PROGRAM_BANK_READER)
 # Offline importer closure, not a list of runtime data formats.
-COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_iso_root.py', PROGRAM_TOOL, STREAM_TOOL, RPK_TOOL)
+COMPONENT_IMPORTS = ('tools/asset_filesystem.py', 'tools/at1_iso_root.py', 'tools/native_sources.py',
+                     PROGRAM_TOOL, STREAM_TOOL, RPK_TOOL)
+COMPONENT_TOOLS = (COMPONENT_BUILDER, *COMPONENT_IMPORTS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL)
 COMPONENT_MAX_LOGICAL = 16 << 30
 COMPONENT_BOOT_FILES = build_helper().EMBEDDED_GAME_DATA['requires']
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
@@ -758,7 +760,7 @@ def component_tools(project: Path):
     try:
         # Bind ordinary imports to the same explicit project as the producer,
         # not the exporter's own tools/ or an ambient module of the same name.
-        for path in COMPONENT_TOOLS[1:]:
+        for path in COMPONENT_IMPORTS:
             load(Path(path).stem, path)
         return load('_at1_package_game_data_validator', COMPONENT_BUILDER)
     finally:
@@ -1392,7 +1394,7 @@ def verify_component_game_data(archive, manifest, record, data_names):
             or not all(valid_positive_binding(value) for value in producers.values())):
         fail('component game-data archive producer binding mismatch')
     canonical = manifest['provenance'].get('canonical_native_sources', {})
-    for reader in COMPONENT_READERS:
+    for reader in (*COMPONENT_READERS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL):
         if producers[reader]['sha256'] != canonical.get(reader):
             fail('archive canonical native source binding mismatch: ' + reader)
 
@@ -1534,7 +1536,8 @@ class _ArchiveVerifier:
                     or not valid_positive_binding(self.provenance['producer_receipts']['runtime'])
                     or self.provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
                     or not isinstance(self.startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(self.startup_sources)
-                    or self.startup_sources[PROGRAM_READER] != self.provenance.get('canonical_native_sources', {}).get(PROGRAM_READER)
+                    or any(self.startup_sources[name] != self.provenance.get('canonical_native_sources', {}).get(name)
+                           for name in (PROGRAM_READER, _NATIVE_SOURCES.PROGRAM_BANK_READER))
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in self.startup_sources.values())
                     or any(self.startup_sources.get('upstream/runtime/' + name) != self.bound.get(name)
                            for name in (ASSET_INPUT, 'core/runtime/src/render/gpu/at1_dds.hpp', 'core/runtime/src/render/gpu/at1_dds_file.hpp'))
