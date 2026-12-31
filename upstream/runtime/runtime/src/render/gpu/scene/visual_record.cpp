@@ -947,7 +947,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // scene consumes this clear at the end of the ordered tape.
             clear_pending=true;
             if(!preserve_source_depth)replay_depth.native_clear();
-            if(physical || source_raster)initialize_clear(true,worlds ? &worlds->pass : nullptr);
+            // Private color replay starts with D32 alone. Let its first
+            // consumer select the attachments, as for a fresh visual output.
+            if(source_raster || (physical && replay_depth.integer))
+                initialize_clear(true,worlds ? &worlds->pass : nullptr);
         }
         if (patch.area()) {
             // The clipped Field seed supplies every plane inside its rectangle.

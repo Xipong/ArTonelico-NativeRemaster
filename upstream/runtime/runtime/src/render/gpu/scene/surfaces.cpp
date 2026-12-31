@@ -339,8 +339,7 @@ void publish_depth_write(bool depth) {
     }
 }
 
-static void make_depth(Gen &g,std::uint64_t trace_source=0) {
-    if (g.depth_owner) return;
+static void make_raster_depth(Gen &g,std::uint64_t trace_source=0) {
     auto owner = std::make_shared<SceneDepth>();
     At1VkTextureDescriptor td = At1VkTextureDescriptor{};
     td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
@@ -356,6 +355,11 @@ static void make_depth(Gen &g,std::uint64_t trace_source=0) {
     }
     g.depth = owner->texture;
     g.depth_owner = std::move(owner);
+}
+
+static void make_depth(Gen &g,std::uint64_t trace_source=0) {
+    if (g.depth_owner) return;
+    make_raster_depth(g,trace_source);
     g.depth_owner->allocate_integer(g.w,g.h,trace_source);
 }
 
@@ -599,8 +603,10 @@ Gen &private_source_planes(At1VkEncoder encoder,const Gen &surface) {
         // reader is abandoned. The next reader imports it and replays its seed.
         ::at1::vulkan::UploadStream initializer(LV.ctx.device);
         auto capture=initializer.capture();
-        make_depth(*next);
-        if (!next->depth || !next->depth_owner->integer)
+        // A superseded color has no external Z reader. Its replay requests
+        // an integer plane only if an actual draw or seed needs one.
+        make_raster_depth(*next);
+        if (!next->depth)
             throw std::runtime_error("Cannot allocate private source depth");
         LV.source_depth_initialization=capture.seal();
         target=std::move(next);

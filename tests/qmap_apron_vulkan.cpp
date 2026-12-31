@@ -1396,7 +1396,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             }
         }
         if (claimed) {
-            if(skin) {
+            // A fresh control already has the independently posed joint matrices.
+            // Sampling the live animation at its later token would clamp to the end.
+            if(skin && !control_owner) {
                 constexpr Matrix inverse_bind{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
                 auto binding=std::make_shared<WorldSkin>(*program->skin);
                 for(unsigned joint=0;joint<4;++joint)
@@ -1597,29 +1599,46 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
-    const auto reference_frame=[&](std::uint64_t token,double phase) {
-        // With overlapping tinted instances, rounding from independent
-        // source-alpha layers can accumulate. Use a fresh, single-key native
-        // publication at the independently calculated camera pose for that
-        // exact comparison. It cannot sample the live camera history.
-        ApronWorldOwner control;
-        return frame(token,source(phase),affine,phase,affine ? &control : nullptr);
-    };
     // The independently projected source uses integer blend arithmetic;
     // fixed-function Vulkan blending quantizes the RGB result differently.
-    // Permit one 8-bit RGB code only for source-alpha blend. Depth and
-    // stored alpha remain exact, as do reads of the same retained picture.
-    const auto pixel_matches=[tolerance=(!affine && (source_prim&0x40u)) ? 1 : 0](unsigned a,unsigned b) {
+    // Permit one RGB code only for Screen source-alpha blends.
+    const auto screen_matches=[affine,tolerance=(source_prim&0x40u) ? 1 : 0](unsigned a,unsigned b) {
         if ((a>>24)!=(b>>24)) return false;
+        // Eight overlapping tints accumulate rounding in the affine case.
+        // Its exact RGB oracle is the fresh World draw, not the Screen blend.
+        if (affine) return true;
         for (unsigned shift:{0u,8u,16u})
             if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
         return true;
     };
-    const auto matches_source=[&](std::span<const unsigned> actual,std::span<const unsigned> expected) {
-        return std::ranges::equal(actual,expected,pixel_matches);
+    auto control_token=right_token+1;
+    const auto verify_source=[&](double phase,const auto &rgba,const auto &depth) {
+        auto q=source(phase);
+        // A single-key World owner cannot sample the live camera or object history.
+        // Screen projects the same source independently, including the near blocker.
+        ApronWorldOwner control;
+        for(bool world:{true,false}) {
+            q.camera.sample=control_token;
+            const auto [reference,unused,expected_z]=frame(control_token++,q,world,phase,world ? &control : nullptr);
+            const auto expected_rgba=read_color(reference.color);
+            need(rgba.size()==expected_rgba.size() && depth.size()==expected_z.size(),"Qmap reference extent");
+            unsigned changes=0,bad=0,z_changes=0,shown=0;
+            for(unsigned p=0;p<w*h;++p) {
+                const bool different=rgba[p]!=expected_rgba[p];
+                const bool mismatch=world ? different : !screen_matches(rgba[p],expected_rgba[p]);
+                changes+=different;bad+=mismatch;z_changes+=depth[p]!=expected_z[p];
+                if((mismatch || depth[p]!=expected_z[p]) && shown++<8)
+                    std::cerr<<"world mismatch "<<p%w<<','<<p/w<<" rgba="<<std::hex<<rgba[p]<<'/'<<expected_rgba[p]
+                             <<" z="<<depth[p]<<'/'<<expected_z[p]<<std::dec<<'\n';
+            }
+            if(bad || z_changes)
+                std::cerr<<"world case "<<first<<" phase="<<phase<<" reference="<<(world ? "World" : "Screen")
+                         <<" differences rgba="<<changes<<" outside tolerance="<<bad<<" depth="<<z_changes<<'\n';
+            need(!bad && !z_changes,world ? "Qmap differs from a fresh World draw"
+                                         : "Qmap differs from independent Screen geometry");
+        }
     };
     std::vector<unsigned> midpoint_color,midpoint_depth;
-    unsigned n=0;
     for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
         const auto enc=at1VkBeginEncoding(g_device);
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"GPU Qmap camera sample");
@@ -1644,20 +1663,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             need(depth[center+40]==depth[center+20] && depth[center+40]!=depth[center+400],
                  "left panorama entirely outside the classic aperture must still reflect");
         }
-        auto [reference,unused,expected_z]=reference_frame(right_token+1+n++,sample.alpha());
-        auto expected_rgba=read_color(reference.color);
-        if(!matches_source(rgba,expected_rgba) || depth!=expected_z) {
-            unsigned color_changes=0,z_changes=0,shown=0;
-            for(unsigned p=0;p<w*h;++p) {
-                color_changes+=rgba[p]!=expected_rgba[p];z_changes+=depth[p]!=expected_z[p];
-                if((!pixel_matches(rgba[p],expected_rgba[p]) || depth[p]!=expected_z[p]) && shown++<8)
-                    std::cerr<<"world mismatch "<<p%w<<','<<p/w<<" rgba="<<std::hex<<rgba[p]<<'/'<<expected_rgba[p]
-                        <<" z="<<depth[p]<<'/'<<expected_z[p]<<std::dec<<'\n';
-            }
-            std::cerr<<"world case "<<first<<" differences rgba="<<color_changes<<" depth="<<z_changes<<" alpha="<<sample.alpha()<<'\n';
-        }
-        need(matches_source(rgba,expected_rgba) && depth==expected_z,
-             "Qmap GPU sample differs from independent source camera/raster");
+        verify_source(sample.alpha(),rgba,depth);
         need(rgba!=rgba_a && rgba!=rgba_b,"Qmap sample repeated a source image");
         if(mirrored) need(depth!=left_z && depth!=right_z,"mirrored particle sample repeated an endpoint depth plane");
         if (sample.n*2==sample.d) {
@@ -1665,28 +1671,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             midpoint_depth=depth;
         }
     }
-    const auto [control_a,unused_a,control_z_a]=reference_frame(right_token+5,0);
-    const auto [control_b,unused_b,control_z_b]=reference_frame(right_token+6,1);
-    const auto control_rgba_a=read_color(control_a.color),control_rgba_b=read_color(control_b.color);
-    if(!matches_source(rgba_a,control_rgba_a) || !matches_source(rgba_b,control_rgba_b) ||
-       control_z_a!=left_z || control_z_b!=right_z) {
-        unsigned ca=0,cb=0,za=0,zb=0,bad_a=0,bad_b=0,shown=0;
-        for(unsigned p=0;p<w*h;++p) {
-            ca+=control_rgba_a[p]!=rgba_a[p];cb+=control_rgba_b[p]!=rgba_b[p];
-            za+=control_z_a[p]!=left_z[p];zb+=control_z_b[p]!=right_z[p];
-            const bool fail_a=!pixel_matches(rgba_a[p],control_rgba_a[p]);
-            const bool fail_b=!pixel_matches(rgba_b[p],control_rgba_b[p]);
-            bad_a+=fail_a;bad_b+=fail_b;
-            if((control_z_a[p]!=left_z[p] || control_z_b[p]!=right_z[p] || fail_a || fail_b) && shown++<5)
-                std::cerr<<"world endpoint "<<p%w<<','<<p/w<<" rgba_a="<<std::hex<<rgba_a[p]<<'/'<<control_rgba_a[p]
-                    <<" rgba_b="<<rgba_b[p]<<'/'<<control_rgba_b[p]<<" za="<<left_z[p]<<'/'<<control_z_a[p]
-                    <<" zb="<<right_z[p]<<'/'<<control_z_b[p]<<std::dec<<'\n';
-        }
-        std::cerr<<"world case "<<first<<" endpoint differences rgba="<<ca<<'/'<<cb
-                 <<" outside tolerance="<<bad_a<<'/'<<bad_b<<" depth="<<za<<'/'<<zb<<'\n';
-    }
-    need(matches_source(rgba_a,control_rgba_a) && matches_source(rgba_b,control_rgba_b) &&
-        control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
+    verify_source(0,rgba_a,left_z);
+    verify_source(1,rgba_b,right_z);
 
     // Bound the standalone workload to three submissions in flight.
     std::array<At1VkSubmissionIndex,3> pending{};
@@ -1768,7 +1754,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     at1VkTextureRelease(z);at1VkTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
-             <<": source controls and four poses (exact depth/alpha, RGB within blend precision), projection "
+             <<": source endpoints and four poses (exact World RGBA/Z, independent Screen Z/alpha), projection "
              <<x_scale<<'\n';
 }
 

@@ -3,6 +3,7 @@
 #include "native_display_fixture.hpp"
 #include "at1_qmap_records.hpp"
 #include "render/gpu/scene/internal.hpp"
+#include <bit>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -55,7 +56,7 @@ void publish_target(const State &s) {
     setup.color_resource=c.native_color;setup.depth_resource=c.native_depth;setup.initialize_surfaces=true;
     hw::scene_display_target(setup);
 }
-std::vector<U> exact_depth() {
+std::vector<U> exact_depth(std::vector<U> *floating=nullptr) {
     wait_idle();
     const auto encoder=at1VkBeginEncoding(g_device);
     hw::scene_export_depth(encoder,color_owner);
@@ -67,6 +68,8 @@ std::vector<U> exact_depth() {
     std::vector<U> pixels;
     need(read_native_surface_pixels(surface.integer,surface.color.width,surface.color.height,
         At1VkImageAspect_Auto,pixels),"native exact depth readback");
+    if(floating) need(read_native_surface_pixels(surface.depth,surface.color.width,surface.color.height,
+        At1VkImageAspect_Depth,*floating),"native D32 attachment readback");
     return pixels;
 }
 void stock_clear(const State &s,unsigned width,unsigned height) {
@@ -494,19 +497,23 @@ void world_attachment_materials() {
     flush_all();
     hw::scene_picture({color_owner,width,height,1});
     const auto rgba=color_pixels(width*4);
-    const auto z=exact_depth();
-    const auto at=[](unsigned x) {return 16u*width+x;};
-    need(rgba[at(8)]==0x4cb45a92u && z[at(8)]==240u,
+    std::vector<U> floating;
+    const auto z=exact_depth(&floating);
+    const auto check=[&](unsigned x,unsigned y,U color,U depth,const char *label) {
+        const auto at=y*width+x;
+        need(rgba[at]==color && z[at]==depth && floating[at]==std::bit_cast<U>(float(depth)/16777216.f),label);
+    };
+    check(8,16,0x4cb45a92u,240u,
         "World additive RGB and depth-only alpha failure");
-    need(rgba[at(28)]==0x4c345a1fu && z[at(28)]==260u,
+    check(28,16,0x4c345a1fu,260u,
         "World reverse subtract rounds signed source and retains masked lanes");
-    need(rgba[at(48)]==0x4c555a99u && z[at(48)]==300u,
+    check(48,16,0x4c555a99u,300u,
         "World opaque RGB and depth-only alpha failure");
-    need(rgba[10u*width+20u]==0x4ca45a51u && z[10u*width+20u]==320u,
+    check(20,10,0x4ca45a51u,320u,
         "World fogged addition respects depth order within a single overlapping mesh");
-    need(rgba[at(1)]==initial_color && z[at(1)]==0u,
+    check(1,16,initial_color,0u,
         "World attachment operations respect primitive coverage");
-    std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks\n";
+    std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks (RGBA/R32/D32)\n";
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(nullptr),"headless Vulkan init");
