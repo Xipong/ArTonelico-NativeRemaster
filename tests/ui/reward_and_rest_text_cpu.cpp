@@ -42,6 +42,7 @@ constexpr unsigned copy_slot=0xc3fb98, text=copy_slot+64, heap=0xe00000;
 bool recording{};
 bool song_geometry{};
 unsigned song_cell{};
+unsigned magic_limit{};
 std::vector<unsigned> drawn;
 
 std::vector<unsigned> glyphs(std::span<const std::uint8_t> characters) {
@@ -902,6 +903,44 @@ void item_receipts() {
 }
 
 
+void magic_results() {
+    constexpr unsigned list=0x4a51a8, first=0x4a5268;
+    // This fixture normally seeds fixed advances after configuring the UI.
+    // Give this last case a wide proportional face and its normal flow scratch.
+    ui::state.flow_offset=unsigned(ui::state.blob.size());
+    ui::state.blob.resize(ui::state.blob.size()+ui::flow_slots*ui::flow_stride,0);
+    const auto scratch=ui::state.base+ui::state.flow_offset;
+    std::fill_n(g_ram+scratch,ui::flow_slots*ui::flow_stride,0);
+    for(auto &entry:ui::state.metrics)if(entry.second.ink_right)entry.second={18,18};
+    for(unsigned i=0;i<23;++i)st16(first+384*i+8,0xffff);
+    // Cover both columns and the three definitions of 爆風弾. The producer
+    // and glyph writer must agree on the same canonical song name.
+    for(unsigned song=0;song<78;++song) {
+        const auto definition=0x70b118+144*song,slot=song%23;
+        const unsigned w=first+384*slot;
+        Cpu c;baseline(c);st32(inputs,definition);c.r[17].w[0]=inputs;c.r[20].w[0]=slot;
+        run(c,0x324358,0x324380);
+        const auto src=ld32(w+24);
+        check(src==ld32(definition),"magic result producer lost its ELF key");
+        if(song==27 || song==56 || song==76)check(src==0x9baf20,"wrong shared magic result name");
+        const auto &entry=ui::state.targets.at(ui::find_source(src));
+        st16(w+8,0);
+        for(bool russian:{false,true}) {
+            ui::state.mode=russian?Mode::present:Mode::observe_only;
+            cache(entry.target,entry.original);baseline(c);
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=list;c.r[6].w[0]=40;c.r[7].w[0]=60;
+            st8(0xc265dc,128);magic_limit=russian?(1728+40+ld16(w+48+4)-4)*16:0;
+            recording=true;run(c,0x119060,0x3248c4);recording=false;magic_limit=0;
+            auto expected=glyphs(russian?entry.target:entry.original);
+            std::erase(expected,translated_glyph_cp932(U' '));std::erase(drawn,translated_glyph_cp932(U' '));
+            check(drawn==expected && ld32(packet_context)>packets,"wrong magic result glyphs");
+            check(ld32(w+24)==src && ui::equal(src,entry.original) && ui::state.scopes.empty(),
+                  "magic result changed the guest name or left an active scope");
+        }
+        st16(w+8,0xffff);
+    }
+}
+
 void song_descriptions() {
     constexpr unsigned list=0x41be30,first=list+6*48,second=first+48;
     for(unsigned song=0;song<78;++song) {
@@ -942,6 +981,10 @@ namespace gen {
 void record_glyph(Cpu &c) {
     if(recording) {
         const auto current=ld32(c.r[16].w[0]+36);
+        if(magic_limit) {
+            const auto o=c.r[17].w[0],pen=ld32(c.r[16].w[0]+16);
+            check(ld16(o+24)>=12*16 && pen+ld16(o+22)<=magic_limit,"magic result overlaps remaining uses");
+        }
         if(song_geometry) {
             const auto o=c.r[17].w[0],x=ld32(o+8),y=ld32(o+12),pen=ld32(c.r[16].w[0]+16);
             const unsigned cell=ld16(o+22);
@@ -977,6 +1020,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x308000:gen::unit_0082(c,gen::entries_0082[entry],depth);return;
     case 0x31c000:gen::unit_0087(c,gen::entries_0087[entry],depth);return;
     case 0x320000:gen::unit_0088(c,gen::entries_0088[entry],depth);return;
+    case 0x324000:gen::unit_0089(c,gen::entries_0089[entry],depth);return;
     case 0x3d0000:gen::unit_00B4(c,gen::entries_00B4[entry],depth);return;
     case 0x3d4000:gen::unit_00B5(c,gen::entries_00B5[entry],depth);return;
     case 0x3d8000:gen::unit_00B6(c,gen::entries_00B6[entry],depth);return;
@@ -1065,6 +1109,7 @@ int main(int argc,char **argv) {
             ::at1::camera::publish_x_scale(scale);
             song_descriptions();
         }
+        magic_results();
         return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<'\n';return 1;

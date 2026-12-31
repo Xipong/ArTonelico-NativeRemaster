@@ -184,6 +184,38 @@ class BattleCaptions(unittest.TestCase):
                            drop_prefixes=('PS2_AT1_NATIVE_BATTLE_', 'PS2_AT1_BATTLE_TEXT'),
                            expect=(f'PASS {mode}:',))
 
+    def test_resistance_effect_source_pixels(self):
+        fp = self.elf.parent / 'assets/rpk/fpack/battle.fp'
+        rpk = os.environ.get('AT1_BATTLE_RPK')
+        if not self.elf.is_file() or not (fp.is_file() or rpk):
+            self.skipTest('AT1_ELF and installed battle.fp or AT1_BATTLE_RPK required')
+        self.prepare_consumer()
+        catalog = self.work / 'effect.at1labels'
+        minimal_catalog(catalog, *self.binding)
+        tim = self.asset(fp if fp.is_file() else rpk, 125 * 2048 if fp.is_file() else 1257005056, 12214,
+                         '50401721a6f4860cdb09b25123d8576edaf71b20f4ed8619f9647b9d9d4495e9', 65536)
+        self.assertEqual(unpack_from('<III4xHH', tim), (0x10, 8, 524, 16, 16))
+        self.assertEqual(unpack_from('<I4xHH', tim, 532), (32780, 64, 256))
+        image = self.work / 'con-moji3.tim'
+        image.write_bytes(tim)
+        painted = self.work / 'resistance-indices.bin'
+        invalid = self.work / 'invalid-effect.at1text'
+        invalid.write_text('invalid\n', encoding='utf-8')
+        for mode, table in (('resist-jp', None), ('resist-disabled', invalid), ('resist-ru', TABLE)):
+            with self.subTest(mode=mode):
+                env = {'AT1_TEST_EFFECT_IMAGE': str(image)}
+                if mode == 'resist-ru':
+                    env['AT1_TEST_EFFECT_OUTPUT'] = str(painted)
+                if table is not None:
+                    env['PS2_AT1_BATTLE_TEXT'] = str(table)
+                run_native(self.consumer, self.elf, catalog, mode, environment=env,
+                           drop_prefixes=('PS2_AT1_NATIVE_BATTLE_', 'PS2_AT1_BATTLE_TEXT'),
+                           expect=(f'PASS {mode}:',))
+                if mode == 'resist-ru':
+                    # Reviewed Days One masks: «Защита от огня / молний / льда / ветра».
+                    self.assertEqual(hashlib.sha256(painted.read_bytes()).hexdigest(),
+                                     'ddf18fe3acabd075c1a998f6dad78436caab335f0f0969267927863c92c4f151')
+
     def test_turn_queue_source_pixels(self):
         rpk = os.environ.get('AT1_BATTLE_RPK')
         if not rpk:

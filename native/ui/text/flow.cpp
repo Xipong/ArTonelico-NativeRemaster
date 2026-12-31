@@ -176,6 +176,8 @@ bool song_level_row(unsigned sp,unsigned w) {
     return false;
 }
 
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
+
 // Type-15 defaults to 100 columns for a single line, regardless of the
 // actual plate. Bound it by the neighbouring number, star or divider.
 std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o) {
@@ -188,6 +190,23 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
     const unsigned left=ld16(w+4),peer=w+48;
     if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
         if(ld64(sp+2216)==0x1163f4 && ld64(sp+2256)==0x11907c) {
+            // 324374 stores the song's ELF name directly in the first of
+            // eight widgets per result row. The next Type 15 is the live
+            // remaining-use count, not another 100-column text area.
+            constexpr unsigned first_song=0x4a5268, song_stride=8*48;
+            if(ld64(sp+2272)==0x3248c4 && ld32(0x3248bc)==0x0c046418 &&
+               w>=first_song && (w-first_song)%song_stride==0 && (w-first_song)/song_stride<23 &&
+               ld32(peer)==0xc265b0 && ld32(peer+12)==15 && ld16(peer+6)==ld16(w+6) &&
+               ld16(peer+4)>left+4) {
+                const auto width=(ld16(peer+4)-left-4)*16;
+                // Long titles (up to 31 characters) can exceed this field
+                // even at the compact square size. Fit the full final quad
+                // and keep at least 12px of vertical ink space on one line.
+                const auto units=caption_width(t,24,true);
+                if(!units)return {};
+                const auto cell=std::min(18u*16,width*24/units);
+                return flow::Box{width,18*16,cell,std::max(12u*16,cell),0};
+            }
             // 30d5e0 bypasses the projected glyph loop for the selected slot.
             if(ld64(sp+2272)==0x30d5e8) {
                 const auto width=selected_save_width(w);

@@ -65,14 +65,49 @@ int main() try {
             {PaintKind::sprite,{0,38,0,0},{},124,0,1,-1,-1,-1,1}}};
         page::PreparedPage prepared{};prepared.model.root=true;prepared.root_skin={elements,sprite};
         for(bool translated:{false,true}) {
-            if(translated)ps2::at1_texture_labels::system_caption_width=+[](std::uint32_t id){return id==123?74u:0u;};
+            if(translated)ps2::at1_texture_labels::system_caption=+[](std::uint32_t id){
+                return ps2::at1_texture_labels::SystemCaption{id==123?74u:0u};
+            };
             page::PointerSnapshot pointer;page::PageScene scene;
             page::SceneScale scale{0};
             page::prepare_root_scene(scale,b,prepared,&pointer,1728*16,1824*16,scene);
             check(pointer.original[0].shown && pointer.original[0].bounds16[2]==16*(translated?74:36));
             check(pointer.original[1].shown && pointer.original[1].bounds16[2]==16*36);
         }
-        ps2::at1_texture_labels::system_caption_width=nullptr;
+        ps2::at1_texture_labels::system_caption=nullptr;
+    }
+    // The logo is never part of translated ink. Keep the two original UV
+    // ranges contiguous, even with fractional source positions during a fade.
+    {
+        using namespace at1::system_menu;
+        using namespace ps2::at1_texture_labels;
+        constexpr std::array<at1::pc_settings::Sprite,3> sprites{{
+            {109,0,0,126,61,127,62},{109,0,62,126,123,127,62},{109,127,0,255,127,129,128}}};
+        constexpr std::array<Element,1> elements{{
+            {PaintKind::sprite,{152,200,0,0},{},0x415a58,0,3,-1,5,-1,-1}}};
+        page::PreparedPage prepared{};prepared.root_skin={elements,sprites};
+        for(bool translated:{false,true})for(unsigned mode=0;mode<3;++mode) {
+            if(translated)system_caption=+[](std::uint32_t id){
+                return id==0x415a58 ? SystemCaption{127,36} : SystemCaption{};
+            };
+            prepared.settings[5]=mode;
+            page::PageScene scene;page::SceneScale scale{0};
+            page::prepare_root_scene(scale,b,prepared,nullptr,1728*16+3,1824*16+7,scene);
+            if(!translated || mode!=0) {
+                check(scene.sprites.size()==1 && scene.sprites[0].source==sprites[mode] && !scene.sprites[0].caption_source);
+                continue;
+            }
+            check(scene.sprites.size()==2);
+            const auto &logo=scene.sprites[0],&text=scene.sprites[1];
+            check(!logo.caption_source && text.caption_source==0x415a58);
+            check(logo.source==at1::pc_settings::Sprite{109,0,0,126,35,127,36});
+            check(text.source==at1::pc_settings::Sprite{109,0,36,126,61,127,26});
+            check(logo.fixed16.x==(1728+152)*16+3 && logo.fixed16.x==text.fixed16.x);
+            check(logo.fixed16.width==127*16 && text.fixed16.width==127*16);
+            check(logo.fixed16.y==(1824+200)*16+7 && logo.fixed16.height==36*16 &&
+                  text.fixed16.y==logo.fixed16.y+36*16 && text.fixed16.height==26*16);
+        }
+        system_caption=nullptr;
     }
     for(int residue=0;residue<4;++residue) {
         const std::array raw{200*16+residue,100*16+3,300*16+residue,110*16+3};

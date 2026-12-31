@@ -14,7 +14,7 @@ from aot_slices import text_hooks, unit_file
 from native_ui_text_build import ui_text_sources
 from native_fixture_build import NativeProgram
 UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0020', '0021', '0022', '0026', '0027',
-         '0071', '0075', '0076', '0082', '0087', '0088',
+         '0071', '0075', '0076', '0082', '0087', '0088', '0089',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -74,8 +74,14 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
         'if (widget != 0x4a4788 && widget != 0x417cc0 && widget != 0x8955d0 && '
         'widget != 0x895600 && widget != 0x417de0 && widget != 0x428610 && '
         'widget != 0x41bf50 && widget != 0x41bf80 && widget != 0x421e30 && '
+        '!(widget >= 0x4a5268 && widget <= 0x4a7368 && (widget-0x4a5268)%384==0) && '
         '(widget < 0x429510 || widget >= 0x42a260)) { c.pc = c.r[31].w[0]; return; } }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
+    # Keep the original song definition lookup and result slot store; stop
+    # before the unrelated remaining-use calculation.
+    statement = '{ c.r[31].sd[0] = static_cast<std::int32_t>(0x00324380u);'
+    assert sources['0089'].count(statement) == 1
+    sources['0089'] = sources['0089'].replace(statement, '{ c.pc = 0x00324380u; return;')
     # The song description copy/pointer stores are original. Stop before the
     # unrelated selected song's GD/bonus calculation, not inside the copy loop.
     statement = '{ c.r[31].sd[0] = static_cast<std::int32_t>(0x0031CED8u);'

@@ -102,11 +102,8 @@ int main(int argc,char**argv){
   std::cout << "PASS RU turn queue changes only the two glyph regions\n";
   return 0;
  }
- if (mode=="ring-jp" || mode=="ring-disabled" || mode=="ring-ru") {
-  const auto original=file(std::getenv("AT1_TEST_RING_INDEXED_IMAGE"));
-  const auto palette=file(std::getenv("AT1_TEST_RING_PALETTE"));
+ if (mode.starts_with("ring-") || mode.starts_with("resist-")) {
   constexpr unsigned size=256, cell=16, y0=239;
-  assert(original.size()==size*size/2 && palette.size()==7*32);
   namespace manager=ps2::at1_texture_manager;
   namespace transfer=ps2::at1_tim2_transfer;
   constexpr unsigned ring=manager::descriptors+789*manager::stride,pixels=0x1850000,clut=0x1858000;
@@ -120,6 +117,58 @@ int main(int argc,char**argv){
    assert(std::equal(input.begin(),input.end(),ps2::g_ram+pixels));
    return turn_upload;
   };
+  if(mode.starts_with("resist-")) {
+   const auto tim=file(std::getenv("AT1_TEST_EFFECT_IMAGE"));
+   assert(tim.size()==544+size*size/2);
+   const std::vector<std::uint8_t> original(tim.begin()+544,tim.end());
+   constexpr unsigned effects=manager::descriptors+814*manager::stride;
+   const auto localized=publish(effects,original);
+   if(mode!="resist-ru") {
+    assert(localized==original);
+    std::cout << "PASS " << mode << ": stock resistance effects retained\n";
+    return 0;
+   }
+   assert(localized.size()==original.size() && localized!=original);
+   for(auto alias:{0x24,0x2c})assert(publish(effects,original,alias)==localized);
+   assert(publish(effects-320,original)==original);
+   auto changed=original;changed.back()^=1;assert(publish(effects,changed)==changed);
+   put(0x4a1850+14,std::uint16_t(9));assert(publish(effects,original)==original);
+   put(0x4a1850+14,std::uint16_t(8));
+   put(0x890a28+32*4,0x4a1850u);assert(publish(effects,original)==original);
+   put(0x890a28+32*4,0x4a1864u);assert(publish(effects,original)==localized);
+   put(effects+10,std::uint16_t(2));put(effects+16,std::uint16_t(16));put(effects+100,clut);
+   put(effects+32,std::uint64_t(0));std::copy_n(tim.begin()+20,512,ps2::g_ram+clut);
+   auto untouched=localized;
+   for(unsigned id:{22,23,24,25,26,27,31,32}) {
+    const unsigned sprite=ps2::ld32(0x890a28+4*id),v=ps2::ld16(sprite+4),w=ps2::ld16(sprite+10);
+    const unsigned bank=ps2::ld16(sprite+14);
+    manager::ensure(cpu,effects,true,bank);
+    assert(turn_upload.size()==32 && std::equal(turn_upload.begin(),turn_upload.end(),tim.begin()+20+32*bank));
+    unsigned edits=0,body=0;
+    for(unsigned y=0;y<ps2::ld16(sprite+12);++y) {
+     // Arrow heads widen from 8 to 20 px including the rim, then narrow to a 14 px stem.
+     const unsigned row=bank%2 && y<20 ? 19-y : y;
+     const unsigned edge=row<7 ? 14+row : row<13 ? 20 : 17;
+     for(unsigned x=edge;x<w-edge;++x) {
+      const auto at=(v+y)*size+x,shift=(x%2)*4,mask=15u<<shift;
+      edits+=((localized[at/2]^original[at/2])&mask)!=0;
+      const auto ink=(localized[at/2]>>shift)&15;
+      body+=ink && ink!=((original[v*128+4]>>4)&15);
+      untouched[at/2]=std::uint8_t((untouched[at/2]&~mask)|(original[at/2]&mask));
+     }
+    }
+    assert(edits>500 && body>200);
+   }
+   assert(untouched==original);
+   if(const auto out=std::getenv("AT1_TEST_EFFECT_OUTPUT")) {
+    std::ofstream f(out,std::ios::binary);f.write(reinterpret_cast<const char*>(localized.data()),localized.size());
+   }
+   std::cout << "PASS resist-ru: eight captions, stock arrow pairs, CLUTs and neighbors\n";
+   return 0;
+  }
+  const auto original=file(std::getenv("AT1_TEST_RING_INDEXED_IMAGE"));
+  const auto palette=file(std::getenv("AT1_TEST_RING_PALETTE"));
+  assert(original.size()==size*size/2 && palette.size()==7*32);
   const auto localized=publish(ring,original);
   for(auto alias:{0x24,0x2c}) assert(publish(ring,original,alias)==localized);
   if(mode!="ring-ru") {

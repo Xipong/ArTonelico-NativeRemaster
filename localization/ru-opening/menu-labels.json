@@ -401,6 +401,34 @@
           "minimum_font_size": 10,
           "align": "left",
           "padding": 0
+        },
+        {
+          "ja": "EXP",
+          "ru": "Опыт",
+          "rect": [
+            23,
+            0,
+            35,
+            14
+          ],
+          "font_size": 14,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "NEXT",
+          "ru": "До ур.",
+          "rect": [
+            59,
+            0,
+            48,
+            14
+          ],
+          "font_size": 14,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
         }
       ]
     },
@@ -781,6 +809,21 @@
           "minimum_font_size": 12,
           "padding": 0,
           "align": "center"
+        },
+        {
+          "ja": "Page",
+          "ru": "Стр.",
+          "native_preset": "menu-gradient",
+          "rect": [
+            169,
+            21,
+            45,
+            17
+          ],
+          "font_size": 14,
+          "minimum_font_size": 12,
+          "align": "center",
+          "padding": 0
         }
       ]
     },
@@ -920,6 +963,20 @@
           "minimum_font_size": 10,
           "align": "left",
           "padding": 0
+        },
+        {
+          "ja": "TOTAL",
+          "ru": "Итого",
+          "rect": [
+            84,
+            14,
+            44,
+            13
+          ],
+          "font_size": 12,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
         }
       ]
     },
@@ -941,6 +998,76 @@
           "font_size": 14,
           "minimum_font_size": 14,
           "align": "right",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2553-m6",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "Page",
+          "ru": "Стр.",
+          "rect": [
+            0,
+            22,
+            44,
+            15
+          ],
+          "font_size": 14,
+          "minimum_font_size": 12,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "LV CHANGE",
+          "ru": "Смена ур.",
+          "rect": [
+            23,
+            37,
+            63,
+            15
+          ],
+          "font_size": 13,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "TOTAL",
+          "ru": "Итого",
+          "rect": [
+            23,
+            51,
+            44,
+            13
+          ],
+          "font_size": 12,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2406-m2",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "Stereo mode",
+          "ru": "Режим стерео",
+          "rect": [
+            0,
+            36,
+            127,
+            26
+          ],
+          "font_size": 17,
+          "minimum_font_size": 14,
+          "align": "left",
           "padding": 0
         }
       ]
