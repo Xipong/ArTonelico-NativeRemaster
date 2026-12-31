@@ -36,7 +36,7 @@ from export_native_text_edits import story_rows
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 CATALOG = private_path('localization/ru-opening/delivery/basic-ui-ru.source-bound.json', 'AT1_UI_SOURCE_CATALOG')
 CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
-CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
+CANONICAL_UI_SHA256 = '06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 GENERATED = private_path('generated/retail-2f0a3fe2-port-ipu1', 'AT1_GENERATED')
@@ -268,7 +268,7 @@ class UITests(unittest.TestCase):
         self.assertEqual([row['id'] for row in report['added_records']], ['SLPS_256.04:ui/cstr/008b3230'])
         self.assertEqual(hashlib.sha256(self.payload).hexdigest(), CANONICAL_UI_SHA256)
         ja = 'レーヴァテイル'.encode('cp932') + b'\0'
-        ru = 'Рейватель'.encode('cp932') + b'\0'
+        ru = 'Рейватейль'.encode('cp932') + b'\0'
         row = struct.pack('<4I', 0x8b3230, len(ja), len(ru), 0) + ja + ru
         self.assertEqual(base, self.workbook_payload[:40] + struct.pack('<I', 264)
                          + self.workbook_payload[44:] + row)

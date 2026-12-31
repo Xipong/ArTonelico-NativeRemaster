@@ -24,7 +24,7 @@ CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
 EXPECTED_STORY = '7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a'
 EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
+EXPECTED_UI = '06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -212,7 +212,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             self.assertEqual((ui_report['count'], ui_report['direct_candidates'], ui_report['deferred_templates']), (264, 263, 1))
             ui_bytes, edits_report = ui.edit_package(elf, ui_bytes, story.load_json(SYSTEM_UI_EDITS))
             self.assertEqual(edits_report['changed_ids'], ['SLPS_256.04:ui/cstr/00937970'])
-            self.assertEqual(CANONICAL_UI.stat().st_size, 18428)
+            self.assertEqual(CANONICAL_UI.stat().st_size, 18430)
             self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
             self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
             receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 4,

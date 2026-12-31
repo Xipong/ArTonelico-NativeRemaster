@@ -10,9 +10,9 @@ Event/57.evd:dialogue/2	0	Иначе песенная магия сработа�
 Event/57.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
 Event/57.evd:dialogue/3	1	, а затем
 Event/57.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
-Event/57.evd:dialogue/4	0	Пока рейватель не поёт, MP постепенно восстанавливаются.
+Event/57.evd:dialogue/4	0	Пока рейватейль не поёт, MP постепенно восстанавливаются.
 Event/57.evd:dialogue/5	0	Во время боя не забывайте
-Event/57.evd:dialogue/5	1	давать рейвателю передышку.
+Event/57.evd:dialogue/5	1	давать рейватейль передышку.
 Event/57.evd:choice/0/0	0	Да
 Event/57.evd:choice/0/1	0	Нет
 Event/42.evd:dialogue/0	0	Лайнер.
@@ -71,9 +71,9 @@ Event/6.evd:choice/0/0	0	Да
 Event/6.evd:choice/0/1	0	Нет
 Event/48.evd:dialogue/0	0	Это… гармония стала ещё сильнее? Меня так и переполняет сила!
 Event/48.evd:dialogue/1	0	Повышение уровня гармонии даёт различные преимущества.
-Event/48.evd:dialogue/2	0	Сила атаки отряда увеличивается, а рейватель поёт быстрее.
+Event/48.evd:dialogue/2	0	Сила атаки отряда увеличивается, а рейватейль поёт быстрее.
 Event/48.evd:dialogue/3	0	Кроме того, некоторые умения доступны только при высоком уровне гармонии.
-Event/48.evd:dialogue/4	0	Действуйте с рейвателем в унисон, чтобы повышать уровень гармонии.
+Event/48.evd:dialogue/4	0	Действуйте с рейватейль в унисон, чтобы повышать уровень гармонии.
 Event/48.evd:choice/0/0	0	Да
 Event/48.evd:choice/0/1	0	Нет
 Event/21.evd:dialogue/0	0	Извините, дедушка.
@@ -206,7 +206,7 @@ Event/2.evd:choice/0/1	0	Нет
 Event/47.evd:dialogue/0	0	Ч-что это?
 Event/47.evd:dialogue/1	0	Это… гармония.
 Event/47.evd:dialogue/1	1	Так ты
-Event/47.evd:dialogue/1	2	рейватель?!
+Event/47.evd:dialogue/1	2	рейватейль?!
 Event/47.evd:dialogue/2	0	………
 Event/47.evd:dialogue/3	0	Тогда всё просто.
 Event/47.evd:dialogue/3	1	Мне нужна твоя помощь.
@@ -215,7 +215,7 @@ Event/47.evd:dialogue/4	1	никакого толку.
 Event/47.evd:dialogue/5	0	Всё будет хорошо.
 Event/47.evd:dialogue/5	1	Тебе нужно только петь!
 Event/47.evd:dialogue/6	0	Я всего лишь
-Event/47.evd:dialogue/6	1	рейватель класса D.
+Event/47.evd:dialogue/6	1	рейватейль класса D.
 Event/47.evd:dialogue/6	2	И песен я почти не знаю…
 Event/47.evd:dialogue/7	0	Класса?.. Ладно, это неважно. Просто попробуй спеть, как обычно.
 Event/47.evd:dialogue/8	0	…Не могу, я… не знаю… Что мне делать?
@@ -478,15 +478,15 @@ Event/14.evd:dialogue/41	0	Взаимно.
 Event/14.evd:dialogue/42	0	Что это за компания,
 Event/14.evd:dialogue/42	1	эта «Тэнпа»?
 Event/14.evd:dialogue/42	2	Что-то не даёт мне покоя…
-Event/14.evd:dialogue/43	0	Нечистая на руку компания: изводит рейвателей работой и дерёт с людей кучу денег за охрану.
+Event/14.evd:dialogue/43	0	Нечистая на руку компания: изводит рейватейль работой и дерёт с людей кучу денег за охрану.
 Event/14.evd:dialogue/44	0	А вообще, это огромная компания,
 Event/14.evd:dialogue/44	1	которая занимается всем подряд:
 Event/14.evd:dialogue/44	2	от промышленности до армии…
-Event/14.evd:dialogue/45	0	Особенно в последнее время жестокое обращение Тэнпы с рейвателями
+Event/14.evd:dialogue/45	0	Особенно в последнее время жестокое обращение Тэнпы с рейватейль
 Event/14.evd:dialogue/45	1	у всех на слуху.
 Event/14.evd:dialogue/46	0	…Вот как…
 Event/14.evd:dialogue/46	1	Так плохо обращаться
-Event/14.evd:dialogue/46	2	с рейвателями…
+Event/14.evd:dialogue/46	2	с рейватейль…
 Event/14.evd:dialogue/47	0	Да уж, в Платине такое
 Event/14.evd:dialogue/47	1	сложно представить…
 Event/14.evd:dialogue/47	2	А в нижнем мире это обычное дело.
@@ -640,9 +640,9 @@ Event/58.evd:dialogue/2	0	Иначе песенная магия сработа�
 Event/58.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
 Event/58.evd:dialogue/3	1	, а затем
 Event/58.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
-Event/58.evd:dialogue/4	0	Пока рейватель не поёт, MP постепенно восстанавливаются.
+Event/58.evd:dialogue/4	0	Пока рейватейль не поёт, MP постепенно восстанавливаются.
 Event/58.evd:dialogue/5	0	Во время боя не забывайте
-Event/58.evd:dialogue/5	1	давать рейвателю передышку.
+Event/58.evd:dialogue/5	1	давать рейватейль передышку.
 Event/58.evd:choice/0/0	0	Да
 Event/58.evd:choice/0/1	0	Нет
 Event/19.evd:dialogue/0	0	Ну и задачка…
@@ -801,7 +801,7 @@ Event/1.evd:dialogue/9	0	Эти существа, запрограммирова
 Event/1.evd:dialogue/10	0	но порой обретали плоть в реальном мире и нападали на людей.
 Event/1.evd:dialogue/11	0	Дни проходили в страхе перед вирусами, в ожидании новых нападений.
 Event/1.evd:dialogue/12	0	Но и в эту тьму людям явился луч света.
-Event/1.evd:dialogue/13	0	В мир явились святая дева песни, рейватель, и легендарный гимн-кристалл.
+Event/1.evd:dialogue/13	0	В мир явились святая дева песни, рейватейль, и легендарный гимн-кристалл.
 Event/1.evd:dialogue/14	0	Силой кристалла святая дева ослабляла вирусов.
 Event/1.evd:dialogue/15	0	И наконец ей удалось запечатать ту, которую называли Матерью вирусов.
 Event/1.evd:dialogue/16	0	После этого мир ненадолго обрёл покой.
@@ -1254,7 +1254,7 @@ Event/50.evd:dialogue/5	0	Это же та девушка!
 Event/50.evd:dialogue/6	0	Ч-что это?
 Event/50.evd:dialogue/7	0	Это… гармония.
 Event/50.evd:dialogue/7	1	Так ты
-Event/50.evd:dialogue/7	2	рейватель?!
+Event/50.evd:dialogue/7	2	рейватейль?!
 Event/50.evd:dialogue/8	0	………
 Event/50.evd:dialogue/9	0	Тогда всё просто.
 Event/50.evd:dialogue/9	1	Мне нужна твоя помощь.
@@ -1263,7 +1263,7 @@ Event/50.evd:dialogue/10	1	никакого толку.
 Event/50.evd:dialogue/11	0	Всё будет хорошо.
 Event/50.evd:dialogue/11	1	Тебе нужно только петь!
 Event/50.evd:dialogue/12	0	Я всего лишь
-Event/50.evd:dialogue/12	1	рейватель класса D.
+Event/50.evd:dialogue/12	1	рейватейль класса D.
 Event/50.evd:dialogue/12	2	И песен я почти не знаю…
 Event/50.evd:dialogue/13	0	Класса?.. Ладно, это неважно. Просто попробуй спеть, как обычно.
 Event/50.evd:dialogue/14	0	Сейчас он нападёт!
@@ -1396,7 +1396,7 @@ Event/12.evd:dialogue/26	0	Ну и дела!
 Event/12.evd:dialogue/26	1	Вот за это я и не люблю Тэнпу.
 Event/12.evd:dialogue/27	0	В последнее время Тэнпа
 Event/12.evd:dialogue/27	1	совсем перешла все границы.
-Event/12.evd:dialogue/28	0	Да. Особенно в обращении с рейвателями.
+Event/12.evd:dialogue/28	0	Да. Особенно в обращении с рейватейль.
 Event/12.evd:dialogue/29	0	……
 Event/12.evd:dialogue/30	0	…Испугалась?
 Event/12.evd:dialogue/31	0	Нет… Ничего…
@@ -1454,7 +1454,7 @@ Event/8.evd:dialogue/8	0	Так, поисковая операция завер�
 Event/8.evd:dialogue/8	1	Возвращаемся в деревню Карулу. Завтра утром
 Event/8.evd:dialogue/8	2	вернёмся в церковь.
 Event/8.evd:dialogue/9	0	Священнослужители, не забывайте
-Event/8.evd:dialogue/9	1	заботиться о своих напарницах-рейвателях.
+Event/8.evd:dialogue/9	1	заботиться о своих напарницах-рейватейль.
 Event/8.evd:dialogue/10	0	И в этот раз им снова пришлось
 Event/8.evd:dialogue/10	1	много петь. Наверняка совсем вымотались.
 Event/8.evd:dialogue/11	0	Знаю, знаю.
@@ -1488,7 +1488,7 @@ Event/8.evd:dialogue/24	0	…
 Event/8.evd:dialogue/25	0	Мне не назначают
 Event/8.evd:dialogue/25	1	напарника потому, что я
 Event/8.evd:dialogue/25	2	и правда такая слабая?
-Event/8.evd:dialogue/26	0	Я же рейватель,
+Event/8.evd:dialogue/26	0	Я же рейватейль,
 Event/8.evd:dialogue/26	1	а творить песенную магию
 Event/8.evd:dialogue/26	2	совсем не могу…?
 Event/8.evd:dialogue/27	0	Нет, что ты.

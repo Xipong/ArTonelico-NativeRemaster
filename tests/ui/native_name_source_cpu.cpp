@@ -37,7 +37,7 @@ bool submit(ui::Canvas canvas) {
 }
 constexpr unsigned frame=0x1700000,ctx=0x1720000;
 constexpr std::u32string_view translated[]{U"Лайнер",U"Орика",U"Миша",U"Джек",U"Круше",U"Радольф",
-    U"Аятанэ",U"Клэр",U"Шурелия",U"Леард",U"Рейватель"};
+    U"Аятанэ",U"Клэр",U"Шурелия",U"Леард",U"Рейватейль"};
 constexpr std::uint16_t colors[]{0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
 Cpu prepare(unsigned index,bool right,unsigned opacity,bool fixed=false) {
     const auto slot=names::slot_base+(index%5)*480;

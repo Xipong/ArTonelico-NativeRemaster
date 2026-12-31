@@ -202,7 +202,7 @@ def add_viola_caption(elf: bytes, base: bytes):
         'records': [{'id': f'SLPS_256.04:ui/cstr/{offset:08x}',
                      'offset_hex': f'0x{offset:08x}',
                      'source_hex': (ja.encode('cp932') + b'\0').hex(),
-                     'ja': ja, 'ru': 'Рейватель'}],
+                     'ja': ja, 'ru': 'Рейватейль'}],
     })
     count, = struct.unpack_from('<I', base, 40)
     out = base[:40] + struct.pack('<I', count + 1) + base[44:] + added[44:]

@@ -34,6 +34,10 @@ When story graphs are requested, distinguish calendar events from later dreams/m
 
 Maintain the project glossary/voices. Preserve source recipe/material/code disagreements unless the real recipe/VM consumer resolves them; consistency is not permission to repair the script silently. Durable wiki-derived graphs need full revisions with URL, revision and body hash, not truncated extraction.
 
+## Рейватейль
+
+`レーヴァテイル` (Reyvateil) — **рейватейль**, одушевлённое существительное женского рода. Во всех падежах и обоих числах форма одна: «молодая рейватейль», «с одной рейватейль», «все рейватейль». Если число важно для смысла и неясно из контекста, уточняйте его в самой фразе: «защитница всех рейватейль». Название мира Рейватерия и названия предметов вроде Рейвакольца — отдельные термины.
+
 ## Тире в русских репликах
 
 Сверяй функцию знака по японской реплике целиком. Оставляй авторский обрыв, перебивку или паузу на том же месте; японский `ー` сам по себе не повод ставить тире. Добавленное ради русского синтаксиса тире убирай естественной связкой, запятой или границей предложений без новых фактов и без потери интонации. Дефисы в словах, числовые минусы и технические разделители сохраняй. Если в оригинале только многоточие, не превращай его в тире.

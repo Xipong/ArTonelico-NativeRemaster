@@ -571,7 +571,7 @@ void prepare_battle_captions() {
         }
     }
     if (groups.headings) {
-        const auto first = at1::battle_text::text_or(battle_words.headings[0],U"Рейватель");
+        const auto first = at1::battle_text::text_or(battle_words.headings[0],U"Рейватейль");
         const auto second = at1::battle_text::text_or(battle_words.headings[1],U"Команды");
         if (paint_battle_headings(first,second,battle.headings.prepared)) battle.headings.preset = 1;
         else warn_fit("battle headings");
