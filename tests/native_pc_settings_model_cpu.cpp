@@ -128,7 +128,7 @@ int main() {
     assert(shortened.size()==pc::source_line_glyphs && shortened.starts_with(U"#2/3: Ж") && shortened.ends_with(U"..."));
     view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::packs;view.walls_available=view.next_installed_walls=view.walls_pending=true;
     page=model::build(view,4);assert(page.rows[4]=="> Wall textures: Installed *");
-    assert(model::russian_line(5,page,ru)&&ru==U"> Стены: установленные *");
+    assert(model::russian_line(5,page,ru)&&ru==U"> Стены: из пакета *");
     view.save_for_restart=true;
     assert(model::build(view,5).rows[5]=="> Save for restart");
     view.preview=true;
@@ -138,8 +138,8 @@ int main() {
     view.note={Code::diagnostic,"REVERT FAILED: error"};
     assert(model::build(view,0).note=="REVERT FAILED: error"&&model::build(view,0,true).note=="Waiting for host...");
     for(const auto &[status, expected] : std::array{
-        std::pair{Code::focus_reverted, U"Потеря фокуса: отменено"},
-        std::pair{Code::timeout_reverted, U"Время вышло: отменено"},
+        std::pair{Code::focus_reverted, U"Смена окна. Изменения отменены"},
+        std::pair{Code::timeout_reverted, U"Время вышло. Настройки прежние"},
         std::pair{Code::restored, U"Прежние настройки возвращены"},
         std::pair{Code::save_conflict, U"Не сохранено. Откройте заново"}}) {
         view.note=status;
