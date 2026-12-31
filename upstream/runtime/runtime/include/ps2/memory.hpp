@@ -8,10 +8,9 @@ inline void written(std::uint32_t at, unsigned bytes) {
 } // namespace ps2::ram_policy
 
 #include "ps2/deferred_ram.hpp"
-#include "ps2/ee_memory.hpp"
 
 namespace ps2::ram_policy {
-inline bool group_spr_writes(std::uint32_t at, std::uint32_t bytes) {
+inline bool group_ram_writes(std::uint32_t at, std::uint32_t bytes) {
     // Preserve each observation and revision, including deferred device
     // ranges whose overwrite can split a pending projection.
     if (!bytes || deferred_ram::pending.load(std::memory_order_relaxed)) return false;
@@ -23,6 +22,8 @@ inline bool group_spr_writes(std::uint32_t at, std::uint32_t bytes) {
 }
 inline bool group_ipu_writes() { return true; }
 } // namespace ps2::ram_policy
+
+#include "ps2/ee_memory.hpp"
 
 // Standalone CPU fixtures link no runtime archive. Use the same definitions
 // inline there. PLAYER emits them once, in the RAM owner's translation unit.

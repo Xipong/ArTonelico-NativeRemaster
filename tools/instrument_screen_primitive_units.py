@@ -50,7 +50,7 @@ def instrument_unit(name,text,elf):
         hi=changed.index('    set32(c.r[14], ld32((c.r[5].w[0] + 144u)));',lo)
         changed=changed[:lo]+changed[hi:]
         old=changed[changed.index('\nL_001121A4:'):]
-        tail=old[old.index('    c.r[16].d[0] = ld64((c.r[29].w[0] + 16u));'):]
+        tail=old[old.index('    load_gprs64<16, 17, 31>(c, 29, 16);'):]
         new='\nL_001121A4:\n    ps2::at1_primitive_source::stq(c);\n'+tail
         changed=exact(changed,old,new+retire(old,{0x1121a4}))
         changed=changed.replace('set32(c.r[15], ld32((c.r[16].w[0] + 48u)));','')

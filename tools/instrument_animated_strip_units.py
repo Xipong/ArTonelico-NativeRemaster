@@ -158,7 +158,7 @@ def retained_source(old):
     changed=once(changed,'L_0016BD80:\n','L_0016BD80:\n    if(c.r[18].w[0]>=2u && c.r[18].w[0]<=4u)goto L_0016BE10;\n')
     changed=changed.replace('set32(c.r[15], ld32((c.r[17].w[0] + 48u)));','')
     start=changed.index('L_0016BE10:\n')
-    stop=changed.index('    c.r[16].d[0] = ld64((c.r[29].w[0]));',start)
+    stop=changed.index('    load_gprs64<16, 17, 18, 19, 31>(c, 29, 0);',start)
     tail=changed[start:stop]
     changed=(changed[:start]+'L_0016BE10:\n    ps2::animated_strip_source::retained_strip(c);\n'+
              changed[stop:]+retired(tail,{0x16be10}))
