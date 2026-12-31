@@ -74,14 +74,14 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==687,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==690,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
         unsigned complete=0;
         // Render the Type-15 guest through both real row passes. The neighbouring
         // Type-20 count and first star are separate widgets, never part of text.
-        const auto label=[&](unsigned w,unsigned limit,bool list,bool front) {
+        const auto label=[&](unsigned w,unsigned limit,bool list,bool front,unsigned painter=0x31dce0) {
             const auto source=ld32(w+24);
             const auto &t=ui::state.targets.at(ui::find_source(source));
             const auto peer=ld32(w+48+16);
@@ -94,7 +94,10 @@ int main(int argc,char **argv) {try {
                 Cpu c;baseline(c);const auto sp=c.r[29].w[0];
                 const auto caller=list?0x116480u:0x1163f4u;
                 st64(sp+2216,caller);st64(sp+2232,detail);
-                st64(sp+2256,list?0:0x31dce0);
+                const bool direct=painter==0x31dce0 || painter==0x31d164;
+                st64(sp+2256,list?0:direct?painter:0x11907c);
+                st64(sp+2272,painter==0x2cbb08?0x11e4e8:painter);
+                st64(sp+2304,0x11e430);st64(sp+2336,painter);
                 st64(sp+2280,list?(front?0x1426b8:0x142658):0);
                 st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?0x31ae04:0);
                 c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
@@ -123,6 +126,25 @@ int main(int argc,char **argv) {try {
                 ++complete;
             }
         };
+        // The flat selected slot (11:47, area 20) shares its descriptors
+        // with the projected carousel, but uses an independent text painter.
+        for(unsigned w:{0x42b190u,0x42b760u}) {
+            st32(w+24,ld32(0x844418+20*4));st32(w+96+16,11);
+            label(w,ld16(w+48+4)-12,false,false,0x30d5e8);
+            label(w+48,ld16(w+96+4)-24-12,false,false,0x30d5e8);
+        }
+        constexpr unsigned equipment=0x436e90;
+        st32(equipment+2*48+24,ld32(0x711d90+3*112));
+        label(equipment+2*48,310,false,false,0x319f04);
+        // Both song painters use level rows with a separate right-aligned GD amount.
+        for(unsigned list:{0x42e670u,0x42f420u,0x4301d0u,0x41be30u}) {
+            const bool battle=list==0x41be30;
+            for(unsigned row=0;row<4;++row) {
+                const auto w=list+(battle?16+row*8:46+row*7)*48;
+                st32(w+24,0x9b5a38);st32(w+48+16,row?12:3);
+                label(w,ld16(w+48+4)-(row?24:12)-4,false,false,battle?0x31d164:0x2cbb08);
+            }
+        }
         constexpr unsigned table=0x41e110;
         st32(detail,table);st32(detail+12,6);st32(detail+16,6);st32(detail+20,4);
         for(unsigned i=0;i<340;++i) {

@@ -126,7 +126,12 @@ struct State {
 extern State state;
 extern Counters stats;
 
+// Retail 8bbfa8: nine pointers per speaker, indexed by signed -1..2.
+inline constexpr std::array<unsigned,4> recipe_missing{0xa5f4e0,0xa5f5e8,0xa5f700,0xa5f810};
+inline constexpr std::array<unsigned,4> recipe_made{0xa5f5b0,0xa5f6c8,0xa5f7d0,0xa5f900};
 inline constexpr unsigned recipe_slots(std::uint32_t source) {
+    for(auto fmt:recipe_missing)if(source==fmt)return 1;
+    for(auto fmt:recipe_made)if(source==fmt)return 2;
     switch(source) {
     case 0xa5fa50:case 0xa5fa78:case 0xa5fbd8:
     case 0xa5fee8:case 0xa5fef8:case 0xa5ff18:return 1;
@@ -212,6 +217,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);
 bool ensure_published(Cpu &c,std::uint32_t pc);
+unsigned selected_save_width(unsigned widget);
 void save_slot_text(Cpu &c);
 void save_slot_glyph(Cpu &c);
 

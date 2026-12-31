@@ -40,6 +40,8 @@ namespace {
 constexpr unsigned end=0x1fff000, owner=0x1900000, inputs=0x1901000, widget=0x4a4788;
 constexpr unsigned copy_slot=0xc3fb98, text=copy_slot+64, heap=0xe00000;
 bool recording{};
+bool song_geometry{};
+unsigned song_cell{};
 std::vector<unsigned> drawn;
 
 std::vector<unsigned> glyphs(std::span<const std::uint8_t> characters) {
@@ -919,7 +921,9 @@ void song_descriptions() {
             cache(entry.target,entry.original);baseline(c);
             c.r[20].w[0]=owner;c.r[4].w[0]=packet_context;c.r[5].w[0]=list;
             c.r[6].w[0]=(1728+40)*16;c.r[7].w[0]=(1824+60)*16;st8(0xc265dc,128);
+            song_geometry=russian;song_cell=0;
             recording=true;run(c,0x1163b0,0x31d164);recording=false;
+            song_geometry=false;
             auto desired=glyphs(expected);std::erase(desired,translated_glyph_cp932(U' '));
             std::erase(drawn,translated_glyph_cp932(U' '));
             check(drawn==desired,"song description did not reach both stock glyph rows");
@@ -938,6 +942,15 @@ namespace gen {
 void record_glyph(Cpu &c) {
     if(recording) {
         const auto current=ld32(c.r[16].w[0]+36);
+        if(song_geometry) {
+            const auto o=c.r[17].w[0],x=ld32(o+8),y=ld32(o+12),pen=ld32(c.r[16].w[0]+16);
+            const unsigned cell=ld16(o+22);
+            if(!song_cell)song_cell=cell;
+            check(song_cell==cell && ld16(o+24)==18*16,"song description cells changed between rows");
+            const auto y0=(1824+60+55)*16u;
+            check((y==y0 || y==y0+24*16) && pen>=x && pen-x+cell<=(y==y0?190u:282u)*16,
+                  "song description crossed TOTAL or the right panel inset");
+        }
         drawn.push_back(256u*ld8(current)+ld8(current+1));
     }
 }

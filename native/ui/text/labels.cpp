@@ -501,7 +501,11 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
                 return prepare_label(value,ui::LabelRole::centered_choice,
                     cx*16,cy*16,clip,color,opacity,canvas);
             }
-            const coordinates::Rect clip{left+10,top,left+int(width)-10,top+int(height)};
+            // Type 25 stretches the middle only. Its 64px right cap has
+            // a diagonal across the last 40px of the lettering band, on
+            // both the normal and highlighted plates, regardless of width.
+            constexpr int bevel=40;
+            const coordinates::Rect clip{left+10,top,left+int(width)-bevel,top+int(height)};
             return prepare_label(value,ui::LabelRole::inventory_translation,
                 clip.left*16,(top+2)*16,clip,color,opacity,canvas);
         };

@@ -142,7 +142,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
     # Four nine-entry retail prompt groups: the default speaker and three
     # character voices. Formatted messages use a different producer path.
     active = set()
-    for pos in range(0x7bcfb0, 0x7bd038, 4):
+    for pos in range(0x7bcfa8, 0x7bd038, 4):
         pointer, = struct.unpack_from('<I', data, pos)
         offset, = [
             file_start + pointer - va
@@ -153,7 +153,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
         original = data[offset:end].decode('cp932')
         if '%s' not in ui.tokens(original):
             active.add(offset)
-    assert len(active) == 27
+    assert len(active) == 28 and 0x960508 in active
     active.update((0x9609e8, 0x960a88, 0x960aa8, 0x960ac8, 0x960ae0))
     # The actual decision selector expands the stock action plates and
     # installs the three options through this shared source constructor.
@@ -198,17 +198,24 @@ def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
 
 def test_song_and_item_prompts_keep_their_retail_controls(authored, retail):
     data, _, read = retail
+    def selection(title, direction):
+        return title.ljust(23, '\u3000') + f'Выбор{direction}　ПодтвердитьIM00　НазадIM01'
+
+    # The song list and the Extra character selector use the same footer setter,
+    # but neither uses the three-button selection template.
     prompts = {
-        0x92e5e0: ('Выберите песню', 'IM06', (0x2c8928,)),
-        0x92e770: ('Применить ко всем', 'IM06', (0x2cc2b4, 0x2cc428)),
-        0x92e7b8: ('Выберите множитель', 'IM05', (0x2cc4a0,)),
+        0x92e5e0: (selection('Выберите песню', 'IM06'), (0x2c8928,)),
+        0x92e648: ('ПесняIM06　СтраницаIM03　УровеньIM02　ВыбратьIM00　НазадIM01', (0x2caa08,)),
+        0x92e770: (selection('Применить ко всем', 'IM06'), (0x2cc2b4, 0x2cc428)),
+        0x92e7b8: (selection('Выберите множитель', 'IM05'), (0x2cc4a0,)),
+        0x93bcf8: ('Выберите рейватейль', (0x2d4da4, 0x2d4ef4)),
     }
     rows, _ = compiled_rows(authored, data, prompts.keys())
-    for off, (title, direction, calls) in prompts.items():
-        original, _ = rows[off]
-        assert ui.tokens(original[:-1].decode('cp932')) == [direction, 'IM00', 'IM01']
-        assert authored['targets'][key(off)]['parts'] == [
-            title.ljust(23, '\u3000') + 'Выбор', '\u3000Подтвердить', '\u3000Назад', '']
+    pairs = ui.font_pairs(data)
+    for off, (expected, calls) in prompts.items():
+        original, translated = rows[off]
+        assert ui.tokens(original[:-1].decode('cp932')) == ui.tokens(expected)
+        assert translated == ui.lower(expected, pairs)
         for pc in calls:
             assert_source_pointer(retail, off, len(original), pc - 4, pc + 4, same_destination=True)
             assert read(pc, '<I') == (0x0c000000 | (0x2c5554 >> 2),)

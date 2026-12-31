@@ -5,6 +5,7 @@
 
 namespace ps2::at1_ui_text::detail {
 constexpr RecipeEdge recipe_edges[]={
+    {0x313c10,0x8dc50024,0x313c28,18,1},{0x3151c8,0x03a0382d,0x3151e0,20,2},
     {0x314514,0x24a5fa50,0x314544,17,1},
     {0x315054,0x27a80020,0x315128,20,3},{0x315114,0x27a90020,0x315128,20,4},
     {0x317120,0x27a80020,0x3171f4,20,3},{0x3171e0,0x27a90020,0x3171f4,20,4},
@@ -15,8 +16,24 @@ const RecipeEdge *recipe_edge(std::uint32_t pc) {
     for(const auto &edge:recipe_edges)if(edge.pc==pc)return &edge;
     return nullptr;
 }
+bool speaker_message(const RecipeEdge &e) {return e.pc==0x313c10 || e.pc==0x3151c8;}
+bool speaker_format(unsigned owner,unsigned format,unsigned slots) {
+    if(!span(owner,0x2f516))return false;
+    const unsigned row=std::int16_t(ld16(owner+0x2f514))+1;
+    // Both producers use the same nine-column table. Column zero names
+    // the missing recipe, column seven adds the number actually made.
+    return row<recipe_missing.size() && format==(slots==1?recipe_missing:recipe_made)[row] &&
+        ld32(0x8bbfa8+36*row+(slots==1?0:28))==format;
+}
 bool recipe_call_binding(const RecipeEdge &e) {
     if(ld32(e.pc)!=0x0c0f5a46 || ld32(e.pc+4)!=e.delay)return false;
+    if(speaker_message(e))
+        return (e.slots==1 ? ld32(0x313bdc)==0x0c0b6079 && ld32(0x313c18)==0xae116b64 :
+                ld32(0x315180)==0x0c04c1f9 && ld32(0x315194)==0x0c0b6079 &&
+                ld32(0x3151c4)==0x8dc50040 && ld32(0x3151d0)==0xae306b64) &&
+               ld32(e.retire-8)==0x0c04f30e && ld32(e.retire-4)==0x2405000a &&
+               ld32(0x13cc9c)==0x01e0f809 && ld32(0x31598c)==0x0c04fd30 &&
+               ld32(0x13f4cc)==0x0c04fd11 && ld32(0x13f4a4)==0x0c04fb62;
     if(e.retire==0x314544)
         return ld32(0x3144f4)==0x0c0b5df3 && ld32(0x31453c)==0x0c04fcf0;
     if(e.retire==0x315834)
@@ -83,7 +100,8 @@ void capture_recipe_message(const Cpu &c,const RecipeEdge &e) {
        recipe_slots(fmt)!=e.slots || !recipe_call_binding(e))return;
     if((e.pc==0x314514 && fmt!=0xa5fa50) || (e.pc==0x315810 && fmt!=0xa5fbd8))return;
     if(heading && fmt!=0xa5fa78)return;
-    const auto name_slot=e.slots==1?0u:mix?1u:2u;
+    if(speaker_message(e) && (!speaker_format(owner,fmt,e.slots) || c.r[6].d[0]!=c.r[2].d[0]))return;
+    const auto name_slot=e.slots<=2?0u:mix?1u:2u;
     const auto format=find_source(fmt),name=find_source(c.r[6+name_slot].w[0]);
     if(format==state.targets.size() || name==state.targets.size())return;
     const auto &t=state.targets[format],&n=state.targets[name];
@@ -91,7 +109,12 @@ void capture_recipe_message(const Cpu &c,const RecipeEdge &e) {
        !recipe_plain_name(n.original) || !recipe_plain_name(n.target))return;
     std::array<const Bytes *,4> args{};
     Bytes amount,quality,count;
-    if(e.slots>1) {
+    if(e.slots==2) {
+        // 31fcf8 returns a signed halfword; 1307e4 writes its fullwidth
+        // representation at SP. The formatter receives that pointer in A3.
+        if(c.r[7].w[0]!=sp)return;
+        count=recipe_number(sp,5);args[1]=&count;
+    } else if(e.slots>2) {
         // 1307E4 writes already formatted zenkaku decimal; the quality table
         // supplies a fullwidth score. Those bytes are shared, not recomputed.
         if(c.r[6+e.slots-1].w[0]!=sp+32 || (!mix && c.r[6].w[0]!=sp))return;
@@ -119,7 +142,14 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
                            std::span<const std::uint8_t> original={},unsigned shared_cell=0,bool allow_empty=false);
 
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
-    return draw_composed_heading(c,o,h.source,h.format,h.ru,0,h.jp);
+    // All four type-16 headings immediately follow their type-25 plate.
+    // The compact panels place the anchor slightly left of its midpoint.
+    const auto widget=c.r[21].w[0],plate=widget-48;
+    const int center=int(ld16(widget+4))-int(ld16(plate+4));
+    const auto width=ld32(plate+16);
+    if(ld16(plate+12)!=25 || width!=284 || center<=0 || unsigned(center)>=width)return false;
+    const auto half=std::min(unsigned(center),width-unsigned(center));
+    return draw_composed_heading(c,o,h.source,h.format,h.ru,2*half*16,h.jp);
 }
 
 // 2c58fc uses a formatted category only for consumables. Follow the
@@ -396,7 +426,17 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
     const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
     if(!pending.owner || source!=pending.source || !span(sp,112) || !copy_frame(c))return state.targets.size();
     const auto owner=pending.owner;
-    if(pending.retire==0x314544) {
+    const auto &edge=*recipe_edge(pending.producer);
+    if(speaker_message(edge)) {
+        // Mode 10 calls 315968 -> 13f4c0 -> 13f444. Unlike the mix
+        // popup, it gets the already formatted text from the descriptor.
+        if(!span(sp,224) || sp+224!=pending.sp || ld64(sp+104)!=0x13f4ac ||
+           ld64(sp+128)!=0x13f4d4 || ld64(sp+144)!=0x315994 || ld64(sp+160)!=owner ||
+           ld64(sp+168)!=0x13cca4 || ld64(sp+208)!=pending.retire ||
+           ld64(sp+32)!=owner+0x2eb50 || ld32(owner+0x2eb64)!=source ||
+           ld16(owner)!=10 || ld32(owner+8)!=owner || ld32(owner+32+10*4)!=0x315968 ||
+           !speaker_format(owner,state.targets[pending.format].source,edge.slots))return state.targets.size();
+    } else if(pending.retire==0x314544) {
         if(sp+128!=pending.sp || ld64(sp+40)!=owner || ld64(sp+104)!=0x13f3d8 ||
            ld64(sp+112)!=pending.retire)return state.targets.size();
     } else if(pending.retire==0x315834) {
@@ -413,7 +453,7 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
     // The matching copy consumes the witness even on refusal; a continuation
     // which skipped publication expires it at the original caller's return.
     auto r=std::move(state.recipe);state.recipe={};
-    if(!recipe_call_binding(*recipe_edge(r.producer)) || !equal(source,r.jp))return state.targets.size();
+    if(!recipe_call_binding(edge) || !equal(source,r.jp))return state.targets.size();
     const auto &t=state.targets[r.format],&n=state.targets[r.name];
     if(!equal(t.source,t.original) || !equal(n.source,n.original))return state.targets.size();
     jp=std::move(r.jp);ru=std::move(r.ru);return r.format;
@@ -717,7 +757,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
 // selected catalogue record. Lay out the translated whole, not two guessed
 // fragments; both stock text rows retain their positions and font height.
 struct SongDescriptionRows { std::array<Bytes,2> rows; unsigned cell{}; };
-SongDescriptionRows song_description_rows(const Target &target,unsigned cell,unsigned width) {
+SongDescriptionRows song_description_rows(const Target &target,unsigned cell,unsigned upper,unsigned lower) {
     const auto n=target.ordinary.size();
     if(!n || n>255 || target.target.size()!=2*n+1 || !recipe_plain_name(target.target))return {};
     std::array<unsigned,256> advances{};
@@ -727,28 +767,26 @@ SongDescriptionRows song_description_rows(const Target &target,unsigned cell,uns
         advances[i+1]=advances[i]+(metric==state.metrics.end()?24u:unsigned(metric->second.advance));
     }
     const auto units=[&](std::size_t lo,std::size_t hi) {return lo==hi?0u:24+advances[hi-1]-advances[lo];};
-    const auto fitted=[&](unsigned units) {return units?std::min(cell,width*24/units):cell;};
-    if(fitted(units(0,n))==cell)return {{target.target,Bytes{0}},cell};
-    std::size_t split=0;unsigned best=0,best_units=~0u;
+    if(units(0,n)*cell<=upper*24)return {{target.target,Bytes{0}},cell};
+    std::size_t split=0;unsigned best=0;
     // Prefer a whole-word split that retains a readable common cell. If an
     // unbroken word is too long, the same general glyph fallback is used.
-    std::size_t glyph_split=0;unsigned glyph_best=0,glyph_units=~0u;
+    std::size_t glyph_split=0;unsigned glyph_best=0;
     for(std::size_t i=1;i<n;++i) {
-        const auto widest=std::max(units(0,i),units(i,n));
-        const auto fit=fitted(widest);
-        if(fit>glyph_best || (fit==glyph_best && widest<glyph_units)) {
-            glyph_split=i;glyph_best=fit;glyph_units=widest;
-        }
+        // Compare uncapped cells to balance the two different line widths
+        // even when several word boundaries admit the stock cell.
+        const auto fit=std::min(upper*24/units(0,i),lower*24/units(i,n));
+        if(fit>glyph_best){glyph_split=i;glyph_best=fit;}
         const auto pair=std::uint16_t(target.target[2*i-2]*256u+target.target[2*i-1]);
-        if((pair==flow::ui_plain_space || pair==0x8140) && (fit>best || (fit==best && widest<best_units))) {
-            split=i;best=fit;best_units=widest;
+        if((pair==flow::ui_plain_space || pair==0x8140) && fit>best) {
+            split=i;best=fit;
         }
     }
-    if(!split || best*4<glyph_best*3){split=glyph_split;best=glyph_best;}
+    if(!split || best*4<std::min(cell,glyph_best)*3){split=glyph_split;best=glyph_best;}
     if(!split || !best)return {};
     Bytes left(target.target.begin(),target.target.begin()+2*split);left.push_back(0);
     Bytes right(target.target.begin()+2*split,target.target.end());
-    return {{std::move(left),std::move(right)},best};
+    return {{std::move(left),std::move(right)},std::min(cell,best)};
 }
 
 bool begin_song_description(const Cpu &c,std::uint32_t o) {
@@ -780,9 +818,13 @@ bool begin_song_description(const Cpu &c,std::uint32_t o) {
     if(ld32(first+24)!=left || ld32(second+24)!=right || ld32(o)!=(widget==first?left:right) ||
        !equal(left,std::span(target.original).first(split)) || ld8(left+split)!=0 ||
        !equal(right,std::span(target.original).subspan(split)))return false;
-    // Stock panel 306 px with 12 px on both sides. Use the same horizontal
-    // cell for both rows; no per-song exceptions or shortened descriptions.
-    auto plan=song_description_rows(target,ld16(o+22),(ld32(list+16)-24)*16);
+    // The price plate overlaps the upper row only (y=39..71). Keep a
+    // four-pixel gap there and both 12 px panel insets on the lower row.
+    constexpr unsigned price=second+48;
+    if(ld16(price+12)!=5 || ld16(price+4)!=206 || ld16(price+6)!=39 ||
+       ld32(price+16)!=87 || ld32(price+20)!=33)return false;
+    const unsigned upper=ld16(price+4)-ld16(first+4)-4,lower=ld32(list+16)-2*ld16(second+4);
+    auto plan=song_description_rows(target,ld16(o+22),upper*16,lower*16);
     if(!plan.cell)return false;
     return draw_composed_heading(c,o,ld32(o),row,std::move(plan.rows[widget==second]),0,{},plan.cell,true);
 }

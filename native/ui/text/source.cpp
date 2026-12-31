@@ -101,7 +101,8 @@ bool ensure_published(Cpu &c,std::uint32_t pc) {
 }
 
 // Save/Load share one two-field row in each of the retail carousel lists.
-// This is card-local geometry, before the original perspective/fog transform.
+// Measure in card-local coordinates: the selected slot is drawn flat by
+// 119060 while its neighbours go through the perspective/fog transform.
 namespace {
 constexpr unsigned save_call=0x12d638, save_glyph_call=0x12c320;
 constexpr unsigned descriptor_size=48, time_source=0x94d2d8, area_table=0x844418, area_count=770;
@@ -204,6 +205,10 @@ const SaveFit &fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsi
     return fit;
 }
 }
+unsigned selected_save_width(unsigned widget) {
+    return save_field(widget).width;
+}
+
 void save_slot_text(Cpu &c) {
     if(c.r[28].w[0]!=0xa7ea70 || (state.configured&&state.mode!=at1_text::Mode::present))return;
     const auto widget=c.r[18].w[0],source=c.r[5].w[0];

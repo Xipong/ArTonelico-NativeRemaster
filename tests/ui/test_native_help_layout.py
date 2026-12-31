@@ -124,6 +124,9 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
         # The six-row crystal list and both detail cards share the same 340 records.
         pages.update(struct.unpack_from('<I', elf, 0x7056c8 - 0xff000 + 68*i)[0]-0xff000 for i in range(340))
         pages.add(0x84e440)  # Quality, immediately followed by stars in compact panels.
+        # A selected carousel card takes the 2D Type-15 path, not 12c2a4.
+        pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
+                     for va in (0x844418+20*4,0x42b1c0+24,0x711d90+3*112))
         pages.update(struct.unpack_from('<I',elf,base-0xff000+(id-start)*stride+field)[0]-0xff000
                      for base,start,stride,field,id in ((0x711d90,0,112,108,9),(0x711d90,0,112,108,13),
                          (0x70f088,119,64,60,138),(0x70f088,119,64,60,140)))
