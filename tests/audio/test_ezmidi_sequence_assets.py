@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 from artonelico_resources import decompress_lzr, read_elf_index, read_fp_index
 from install_rpk_assets import ARCHIVE_BYTES, PHYSICAL_PATH
+import program_image
 from resource_profile import load_profile, validate_elf
 
 
@@ -23,7 +24,7 @@ def test_ezmidi_sequence_assets(tmp_path):
     if not (media := os.environ.get('AT1_INSTALLED_TEST_DATA')):
         pytest.skip('set AT1_INSTALLED_TEST_DATA to the installed retail layout')
     media = Path(media)
-    elf = (media / 'boot.elf').read_bytes()
+    elf = program_image.read_directory(media)
     validate_elf(elf, load_profile())
     packs = media / PHYSICAL_PATH
     roster = {row.name: row for row in read_elf_index(elf, ARCHIVE_BYTES)}
@@ -65,7 +66,7 @@ def test_ezmidi_retail_voice_pcm(tmp_path):
     if not (media := os.environ.get('AT1_INSTALLED_TEST_DATA')):
         pytest.skip('set AT1_INSTALLED_TEST_DATA to the installed retail layout')
     media = Path(media)
-    elf = (media / 'boot.elf').read_bytes()
+    elf = program_image.read_directory(media)
     validate_elf(elf, load_profile())
     packs = media / PHYSICAL_PATH
     roots = (0x40b500, *(0x40bac4 + 12 * i for i in range(5)),

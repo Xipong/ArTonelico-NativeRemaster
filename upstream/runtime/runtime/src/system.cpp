@@ -134,12 +134,12 @@ namespace {
 
 bool boot_started = false;
 struct InstalledRestart {
-    std::vector<std::uint8_t> image;
+    disc::AssetBytes image;
     std::string program;
     std::optional<disc::Entry> entry;
     std::vector<at1_ui_text::CrystalHelp> help;
     void show_help(bool present) const {
-        if(!help.empty())at1_ui_text::present_crystal_help(help,image,present);
+        if(!help.empty())at1_ui_text::present_crystal_help(help,*image,present);
     }
 };
 InstalledRestart installed_restart;
@@ -560,14 +560,14 @@ struct Boot {
 };
 } // namespace
 
-bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program) {
+bool arm_installed_restart(const RetailElf &retail, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
     // before guest execution. Normal load_elf/load_state keep their admission.
     if (boot_started || installed_restart.entry) return false;
-    const RetailElf retail(image);
-    if (retail.bytes().empty()) return false;
+    auto image = disc::program_image();
+    if (!image || retail.bytes().empty() || retail.bytes().data() != image->data()) return false;
     const auto entry = disc::find(program);
-    if (!entry || entry->directory || !entry->component || entry->size != image.size()) return false;
+    if (!entry || entry->directory || !entry->component || entry->size != image->size()) return false;
     std::vector<at1_ui_text::CrystalHelp> help;
     if(os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS")=="1") {
         try {
@@ -606,9 +606,9 @@ bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
 static void restart_installed_machine() {
     g_restart_pending = false;
     if (installed_restart.entry->mount != disc::mount_revision() ||
-        RetailElf(installed_restart.image).bytes().empty())
+        installed_restart.image != disc::program_image())
         throw std::runtime_error("installed restart lost its authenticated source");
-    replace_process(installed_restart.image, {installed_restart.program}, Boot{true});
+    replace_process(*installed_restart.image, {installed_restart.program}, Boot{true});
 }
 
 namespace {

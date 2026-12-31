@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Ar tonelico · Native Remaster")]
 [assembly: AssemblyProduct("Elemia")]
-[assembly: AssemblyVersion("0.1.4.0")]
+[assembly: AssemblyVersion("0.1.5.0")]
 
 namespace Elemia
 {
@@ -270,8 +270,8 @@ namespace Elemia
         {
             if (playing || picker.IsVisible || panel.IsVisible) return;
             if (!File.Exists(Local("ArTonelico.exe"))) { message.Text = "Поместите Elemia.exe рядом с ArTonelico.exe в папке PLAYER."; return; }
-            if (!File.Exists(Local("game-data/boot.elf")) || !File.Exists(Local("game-data/disc.at1layout")))
-            { message.Text = "Нужна папка game-data с данными японского диска SLPS-25604."; return; }
+            if (!File.Exists(Local("game-data/system/memory.at1data")) || !File.Exists(Local("game-data/disc.at1layout")))
+            { message.Text = "В game-data не хватает данных SLPS-25604. Повторите импорт японского диска."; return; }
             message.Text = "";
             playing = true;
             Refresh();

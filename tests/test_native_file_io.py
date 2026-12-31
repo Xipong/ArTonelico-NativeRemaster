@@ -8,6 +8,7 @@ import sys
 
 import pytest
 from native_fixture_build import NativeProgram, ROOT, SECTIONS, WARNINGS, run_native
+from test_component_disc_reader import FIXTURE_ELF, write_component
 
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 CORE_IOP = RUNTIME.parent / 'core/runtime/src/iop'
@@ -74,7 +75,7 @@ def write_layout(root, data, end):
     """Mount the same named components as PLAYER, without an ISO filesystem."""
     sector = game_data.SECTOR
     cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
-    elf = b'\x7fELF\x01\x01\x01'.ljust(61, b'\x7c')
+    elf = FIXTURE_ELF
     data[20 * sector:20 * sector + len(cnf)] = cnf
     data[21 * sector:21 * sector + len(elf)] = elf
     spans = [(0, 20 * sector, '_disc/gap-0.bin'),
@@ -88,9 +89,7 @@ def write_layout(root, data, end):
     for start, stop, name in spans:
         content = data[start:stop]
         if content:
-            part = root / name
-            part.parent.mkdir(parents=True, exist_ok=True)
-            part.write_bytes(content)
+            write_component(root, name, content)
             rows.append(f'{start}\t{len(content)}\t{hashlib.sha256(content).hexdigest()}\t{name}\n')
     layout = root / 'disc.at1layout'
     layout.write_bytes(''.join(rows).encode('ascii'))

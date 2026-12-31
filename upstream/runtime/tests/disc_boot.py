@@ -10,9 +10,12 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parents[1] / 'tools'))
+import program_image
 
 
 def run(command, expected=0, **kwargs):
@@ -52,9 +55,11 @@ def main():
         rows = [f'AT1LAY01\n{len(logical)}\t{hashlib.sha256(logical).hexdigest()}\n']
         at = 0
         for name, part in files:
-            path = payload / name
-            path.parent.mkdir(exist_ok=True)
-            path.write_bytes(part)
+            parts = program_image.split(bytes(part)) if name == 'boot.elf' else {name: part}
+            for relative, content in parts.items():
+                path = payload / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
             rows.append(f'{at}\t{len(part)}\t{hashlib.sha256(part).hexdigest()}\t{name}\n')
             at += len(part)
         layout.write_bytes(''.join(rows).encode('ascii'))

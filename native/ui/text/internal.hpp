@@ -3,6 +3,7 @@
 // Private source catalogue, guest layout and scope ownership shared by the UI
 // text consumers. All mutable instances are defined together in state.cpp.
 #include "../../at1_ui_text.hpp"
+#include "../../at1_database.hpp"
 #include "../../at1_guest_source_ram.hpp"
 #include "../../at1_text_flow.hpp"
 
@@ -15,6 +16,8 @@
 #include <vector>
 
 namespace ps2::at1_ui_text::detail {
+namespace db=::at1::database;
+inline db::View live_database() { return {guest_source_ram()}; }
 constexpr unsigned retail_rgb(unsigned intensity) { return std::min(255u,(intensity*255u+64u)/128u); }
 using Bytes = std::vector<std::uint8_t>;
 using IndexedRow = std::pair<std::uint32_t,std::size_t>;
@@ -24,6 +27,7 @@ struct Target {
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
+    std::uint8_t recipe_speaker=0xff; // cold identity, checked against the live speaker at both seams
     std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
     mutable ram_revision::Proof target_proof{};
 };
@@ -126,12 +130,7 @@ struct State {
 extern State state;
 extern Counters stats;
 
-// Retail 8bbfa8: nine pointers per speaker, indexed by signed -1..2.
-inline constexpr std::array<unsigned,4> recipe_missing{0xa5f4e0,0xa5f5e8,0xa5f700,0xa5f810};
-inline constexpr std::array<unsigned,4> recipe_made{0xa5f5b0,0xa5f6c8,0xa5f7d0,0xa5f900};
 inline constexpr unsigned recipe_slots(std::uint32_t source) {
-    for(auto fmt:recipe_missing)if(source==fmt)return 1;
-    for(auto fmt:recipe_made)if(source==fmt)return 2;
     switch(source) {
     case 0xa5fa50:case 0xa5fa78:case 0xa5fbd8:
     case 0xa5fee8:case 0xa5fef8:case 0xa5ff18:return 1;
@@ -149,8 +148,6 @@ inline constexpr CraftingHeadingEdge crafting_headings[]={
     {0xa5fef8,0x31f474,0x31f6fc,0x426d50,1100},
     {0xa5ff18,0x31fdd0,0x31fdf4,0x427f20,436},
 };
-inline constexpr unsigned crystal_count=340;
-constexpr unsigned crystal_row(unsigned index) { return 0x7056c8+68*index; }
 inline constexpr unsigned pickup_money=0xa0b260, pickup_topic=0xa105d8,
     pickup_delivery=0xa3c700;
 inline constexpr std::array<unsigned,4> procurement_formats{0xa3c538,0xa3c590,0xa3c5e0,0xa3c630};
@@ -167,7 +164,7 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
 bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::uint8_t> b);
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p);
 Bytes read(const std::filesystem::path &p, std::size_t limit);
-bool skill_description_offset(unsigned offset);
+bool skill_description_offset(unsigned offset,const db::SkillDescriptions &descriptions=db::physical_descriptions(live_database()));
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});

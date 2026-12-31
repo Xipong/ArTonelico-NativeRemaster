@@ -111,15 +111,17 @@ int main(int argc,char **argv) {
     try {
         require(argc==6 || argc==7,"PACKAGE INSTALLED-DATA TTF EM BASELINE [EDIT_PATH]");
         const auto root=std::filesystem::path(argv[2]);
-        auto elf=read_file(root/"boot.elf",16u<<20);
-        const ColdTextElf source{RetailElf(elf)};
-        require(source.supported(),"retail ELF identity");
-        std::copy_n(elf.begin()+RetailElf::file_offset,RetailElf::initialized_size,
-                    g_ram+RetailElf::guest_base);
         std::string why;
         ps2::at1::data::Layout archive;
         if(!archive.open(root/"disc.at1layout",why) || !archive.matches_retail_index())
             throw std::runtime_error("retail installed archive: "+why);
+        const auto program=archive.program_image();
+        require(bool(program),"installed program missing");
+        const auto &elf=*program;
+        const ColdTextElf source{RetailElf(elf)};
+        require(source.supported(),"retail ELF identity");
+        std::copy_n(elf.begin()+RetailElf::file_offset,RetailElf::initialized_size,
+                    g_ram+RetailElf::guest_base);
         const EventFileReader events = [&](std::string_view name, std::size_t maximum) {
             return archive.named_resource(name,maximum);
         };

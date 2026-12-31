@@ -702,7 +702,8 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
             return 0;
         }
         const unsigned actor=ld16(card+112),source=ld32(w+24);
-        if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
+        const auto name=db::actor_names.find(live_database(),actor);
+        if(actor>=items_names.size() || !name || name->text()!=source || items_names[actor].source!=source ||
            ld32(object)!=source || !context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
         const auto x=ld32(card+52), y=ld32(card+56);
         if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||

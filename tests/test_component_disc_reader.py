@@ -15,10 +15,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import program_image
 from windows_toolchain import windows_env as run_win_env
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 SECTOR = 2048
 ZERO_SHA = '0' * 64
+FIXTURE_ELF = b'\x7fELF\x01\x01\x01'.ljust(61, b'\x7c')
 WIN_CXX = os.environ.get('AT1_COMPONENT_WIN_CXX')
 def native(path):
     if WIN_CXX and os.name != 'nt':
@@ -75,7 +77,7 @@ def package(tmp_path):
     rows.append([offset, len(tail), hashlib.sha256(tail).hexdigest(), '_disc/gap-3.bin'])
     layout.write_bytes(layout_bytes(80 * SECTOR, rows))
     raw = tmp_path / 'source.iso'
-    raw.write_bytes(b''.join((root / row[3]).read_bytes() for row in rows))
+    raw.write_bytes(b''.join(FIXTURE_ELF if row[3] == 'boot.elf' else (root / row[3]).read_bytes() for row in rows))
     return layout, raw, rows
 
 
@@ -84,18 +86,19 @@ def witness(binary, mode, layout, raw, part=None):
     if not baseline.exists():
         baseline.mkdir()
         named_package(baseline)
-    return invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'boot.elf')],
+    return invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'system/MODULES/FIXTURE.IRX')],
                   env=run_win_env(layout.parent.parent) if WIN_CXX else None)
 
 
-@pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate', 'positioned'])
+@pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate', 'positioned', 'program-snapshot'])
 def test_installed_file_reads(executable, package, mode):
     layout, raw, _ = package
-    witness(executable, mode, layout, raw)
+    part = layout.parent / program_image.MEMORY if mode == 'program-snapshot' else None
+    witness(executable, mode, layout, raw, part)
 
 def test_short_component_read_does_not_publish_and_can_retry(executable, package):
     layout, raw, _ = package
-    witness(executable, 'short', layout, raw, layout.parent / 'system/MODULES/FIXTURE.IRX')
+    witness(executable, 'short', layout, raw)
 
 
 @pytest.mark.parametrize('truncate_tail', [False, True])
@@ -127,11 +130,19 @@ def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
            env=run_win_env(tmp_path) if WIN_CXX else None)
 
 
+def write_component(root, name, data):
+    files = program_image.split(bytes(data)) if name == 'boot.elf' else {name: data}
+    for relative, content in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+
 def named_package(root):
     # No PVD, ISO root or file records: only the admitted index names these
     # components. A sector-based bootstrap cannot pass this fixture.
     cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
-    elf = b'\x7fELF\x01\x01\x01'.ljust(61, b'\x7c')
+    elf = FIXTURE_ELF
     files = {0: ('_disc/gap-0.bin', bytes(20 * SECTOR)),
              20 * SECTOR: ('system/SYSTEM.CNF', cnf),
              20 * SECTOR + len(cnf): ('_disc/gap-1.bin', bytes(SECTOR - len(cnf))),
@@ -140,9 +151,7 @@ def named_package(root):
              22 * SECTOR: ('system/MODULES/FIXTURE.IRX', bytes(SECTOR))}
     rows = []
     for offset, (name, data) in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        write_component(root, name, data)
         rows.append([offset, len(data), hashlib.sha256(data).hexdigest(), name])
     layout = root / 'disc.at1layout'
     layout.write_bytes(layout_bytes(23 * SECTOR, rows))
@@ -177,7 +186,8 @@ def test_installed_rejects_incoherent_roster(executable, package, fault):
 
 @pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',
                                   'duplicate', 'size', 'trailing-lf', 'crlf', 'sha', 'traversal', 'device',
-                                  'missing', 'logical-cap', 'index-cap', 'extent-cap', 'directory', 'decimal'])
+                                  'missing', 'legacy-only', 'program-sha', 'program-header', 'logical-cap',
+                                  'index-cap', 'extent-cap', 'directory', 'decimal'])
 def test_layout_refuses_invalid_sources(executable, package, case):
     layout, raw, rows = package
     if case == 'raw-with-suffix':
@@ -189,6 +199,7 @@ def test_layout_refuses_invalid_sources(executable, package, case):
         layout.write_bytes(image)
     else:
         image_size = raw.stat().st_size
+        memory = layout.parent / program_image.MEMORY
         if case == 'gap':
             rows[1][0] += 1
         if case == 'overlap':
@@ -196,7 +207,11 @@ def test_layout_refuses_invalid_sources(executable, package, case):
         if case == 'duplicate':
             rows[1][3] = rows[0][3].upper()
         if case == 'size':
-            (layout.parent / 'boot.elf').write_bytes(b'short')
+            memory.write_bytes(b'short')
+        if case in ('program-sha', 'program-header'):
+            corrupt = bytearray(memory.read_bytes())
+            corrupt[-1 if case == 'program-sha' else 0] ^= 1
+            memory.write_bytes(corrupt)
         if case == 'sha':
             rows[1][2] = 'A' * 64
         if case == 'traversal':
@@ -205,11 +220,12 @@ def test_layout_refuses_invalid_sources(executable, package, case):
             rows[1][3] = 'system/AUX.dat'
         if case == 'decimal':
             rows[1][0] = '0' + str(rows[1][0])
-        if case == 'missing':
-            (layout.parent / 'boot.elf').unlink()
+        if case in ('missing', 'legacy-only', 'directory'):
+            memory.unlink()
+        if case == 'legacy-only':
+            (layout.parent / 'boot.elf').write_bytes(FIXTURE_ELF)
         if case == 'directory':
-            (layout.parent / 'boot.elf').unlink()
-            (layout.parent / 'boot.elf').mkdir()
+            memory.mkdir()
         if case == 'logical-cap':
             image_size = (16 << 30) + SECTOR
         if case == 'extent-cap':
@@ -233,8 +249,8 @@ def test_layout_refuses_invalid_sources(executable, package, case):
 def test_refuses_filesystem_redirects(executable, package, location):
     layout, raw, _ = package
     if location == 'component':
-        part = layout.parent / 'boot.elf'
-        outside = raw.parent / 'outside.elf'
+        part = layout.parent / program_image.MEMORY
+        outside = raw.parent / 'outside.at1data'
         part.rename(outside)
         part.symlink_to(outside)
     elif location == 'ancestor':
@@ -247,7 +263,7 @@ def test_refuses_filesystem_redirects(executable, package, location):
         layout.rename(outside)
         layout.symlink_to(outside)
     else:
-        part = layout.parent / 'boot.elf'
+        part = layout.parent / program_image.MEMORY
         part.unlink()
         os.mkfifo(part)
     witness(executable, 'reject', layout, raw)

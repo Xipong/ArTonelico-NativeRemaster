@@ -27,7 +27,7 @@ labels. Архив QA-карты хранится отдельно от Git и �
    ```
 
    `AT1_QA_ELF` и `AT1_QA_RPK` указывают на файлы оригинального японского диска. Скрипт подготовки карты сверяет SHA-256 `opening.at1ru` и архивной карты, создаёт новый `nemo-user-data/card.ps2` и печатает каталог. Сохраните этот изолированный каталог до завершения игры и извлечения нужных результатов.
-2. В PowerShell использовать актуальный embedded `ArTonelico.exe`, не исполняемый файл из истории карты. `$qa` — ровно напечатанный UNC-путь; `$player` — текущий подтверждённый EXE. Сначала выполнить `--dry-run` и проверить `ok:true`, `launched:false`, `user_data`, `boot_elf`, `disc_layout` и `environment.PS2_AT1_TEXT_PACKAGE` (должен указывать на `opening.at1ru` рядом с переданным `nemo.at1pack`); затем повторить ту же команду без `--dry-run`:
+2. В PowerShell использовать актуальный embedded `ArTonelico.exe`, не исполняемый файл из истории карты. `$qa` — ровно напечатанный UNC-путь; `$player` — текущий подтверждённый EXE. Сначала выполнить `--dry-run` и проверить `ok:true`, `launched:false`, `user_data`, `program_image`, `disc_layout` и `environment.PS2_AT1_TEXT_PACKAGE` (должен указывать на `opening.at1ru` рядом с переданным `nemo.at1pack`); затем повторить ту же команду без `--dry-run`:
 
    ```powershell
    # $r — Windows-путь к checkout, $data — к компонентам игры, $pack — напечатанный путь манифеста.

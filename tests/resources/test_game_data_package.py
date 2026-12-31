@@ -36,7 +36,9 @@ def test_source_readback_excludes_game_data(package_case):
     package_case.call(source=True)
     targets = {'native/private.at1pak': 'non-source archive member',
                'native/original.ISO': 'non-source archive member',
-               'native/disc.at1layout': 'non-source archive member'}
+               'native/disc.at1layout': 'non-source archive member',
+               'native/memory.at1data': 'non-source archive member',
+               'native/items.at1db': 'non-source archive member'}
     for name, message in targets.items():
         with pytest.raises(ValueError, match=message):
             port.verify_archive(package_case.rewrite_archive({name: b'invented content'}))

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build_native_labels as labels
 import export_loose_resources as loose
+import program_image
 from caption_catalog import minimal_catalog
 from ui_component import ASAN, CORE, component, run_native
 
@@ -29,9 +30,11 @@ def test_native_enemy_name_captions(tmp_path):
     if not all(inputs):
         pytest.skip('requires installed game data and original AOT')
     data, aot = map(Path, inputs)
-    elf = data/'boot.elf'
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+    installed = program_image.read_directory(data)
+    assert installed == elf.read_bytes()
     profile, digest = labels.profile()
-    prefix = labels.binding_header(elf.read_bytes(), profile, digest)
+    prefix = labels.binding_header(installed, profile, digest)
 
     files, _ = loose.snapshot(data)
     atlases = dict(files)

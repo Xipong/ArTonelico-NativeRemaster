@@ -11,6 +11,7 @@ import sys
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 from native_compilation_fixture import assert_raw_mutations_rejected, planned_sources
 from retail_test_inputs import private_path
 from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
@@ -28,9 +29,9 @@ def test_retail_tim_loader_ingress(tmp_path):
     if data is None or aot is None:
         pytest.skip('requires AT1_EFFECT_DATA and AT1_GENERATED, or AT1_PRIVATE_ROOT')
     pack_path = data / 'assets/rpk/fpack/M21B.fp'
-    if not all(path.is_file() for path in (data/'boot.elf',pack_path,*(aot/name for name in INGRESS_UNITS))):
-        pytest.skip('exact retail RPK/ELF and original generated AOT unavailable')
-    elf = (data/'boot.elf').read_bytes()
+    if not all(path.is_file() for path in (pack_path, *(aot/name for name in INGRESS_UNITS))):
+        pytest.skip('exact retail RPK and original generated AOT unavailable')
+    elf = program_image.read_directory(data)
     image = authenticate_elf(elf)
     roots = ar.read_elf_index(elf,ARCHIVE_BYTES)
     (_, root, _, _, members), = [row for row in fp_tables(elf,roots,load_profile()) if row[1].name=='fpack/M21B.fp']
@@ -49,7 +50,9 @@ def test_retail_tim_loader_ingress(tmp_path):
             inputs[-1].write_bytes(tim)
 
     original = {name:(aot/name).read_text() for name in INGRESS_UNITS}
-    hooked = planned_sources(aot, data/'boot.elf', ('authored_effect',))
+    source_elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+    assert source_elf.read_bytes() == elf
+    hooked = planned_sources(aot, source_elf, ('authored_effect',))
     # Keep all producer instructions, including delay slots and original
     # branches. Substitute only a callee dispatcher at direct calls.
     slices = []

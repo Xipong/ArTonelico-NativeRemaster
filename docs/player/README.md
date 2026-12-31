@@ -8,7 +8,7 @@
 |---|---|
 | ArTonelico.exe и комплектные DLL | Windows x64 PLAYER, SDL2 и библиотеки runtime |
 | config/launcher-defaults.ini | Настройки комплекта |
-| game-data/ | boot.elf, disc.at1layout, файлы игры, звук, ролики и системные компоненты |
+| game-data/ | образ памяти, игровые таблицы, disc.at1layout, файлы игры, звук, ролики и системные компоненты |
 | assets/fonts/, licenses/ | Шрифты и лицензии. Курсоры встроены в EXE |
 | localization/ | Строки PC Settings и языковые пакеты |
 | user-data/ | Настройки, сохранения и журналы |
@@ -112,7 +112,7 @@
 .\ArTonelico.exe --dry-run
 ```
 
---validate проверяет SHA-256 boot.elf, сигнатуру disc.at1layout и параметры запуска. --dry-run дополнительно печатает план. Обе команды завершаются до старта игры и записи пользовательских данных. [Полная проверка установки](../content/resources/component-data-format.md). При ошибке приложите user-data/logs/launcher-*.log. Модальное сообщение показывает код завершения и путь к этому журналу при запуске двойным кликом.
+--validate проверяет SHA-256 программы, собранной из компонентов, сигнатуру disc.at1layout и параметры запуска. --dry-run дополнительно печатает план. Обе команды завершаются до старта игры и записи пользовательских данных. [Полная проверка установки](../content/resources/component-data-format.md). При ошибке приложите user-data/logs/launcher-*.log. Модальное сообщение показывает код завершения и путь к этому журналу при запуске двойным кликом.
 
 Для ограниченного прогона используйте --frames, `--press frame:button[+button][:frames]`, --snapshot или --present-frame с --present-dir. Снимки PPM пишутся в разрешённую папку user-data и защищены от перезаписи. --scene-audit FIRST,LAST добавляет в журнал выбор источника для 4096 последовательных кадров или меньше. [Разбор](../rendering/presentation/native-target-resolution.md)
 

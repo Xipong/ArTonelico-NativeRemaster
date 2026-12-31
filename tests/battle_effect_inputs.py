@@ -10,11 +10,12 @@ from artonelico_resources import read_elf_index, decompress_lzr
 from asset_registry import fp_tables
 from compare_battle_typography import decode_linear_indexed
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 from resource_profile import load_profile, validate_elf
 
 
 def extract_battle_materials(data, output):
-    elf = (Path(data) / 'boot.elf').read_bytes()
+    elf = program_image.read_directory(Path(data))
     profile = load_profile()
     image = validate_elf(elf, profile)
     roots = read_elf_index(elf, ARCHIVE_BYTES)

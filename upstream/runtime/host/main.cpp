@@ -128,31 +128,19 @@ static int run_game(int argc, char **argv) {
     };
     if (!overlap_mount) prepare_subtitles();
 
-    const auto read_boot = [boot_mark](const ps2::disc::PreparedInstallation *source = nullptr) {
-        boot_mark("elf-read-begin");
-        auto bytes = ps2::host::read_boot(source ? source->program() :
-            ps2::disc::open_native_file(ps2::host::game_program));
-        boot_mark("elf-read-ready");
-        return bytes;
-    };
-    std::future<std::vector<std::uint8_t>> boot_read;
-    std::vector<std::uint8_t> boot_bytes;
+    ps2::disc::AssetBytes boot_bytes;
     std::optional<ps2::RetailElf> retail_elf;
     std::optional<std::uint32_t> boot_entry;
     const auto load_boot = [&] {
         if (boot_entry) return 0;
-        try {
-            if (!retail_elf) {
-                boot_bytes = boot_read.valid() ? boot_read.get() : read_boot();
-                retail_elf.emplace(boot_bytes);
-            }
-        } catch (const std::exception &error) {
-            std::fprintf(stderr, "[game-data] installed boot.elf read failed: %s\n", error.what());
-            return 2;
+        if (!retail_elf) {
+            boot_bytes = ps2::disc::program_image();
+            if (!boot_bytes) return 2;
+            retail_elf.emplace(*boot_bytes);
         }
         std::uint32_t entry = 0;
-        if (!ps2::load_elf(boot_bytes, entry)) {
-            std::fputs("cannot load installed boot.elf\n", stderr);
+        if (!ps2::load_elf(retail_elf->bytes(), entry)) {
+            std::fputs("cannot load installed program image\n", stderr);
             return 1;
         }
         boot_entry = entry;
@@ -171,13 +159,6 @@ static int run_game(int argc, char **argv) {
         return std::pair(ok, std::move(error));
     };
     std::future<std::pair<bool, std::string>> text_prepare;
-    const auto start_boot_read = [&] {
-        try { boot_read = std::async(std::launch::async, read_boot, nullptr); }
-        catch (const std::system_error &) {} // use the normal synchronous read
-    };
-#ifdef _WIN32
-    if (window && !overlap_mount) start_boot_read();
-#endif
 
     if (window && !open_window(launch.fullscreen)) return 1;
     if (window) boot_mark("window-ready");
@@ -190,15 +171,16 @@ static int run_game(int argc, char **argv) {
         boot_mark("mount-begin");
         try {
             prepared_mount = std::async(std::launch::async,
-                [directory=ps2::os::utf8(install_dir), boot_mark, read_boot,
+                [directory=ps2::os::utf8(install_dir), boot_mark,
                  &boot_bytes, &retail_elf, &prepared_text] {
                     auto prepared=ps2::disc::prepare_installation(directory);
                     boot_mark("mount-prepared");
                     if (!prepared) return prepared;
                     // Authenticate exactly the bytes the owner will load. No
                     // second open or borrowed view of the current mount.
-                    boot_bytes = read_boot(&prepared);
-                    retail_elf.emplace(boot_bytes);
+                    boot_bytes = prepared.program();
+                    if (!boot_bytes) throw std::runtime_error("missing installed program image");
+                    retail_elf.emplace(*boot_bytes);
                     boot_mark("elf-checked");
                     if (!retail_elf->bytes().empty() && ps2::at1_text::requested()) {
                         boot_mark("story-prepare-begin");
@@ -215,7 +197,6 @@ static int run_game(int argc, char **argv) {
             overlap_mount=false;
             if (!mount_synchronously()) return 1;
             prepare_subtitles();
-            start_boot_read();
         }
     }
     // Called on the SDL/initialization owner after Vulkan is ready, before
@@ -227,7 +208,7 @@ static int run_game(int argc, char **argv) {
         try {
             installation = prepared_mount.get();
         } catch (const std::exception &error) {
-            std::fprintf(stderr, "[game-data] installed boot.elf read failed: %s\n", error.what());
+            std::fprintf(stderr, "[game-data] installed program read failed: %s\n", error.what());
             return 2;
         }
         if (!ps2::disc::publish_installation(std::move(installation))) {
@@ -435,11 +416,12 @@ static int run_game(int argc, char **argv) {
             std::fprintf(stderr, "[at1-text] startup state loading requires a new cold process; memory cards unchanged\n");
             return 2;
         }
-        retail_elf.reset();
-        if (!ps2::arm_installed_restart(std::move(boot_bytes), ps2::host::game_program)) {
+        if (!ps2::arm_installed_restart(*retail_elf, ps2::host::game_program)) {
             std::fputs("[ee] cannot bind the authenticated installed restart program\n", stderr);
             return 2;
         }
+        retail_elf.reset();
+        boot_bytes.reset();
         boot_mark("ee-boot");
         host_runner::Session session;
         session.trace_audio = trace_music;

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 from retail_test_inputs import private_path
 from artonelico_resources import decompress_lzr, read_elf_index
 from asset_registry import fp_tables
@@ -33,9 +34,9 @@ def test_retail_pipe_material(tmp_path):
     if data is None:
         pytest.skip('requires AT1_EFFECT_DATA or AT1_PRIVATE_ROOT')
     pack_path = data / 'assets/rpk/fpack/effect.fp'
-    if not pack_path.is_file() or not (data / 'boot.elf').is_file():
-        pytest.skip('requires the installed retail ELF and effect FP')
-    elf = (data / 'boot.elf').read_bytes()
+    if not pack_path.is_file():
+        pytest.skip('requires the installed retail effect FP')
+    elf = program_image.read_directory(data)
     pack, = (row for row in fp_tables(elf, read_elf_index(elf, ARCHIVE_BYTES), load_profile())
              if row[1].name == 'fpack/effect.fp')
     ordinal, root, _, _, members = pack

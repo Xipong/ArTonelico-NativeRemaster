@@ -1,4 +1,6 @@
 #include "at1_game_data_layout.hpp"
+#include "at1_program_image.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_sha256.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
@@ -47,6 +49,8 @@ namespace fs = std::filesystem;
 constexpr std::uint64_t sector_bytes = 2048, max_logical_bytes = 16ull << 30;
 constexpr std::size_t max_index_bytes = 1u << 20, max_extents = 4096;
 constexpr std::size_t max_segment_bytes = 255, max_segments = 18; // producer path limits
+constexpr std::string_view program_row = "boot.elf"; // logical layout name only
+constexpr char program_guest[] = "SLPS_256.04";
 
 [[noreturn]] void fail(const std::string &why) { throw std::runtime_error("AT1LAY01: " + why); }
 
@@ -114,7 +118,7 @@ public:
         enum class Source { layout, retail_catalog };
         explicit Admission(Source source = Source::layout) : source_(source) {}
     private:
-        // The authenticated boot catalog bounds its own set of distinct parents.
+        // The authenticated resource catalog bounds its own set of distinct parents.
         // A caller-supplied layout can name many more and keeps its transient cap.
         bool can_pin() const { return source_ == Source::retail_catalog || directories.size() < 32; }
         // A pinned parent needs only the directory/reparse attributes, not
@@ -437,7 +441,7 @@ std::string path_key(std::string_view name) {
 // Inverse of tools/build_component_data.py::_component_path. Admission is the
 // only host-to-guest mapping; consumers use the catalogue without rebuilding it.
 std::string guest_name(std::string_view path) {
-    if (path == "boot.elf") return "SLPS_256.04";
+    if (path == program_row) return program_guest;
     if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
     for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
                                      {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
@@ -473,12 +477,16 @@ struct Layout::State {
         std::uint64_t start, size;
         std::string name;
         std::array<std::uint8_t,32> declared_sha256{};
-        Handle file;
-        std::vector<char> last_sector;
+        Handle handle{invalid_handle};
+        ArchiveLease program{};
+        std::vector<char> last_sector{};
+        bool readable() const { return handle || program; }
         void read(std::uint64_t at, char *out, std::size_t bytes) const {
-            if (!file || at > size || bytes > size - at || (bytes && !out))
+            if (!readable() || at > size || bytes > size - at || (bytes && !out))
                 fail("read outside named component");
-            if (bytes) read_file(file, at, out, bytes);
+            if (!bytes) return;
+            if (handle) read_file(handle, at, out, bytes);
+            else std::memcpy(out, program->data() + at, bytes);
         }
     };
     std::vector<File> files;
@@ -638,7 +646,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         const auto open_row = [&](std::size_t i) -> State::File {
             const auto &row = rows[i];
             try {
-                State::File file{start_at(i), row.end - start_at(i), std::string(row.name), {}, Handle(invalid_handle), {}};
+                State::File file{start_at(i), row.end - start_at(i), std::string(row.name)};
                 // The index parser already validated every hex digit.
                 const auto nibble = [](char c) { return c <= '9' ? c-'0' : c-'a'+10; };
                 for (std::size_t n=0; n<file.declared_sha256.size(); ++n)
@@ -649,6 +657,25 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     const auto padding = root.file(fs::path(rows[i+1].name), nullptr, &admission);
                     file.last_sector.resize(tail);
                     read_file(padding, 0, file.last_sector.data(), tail);
+                }
+                if (row.name == program_row) {
+                    // Reconstruct once before publication. File and sector leases
+                    // retain these exact bytes, independent of later disk changes.
+                    auto program = ::at1::program_image::restore([&](std::string_view relative, std::size_t limit) {
+                        const auto part = root.file(fs::path(relative), nullptr, &admission);
+                        const auto size = file_size(part);
+                        if (size > limit) fail("program component exceeds limit: " + std::string(relative));
+                        std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
+                        read_file(part, 0, reinterpret_cast<char *>(data.data()), data.size());
+                        return data;
+                    });
+                    if (program.size() != file.size) fail("program size mismatch");
+                    const auto actual = ::at1::identity::sha256(program);
+                    if (actual != file.declared_sha256 ||
+                        ((candidate->retail_index || file.size == RetailElf::file_size) && actual != RetailElf::digest))
+                        fail("program SHA-256 mismatch");
+                    file.program = std::make_shared<const std::vector<std::uint8_t>>(std::move(program));
+                    return file;
                 }
                 if (row.name == installed_rpk::component_path) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
@@ -691,7 +718,8 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
                     const auto started = std::chrono::steady_clock::now();
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(
-                        root.file("boot.elf"), open, rpk_file_info, read_file, lanes
+                        root.file(::at1::program_image::resource_index_path, nullptr, &admission),
+                        open, rpk_file_info, read_file, lanes
 #ifdef _WIN32
                         , prepare
 #endif
@@ -720,7 +748,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     candidate->stream_bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
                     return file;
                 } else if (file_size(part) != row.end - start_at(i)) fail("component file size mismatch");
-                file.file = std::move(part);
+                file.handle = std::move(part);
                 return file;
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
@@ -743,7 +771,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             }
 #endif
             auto file = open_row(i++);
-            if (file.file) candidate->files.push_back(std::move(file));
+            if (file.readable()) candidate->files.push_back(std::move(file));
         }
         candidate->index_files();
         accepted = std::move(candidate);
@@ -794,6 +822,17 @@ std::optional<std::array<std::uint8_t,32>> Layout::component_declared_sha256(std
     (void)ordinal;
 #endif
     return std::nullopt;
+}
+
+Layout::ArchiveLease Layout::program_image() const {
+#if defined(_WIN32) || defined(__linux__)
+    const std::shared_lock lock(mutex_);
+    if (state_) {
+        if (const auto ordinal = state_->find_component(program_guest))
+            return state_->files[*ordinal].program;
+    }
+#endif
+    return {};
 }
 
 Layout::ArchiveLease Layout::named_resource(std::string_view name, std::size_t limit) const {
@@ -927,7 +966,7 @@ std::function<void(void *)> Layout::prepare_file_sectors(std::uint32_t sector, s
     const auto payload = std::min(size, file.size - relative);
     const auto tail = size - payload;
     if (tail > file.last_sector.size()) return {};
-    // The shared mount owns file, its open handle and the exact final sector.
+    // The shared mount owns the admitted source and the exact final sector.
     return [file = std::shared_ptr<const State::File>(state_, &file), relative, payload, tail](void *out) {
         if (!out) fail("missing destination for installed sector read");
         auto *dest = static_cast<char *>(out);

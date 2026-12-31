@@ -12,7 +12,7 @@ import artonelico_resources as ar
 import asset_registry as registry
 from asset_filesystem import directory_fd, regular_at
 from install_rpk_assets import ARCHIVE_BYTES, PHYSICAL_PATH
-from build_native_resources import PROFILE, ELF_SHA256, bound_elf, package_parts, sha
+from build_native_resources import PROFILE, ELF_SHA256, package_parts, sha
 from edit_native_resources import json_bytes, publish
 import resource_profile as rp
 
@@ -51,7 +51,7 @@ def encode(root_ordinal, root, table, selected, pack, decoded_limit):
 
 
 def snapshot(game_data):
-    boot = bound_elf(game_data / 'boot.elf').data
+    boot = rp.validate_elf(ar.read_installed_elf(game_data), PROFILE).data
     parent = directory_fd(game_data / PHYSICAL_PATH)
     try:
         roots = ar.read_retail_index(boot, ARCHIVE_BYTES)

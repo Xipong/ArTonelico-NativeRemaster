@@ -53,5 +53,5 @@ void unit_0003(Cpu &c, unsigned entry, unsigned) {
 }
 void unit_0001(Cpu &, unsigned, unsigned) { throw std::runtime_error("unexpected writer flush"); }
 ''' + author + retail_trig_slices(gen) + '}\n')
-    elf = Path(os.environ['AT1_EFFECT_DATA'])/'boot.elf'
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     run_geometry(tmp_path, elf, *assets[:3])

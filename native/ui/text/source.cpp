@@ -294,13 +294,14 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
     };
     require(next() && line=="AT1-CRYSTAL-HELP 1","crystal help header");
     std::vector<CrystalHelp> result;
-    std::bitset<crystal_count> seen;
+    const db::View database{elf,elf_bias};
+    std::bitset<db::crystals.count> seen;
     while(next()) {
         unsigned index{};
         const auto end_text=line.data()+line.size();
         const auto [separator,ec]=std::from_chars(line.data(),end_text,index);
         require(ec==std::errc{} && separator!=end_text && *separator==' ' &&
-                index<crystal_count && !seen.test(index),"crystal help row or duplicate ID");
+                index<db::crystals.count && !seen.test(index),"crystal help row or duplicate ID");
         const std::string_view text(separator+1,end_text);
         seen.set(index);
         std::u32string decoded;
@@ -321,11 +322,12 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
         }
         require(cells && lines<=3,"crystal help card overflow");
         target.push_back(0);
-        const auto source=word(elf,crystal_row(index)-elf_bias+64);
+        const auto source=db::crystals.row(database,index).value().description();
         // Some unrelated crystals share one description. A per-ID edit must
         // not silently change the other card through that pointer.
-        for(unsigned i=0;i<crystal_count;++i)
-            require(i==index || word(elf,crystal_row(i)-elf_bias+64)!=source,"shared crystal help slot");
+        for(unsigned i=0;i<db::crystals.count;++i)
+            require(i==index || db::crystals.row(database,i).value().description()!=source,
+                    "shared crystal help slot");
         require(RetailElf::contains_initialized(source,target.size()),"crystal help address");
         const auto slot=elf.subspan(source-elf_bias,RetailElf::initialized_size-(source-RetailElf::guest_base));
         const auto end=std::ranges::find(slot,0);
@@ -341,9 +343,10 @@ std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,con
 void present_crystal_help(std::span<const CrystalHelp> help,std::span<const std::uint8_t> elf,bool present) {
     if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
     for(const auto &[index,replacement]:help) {
-        const auto row=crystal_row(index);
-        const auto source=word(elf,row-elf_bias+64);
-        if(!equal(row,elf.subspan(row-elf_bias,68)) ||
+        const auto row=db::crystals.row({elf,elf_bias},index);
+        if(!row)continue;
+        const auto source=row->description();
+        if(!equal(row->address,elf.subspan(row->address-elf_bias,db::crystals.stride)) ||
            indexed_row(state.static_sources,source)!=state.targets.size())continue;
         const auto original=elf.subspan(source-elf_bias,replacement.size());
         const std::span<const std::uint8_t> localized=replacement;

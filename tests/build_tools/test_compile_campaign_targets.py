@@ -1,7 +1,6 @@
 """Source-only admission and preservation of the original text segment layout."""
 import json
 import os
-import shutil
 import subprocess
 import hashlib
 from pathlib import Path
@@ -14,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import compile_campaign_targets as kit
 import compile_native_text_overlay as story
 import compile_native_ui_text as ui
+import program_image
 
 STORY_ID = 'Event/2.evd:dialogue/5'
 UI_ID = 'SLPS_256.04:ui/cstr/0090c2b0'
@@ -49,8 +49,14 @@ def test_compile_rejects_invalid_targets_before_reading_game_data(tmp_path):
 
 def test_compile_reports_incomplete_install_without_publishing(tmp_path):
     installed = tmp_path / 'game-data'
-    installed.mkdir()
-    shutil.copyfile(ROOT / 'game-data/boot.elf', installed / 'boot.elf')
+    elf = (ROOT / 'game-data/boot.elf').read_bytes()
+    for relative, payload in program_image.split(elf).items():
+        path = installed / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    assert program_image.read_directory(installed) == elf
+    if sys.platform == 'linux':
+        assert kit.resources.read_installed_elf(installed) == elf
     result = compile_campaign(installed, ROOT / 'localization/ru-campaign', '--out', tmp_path)
     assert result.returncode == 2, result.stderr
     assert 'Traceback' not in result.stderr

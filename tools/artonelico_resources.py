@@ -401,13 +401,13 @@ class Source:
         if len(executables) != 1:
             raise FormatError("Expected exactly one serial-named ELF at source root")
         self.executable = executables[0]
-        elf = self.executable.read_bytes()
+        self.elf = self.executable.read_bytes()
         size = self.rpk.stat().st_size
         id_path = self.root / "RPK.ID"
         id_bytes = id_path.read_bytes() if id_path.is_file() and not elf_only else None
         expected = read_id(id_bytes, size) if id_bytes is not None else None
-        self.entries = read_elf_index(elf, size, expected)
-        self.binding = source_binding(self.executable.name, elf, file_digest(self.rpk), self.entries)
+        self.entries = read_elf_index(self.elf, size, expected)
+        self.binding = source_binding(self.executable.name, self.elf, file_digest(self.rpk), self.entries)
         self.id_sha256 = digest(id_bytes) if id_bytes is not None else None
 
     def read(self, entry: Entry) -> bytes:
@@ -451,30 +451,42 @@ class Source:
                 "excluded": ["ELF embedded strings", "image text", "font mapping", "VM opcode semantics"]}
 
 
+def read_installed_elf(root: Path) -> bytes:
+    """Restore via one no-follow directory handle. Callers authenticate the resulting bytes."""
+    from asset_filesystem import directory_fd, regular_at
+    from program_image import restore
+
+    game = directory_fd(root)
+    try:
+        def read(relative, limit):
+            with regular_at(game, relative) as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise FormatError(f"Oversized program component: {relative}")
+            return data
+
+        return restore(read)
+    finally:
+        os.close(game)
+
+
 class InstalledSource(Source):
     '''Use the verified named files from native PLAYER without extracting a disc.'''
 
     def __init__(self, root: Path):
         import install_rpk_assets as installed
-        from asset_filesystem import directory_fd, regular_at
 
         self.root = root.absolute()
-        self.executable = self.root / "boot.elf"
         self.asset_root = self.root / installed.PHYSICAL_PATH
-        game = directory_fd(self.root)
+        self.elf = read_installed_elf(self.root)
         try:
-            with regular_at(game, "boot.elf") as stream:
-                elf = stream.read(installed.ELF_BYTES + 1)
-        finally:
-            os.close(game)
-        try:
-            bank = installed.InstalledRpk(elf)
+            bank = installed.InstalledRpk(self.elf)
         except ValueError as exc:
-            raise FormatError("Installed boot.elf does not match the Japanese retail source") from exc
+            raise FormatError("Installed program does not match the Japanese retail source") from exc
         receipt = installed.validate_directory(self.asset_root, bank)
         self.entries = _retail_entries(bank)
         self.id_sha256 = None
-        self.binding = source_binding("SLPS_256.04", elf, receipt["archive_sha256"], self.entries)
+        self.binding = source_binding("SLPS_256.04", self.elf, receipt["archive_sha256"], self.entries)
         self.file_hashes = {item["path"]: item["sha256"] for item in receipt["files"]}
 
     def read(self, entry: Entry) -> bytes:
@@ -662,7 +674,7 @@ def main(argv=None) -> int:
         inputs.add_argument("--root", type=Path, help="Read-only extracted disc root")
         if name in ("catalog", "validate-overlay"):
             inputs.add_argument("--installed-game-data", type=Path,
-                                help="Native PLAYER game-data with boot.elf and assets/rpk (Linux/WSL)")
+                                help="Native PLAYER game-data with split program data and assets/rpk (Linux/WSL)")
         p.add_argument("--out", type=Path, required=True)
         p.add_argument("--elf-only", action="store_true", help="Discover index without RPK.ID")
         if name == "asset-catalog":
@@ -716,7 +728,7 @@ def main(argv=None) -> int:
             if parent is None:
                 raise FormatError("FP parent resource not found")
             pack = source.read(parent)
-            members = read_fp_index(source.executable.read_bytes(), args.table_offset, args.count, len(pack))
+            members = read_fp_index(source.elf, args.table_offset, args.count, len(pack))
             payloads = []
             for member in members:
                 payload = pack[member.offset:member.offset + member.size]

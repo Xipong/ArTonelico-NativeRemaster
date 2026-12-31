@@ -17,13 +17,13 @@ const RecipeEdge *recipe_edge(std::uint32_t pc) {
     return nullptr;
 }
 bool speaker_message(const RecipeEdge &e) {return e.pc==0x313c10 || e.pc==0x3151c8;}
-bool speaker_format(unsigned owner,unsigned format,unsigned slots) {
+bool speaker_format(unsigned owner,const Target &format,unsigned slots) {
     if(!span(owner,0x2f516))return false;
     const unsigned row=std::int16_t(ld16(owner+0x2f514))+1;
     // Both producers use the same nine-column table. Column zero names
     // the missing recipe, column seven adds the number actually made.
-    return row<recipe_missing.size() && format==(slots==1?recipe_missing:recipe_made)[row] &&
-        ld32(0x8bbfa8+36*row+(slots==1?0:28))==format;
+    const auto speaker=db::recipe_speakers.find(live_database(),row);
+    return speaker && row==format.recipe_speaker && (slots==1?speaker->missing():speaker->made())==format.source;
 }
 bool recipe_call_binding(const RecipeEdge &e) {
     if(ld32(e.pc)!=0x0c0f5a46 || ld32(e.pc+4)!=e.delay)return false;
@@ -65,7 +65,8 @@ Bytes recipe_quality(std::uint32_t pointer) {
     constexpr std::array<std::uint8_t,4> low{0x62,0x61,0x60,0x72}; // Ｃ, Ｂ, Ａ, Ｓ
     if(pointer<0xa5f940 || pointer>0xa5f958 || (pointer-0xa5f940)%8)return {};
     const auto i=(pointer-0xa5f940)/8;
-    if(ld32(0x8bc038+4*i)!=pointer || ld16(pointer)!=(low[i]*256+0x82) || ld8(pointer+2))return {};
+    const auto grade=db::recipe_grades.find(live_database(),i);
+    if(!grade || grade->text()!=pointer || ld16(pointer)!=(low[i]*256+0x82) || ld8(pointer+2))return {};
     return {0x82,low[i],0};
 }
 Bytes recipe_expand(const Bytes &format,std::span<const Bytes *const> slots,std::size_t limit,char spec='s') {
@@ -97,14 +98,21 @@ void capture_recipe_message(const Cpu &c,const RecipeEdge &e) {
     const auto mix=e.slots==3;
     if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70 ||
        c.r[31].w[0]!=e.pc+8 || !span(owner,offset+1) || source!=owner+offset || !span(sp,64) ||
-       recipe_slots(fmt)!=e.slots || !recipe_call_binding(e))return;
+       (!speaker_message(e) && recipe_slots(fmt)!=e.slots) || !recipe_call_binding(e))return;
     if((e.pc==0x314514 && fmt!=0xa5fa50) || (e.pc==0x315810 && fmt!=0xa5fbd8))return;
     if(heading && fmt!=0xa5fa78)return;
-    if(speaker_message(e) && (!speaker_format(owner,fmt,e.slots) || c.r[6].d[0]!=c.r[2].d[0]))return;
     const auto name_slot=e.slots<=2?0u:mix?1u:2u;
     const auto format=find_source(fmt),name=find_source(c.r[6+name_slot].w[0]);
     if(format==state.targets.size() || name==state.targets.size())return;
     const auto &t=state.targets[format],&n=state.targets[name];
+    if(speaker_message(e) && (!speaker_format(owner,t,e.slots) || c.r[6].d[0]!=c.r[2].d[0]))return;
+    if(e.pc==0x315810) {
+        // 3157f0 resolves the selected name, NOT necessarily the base item.
+        // Follow the returned variant field without repeating the recipe scan.
+        const auto selected=db::recipe_variant_at(live_database(),c.r[15].w[0]+8);
+        if(selected && (selected->recipe.product()!=std::int16_t(ld16(owner+0x2f08a)) ||
+                        selected->recipe.variant_name(selected->number)!=n.source))return;
+    }
     if(t.external || t.format!=e.slots || n.external || n.format || !n.controls.empty() ||
        !recipe_plain_name(n.original) || !recipe_plain_name(n.target))return;
     std::array<const Bytes *,4> args{};
@@ -155,17 +163,17 @@ bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
 // 2c58fc uses a formatted category only for consumables. Follow the
 // original subtype dispatch tables to reject a stale card after scrolling.
 static unsigned item_category_operand(unsigned id) {
-    if(id<119 || id>=191 || ld16(0x896e4a)!=119 || ld16(0x896e4c)!=191 ||
-       ld16(0x896e6a)!=5 || ld32(0xa3c044)!=0x2d86f4)return 0;
-    const auto record=0x70f0a6+(id-119)*64;
-    switch(ld16(record+16)) {
+    const auto database=live_database();
+    const auto item=db::usable_items.find(database,id);
+    if(!item || !db::usable_family_matches(database) || ld32(0xa3c044)!=0x2d86f4)return 0;
+    switch(item->category()) {
     case 0:return 0xa794c0; // recovery
     case 2:return 0xa2d178; // field
     case 3:return 0xa794d0; // cards
     case 1:break;
     default:return 0;
     }
-    const auto subtype=ld16(record+18),effect=ld16(record);
+    const auto subtype=item->subtype(),effect=item->effect();
     if(subtype>=10)return 0;
     switch(ld32(0xa2d184+4*subtype)) {
     case 0x2c59c8:return 0xa2d158;
@@ -378,7 +386,7 @@ std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru
     const auto owner=ld64(sp+160),actor=ld64(sp+72),level=ld64(sp+152);
     if(owner>=kRamSize || !span(unsigned(owner),58657+234) || source!=owner+58657 ||
        ld64(sp+128)!=owner || ld32(owner+8)!=owner || ld16(owner)!=11 ||
-       ld32(owner+32+11*4)!=0x308c90 || actor>=8 || level>100)return none;
+       ld32(owner+32+11*4)!=0x308c90 || actor>=db::actor_names.count || level>100)return none;
     const unsigned skills=0xd03c70+228*unsigned(actor)+88;
     if(ld64(sp+168)!=skills)return none;
 
@@ -392,7 +400,10 @@ std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru
            (!slots && !t.controls.empty()))return nullptr;
         return &t;
     };
-    const auto *person=lookup(ld32(0x6f2028+4*unsigned(actor)),0);
+    const auto database=live_database();
+    const auto actor_name=db::actor_names.find(database,unsigned(actor));
+    if(!actor_name)return none;
+    const auto *person=lookup(actor_name->text(),0);
     const auto *message=lookup(learned_skills,2);
     if(!person || !message)return none;
     Bytes original,list;
@@ -400,11 +411,12 @@ std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru
         const auto id=ld16(slot);
         const auto record=ld32(slot+4);
         if(!record || (id&0x8000) || ld8(slot+8))continue;
-        if(id>=309 || record!=0x6e64a0+24u*id)return none;
-        if(std::int16_t(ld16(record+8))>int(level))continue;
-        const auto alternate=ld32(record+4);
+        const auto skill=db::skills.find(database,id);
+        if(!skill || record!=skill->address)return none;
+        if(skill->level()>int(level))continue;
+        const auto alternate=skill->alternate_name();
         if(!span(alternate,1))return none;
-        const auto *name=lookup(ld8(alternate)?alternate:ld32(record),0);
+        const auto *name=lookup(ld8(alternate)?alternate:skill->name(),0);
         const bool first=original.empty();
         const auto *format=lookup(first?first_skill:next_skill,first?1:2);
         if(!format || !name)return none;
@@ -435,7 +447,7 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
            ld64(sp+168)!=0x13cca4 || ld64(sp+208)!=pending.retire ||
            ld64(sp+32)!=owner+0x2eb50 || ld32(owner+0x2eb64)!=source ||
            ld16(owner)!=10 || ld32(owner+8)!=owner || ld32(owner+32+10*4)!=0x315968 ||
-           !speaker_format(owner,state.targets[pending.format].source,edge.slots))return state.targets.size();
+           !speaker_format(owner,state.targets[pending.format],edge.slots))return state.targets.size();
     } else if(pending.retire==0x314544) {
         if(sp+128!=pending.sp || ld64(sp+40)!=owner || ld64(sp+104)!=0x13f3d8 ||
            ld64(sp+112)!=pending.retire)return state.targets.size();
@@ -543,7 +555,7 @@ bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
     if(!span(sp,48) || c.r[31].w[0]!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
        ld32(0x2d92cc)!=0x27bdffd0 || c.r[4].w[0]!=sp+304)return false;
     const auto item=c.r[17].w[0];
-    if(item>=925)return false;
+    if(item>=db::money_id)return false;
     if(ld64(sp+32)==0x2db0b0 && ld32(0x2db0a8)==0x0c0b64b3) {
         p={};p.cpu=&c;p.sp=sp+48;p.dest=p.sp;p.show=0x2db10c;p.item=item;
     } else if(ld64(sp+32)!=0x19bee0 || ld32(0x19bed8)!=0x0c0b64b3 ||
@@ -552,11 +564,11 @@ bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
     if(crystal) {
         constexpr std::string_view hex="0123456789ABCDEF";
         const auto id=c.r[6].w[0];
-        if(item<226 || item>=226+crystal_count || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
+        const auto row=db::crystals.find(live_database(),item);
+        if(!row || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
            !equal(fmt,Bytes{'I','M','%','0','2','X','%','s',0}))return false;
-        const auto row=crystal_row(item-226);
-        const auto group=ld16(row+12),rank=ld16(row+6);
-        if(group>3 || !rank || rank>4 || id!=9u+4u*group+rank || c.r[7].w[0]!=ld32(row))return false;
+        const auto group=row->slot(),rank=row->rank();
+        if(group>3 || !rank || rank>4 || id!=9u+4u*group+rank || c.r[7].w[0]!=row->name())return false;
         p.badge={'I','M',std::uint8_t(hex[id/16]),std::uint8_t(hex[id%16])};
     } else {
         constexpr std::string_view codes[]={"1D","1A","","1B","1C","1E","1F","20","21"};
@@ -582,8 +594,8 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         p={};
         const auto route=std::find_if(std::begin(pickup_routes),std::end(pickup_routes),[&](auto &r){return r.make==ra;});
         if(route==std::end(pickup_routes) || !pickup_route_binding(*route) || sp<0x100000+624 ||
-           !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>925 ||
-           !a1 || a1>(a0==925?0x7fffffffu:99u) || ld32(pc)!=0x27bdfdc0)return;
+           !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>db::money_id ||
+           !a1 || a1>(a0==db::money_id?0x7fffffffu:99u) || ld32(pc)!=0x27bdfdc0)return;
         p.cpu=&c;p.sp=sp;p.show=route->success.resume;p.full_show=route->full.resume;
         p.dest=c.r[6].w[0];p.item=a0;p.quantity=a1;
         return;
@@ -599,8 +611,9 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         if(!span(sp,432) || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
            a0!=sp+176 || a1!=pickup_topic ||
            ld32(pc+4)!=0x8de70018 || row<0x7361b0 || row>=0x7361b0+254*28 ||
-           (row-0x7361b0)%28 || ld32(row+24)!=c.r[7].w[0] || ld16(row)>=8 ||
-           ld32(0x6f2028+4*ld16(row))!=c.r[6].w[0] || ld32(0x1beb14)!=0x0c066ff5)return;
+           (row-0x7361b0)%28 || ld32(row+24)!=c.r[7].w[0])return;
+        const auto speaker=db::actor_names.find(live_database(),ld16(row));
+        if(!speaker || speaker->text()!=c.r[6].w[0] || ld32(0x1beb14)!=0x0c066ff5)return;
         p.cpu=&c;p.sp=sp;p.dest=a0;p.show=0x1beb1c;
         p.speaker=c.r[6].w[0];p.name=c.r[7].w[0];
     }
@@ -608,7 +621,7 @@ void pickup_observe(const Cpu &c,unsigned pc) {
     if(pc==0x19bef8) {
         // Retail expands %d, then 130934 converts it to fullwidth digits.
         // Match that final copy before allowing the popup to use its layout.
-        if(p.item!=925 || sp+576!=p.sp || a0!=sp || a1!=pickup_money || ra!=pc+8 ||
+        if(p.item!=db::money_id || sp+576!=p.sp || a0!=sp || a1!=pickup_money || ra!=pc+8 ||
            c.r[6].w[0]!=p.quantity || ld32(pc)!=0x0c0f5a46 || ld32(pc+4)!=0x0220302d ||
            ld32(0x19bf04)!=0x0c04c24d)return;
         const auto f=find_source(a1);
@@ -806,9 +819,9 @@ bool begin_song_description(const Cpu &c,std::uint32_t o) {
     if(owner64>=kRamSize || !span(unsigned(owner64),2256))return false;
     const auto owner=unsigned(owner64),selection=ld32(owner+2188);
     if(!span(selection,6))return false;
-    const auto song=ld16(selection+4);
-    if(song>=105)return false;
-    const auto src=ld32(0x70b118+144*song+132);const auto row=find_source(src);
+    const auto song=db::songs.find(live_database(),ld16(selection+4));
+    if(!song)return false;
+    const auto src=song->description();const auto row=find_source(src);
     if(row==state.targets.size())return false;
     const auto &target=state.targets[row];
     if(target.external || target.format || !target.controls.empty() || !recipe_plain_name(target.original) ||
@@ -830,8 +843,7 @@ bool begin_song_description(const Cpu &c,std::uint32_t o) {
 }
 
 bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
-    constexpr unsigned widget=0x4a4788,name_table=0x6f2620,enemy_count=171;
-    constexpr unsigned suffix_table=0x8bc0b0,suffix_base=0xa79b60;
+    constexpr unsigned widget=0x4a4788,suffix_base=0xa79b60;
     constexpr unsigned result_count=432,row_base=96,row_size=96,name_offset=12,name_capacity=23;
     const auto sp=c.r[29].w[0];
     if(state.mode!=at1_text::Mode::present || !state.proportional ||
@@ -847,18 +859,20 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
     const auto result=std::uint32_t(owner)+row_base+row_size*unsigned(index);
     const auto source=result+name_offset;
     if(result+row_size>kRamSize || ld32(widget+24)!=source || ld32(o)!=source)return false;
-    const auto enemy=ld16(result+8);
+    const auto database=live_database();
+    const auto enemy=db::enemies.find(database,ld16(result+8));
     // The retail producer sign-extends the variant at 323b48 and loads
     // table[variant+1] in the formatter's delay slot at 323b6c. A single
     // enemy stores -1; variants 0 through 3 are the letters A through D.
     const auto suffix_index=unsigned(std::int16_t(ld16(result+10))+1);
-    if(enemy>=enemy_count || suffix_index>=5)return false;
-    const auto suffix=ld32(suffix_table+4*suffix_index);
+    const auto variant=db::enemy_suffixes.find(database,suffix_index);
+    if(!enemy || !variant)return false;
+    const auto suffix=variant->text();
     if(suffix!=suffix_base+8*suffix_index)return false;
     const auto suffix_size=suffix_index?2u:0u;
     if((suffix_index && (ld8(suffix)!=0x82 || ld8(suffix+1)!=0x5f+suffix_index)) || ld8(suffix+suffix_size))return false;
 
-    const auto row=find_source(ld32(name_table+64*enemy));
+    const auto row=find_source(enemy->name());
     if(row==state.targets.size())return false;
     const auto &name=state.targets[row];
     const auto *suffix_bytes=ram_access_range(suffix,suffix_size+1);

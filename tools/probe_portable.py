@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import time
 import zipfile
+import program_image
+from at1_iso_root import ELF_SHA256
 from compare_frame_timing import load as load_frame_timing
 from summarize_pc_scene_audit import interval as scene_interval, summarize as summarize_scene_audit
 from windows_toolchain import powershell_command, winpath
@@ -53,13 +55,16 @@ def launcher_dry_run(launcher: Path, argv: list[str]) -> subprocess.CompletedPro
 
 def boot_source(root: Path, game_data: Path | None = None) -> Path:
     source = game_data if game_data is not None else root / 'game-data'
-    if source.is_symlink() or not source.is_dir():
+    if source.is_symlink() or (hasattr(source, 'is_junction') and source.is_junction()) or not source.is_dir():
         raise ValueError('bundled game-data directory required; no ISO fallback')
-    for name in ('boot.elf', 'disc.at1layout', 'manifest.json'):
+    source = source.resolve(strict=True)
+    # Check every installed bank, including its parent directories. The native
+    # dry run authenticates their reconstructed contents before any game launch.
+    for name in (*program_image.PATHS, 'disc.at1layout', 'manifest.json'):
         path = source / name
-        if path.is_symlink() or not path.is_file():
+        if not path.is_file() or path.resolve(strict=True) != path:
             raise ValueError('game-data requires real ' + name)
-    return source.resolve(strict=True)
+    return source
 
 
 def source_plan_matches(plan: dict) -> bool:
@@ -76,10 +81,10 @@ def _windows_path(value: str) -> str:
 
 
 def planned_files_match(plan: dict, source: str) -> bool:
-    return source_plan_matches(plan) and all(
+    return source_plan_matches(plan) and plan.get('elf_sha256') == ELF_SHA256 and all(
         isinstance(plan.get(key), str) and
         _windows_path(plan[key]) == _windows_path(ntpath.join(source, name))
-        for key, name in [('boot_elf', 'boot.elf'), ('disc_layout', 'disc.at1layout')])
+        for key, name in [('program_image', program_image.MEMORY), ('disc_layout', 'disc.at1layout')])
 
 
 def mounted_from(text: str, source: str) -> bool:
@@ -122,7 +127,7 @@ def read_qa_card(archive_path: Path) -> bytes:
 def read_native_log(data: Path, private: dict, public: dict) -> str:
     log_name = public.get('log')
     if log_name:
-        actual = Path(subprocess.check_output(['wslpath', '-u', log_name], text=True).strip())
+        actual = Path(log_name) if os.name == 'nt' else Path(subprocess.check_output(['wslpath', '-u', log_name], text=True).strip())
     elif type(private.get('pid')) is int and private['pid'] > 0:
         # Fatal exits may never return the public JSON. The private launcher has
         # the exact owned PID, and this user-data directory started empty.
@@ -549,6 +554,7 @@ def main() -> int:
               'audio_output': {'requested': 'normal' if a.real_audio else 'dummy', 'driver': audio_driver},
               'public_entrypoint': launcher.name, 'single_process_entry': True,
               'boot_source': {'kind': 'game-data', 'path': str(source),
+                              'program_image': plan['program_image'], 'elf_sha256': plan['elf_sha256'],
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': 'native', 'language': expected_language,
               'route': route, 'adapter': adapter,

@@ -83,12 +83,15 @@ def retail():
 
 @pytest.fixture(scope='module')
 def skill_offsets():
-    runtime = (PROJECT / 'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
-    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
-    offsets = [int(value, 16) for value in re.findall(r'0x[0-9a-f]+', roster)]
-    assert len(offsets) == 35 and offsets == sorted(set(offsets))
-    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
-    return offsets
+    # Independent baseline, also usable for editorial tests without game data.
+    # The runtime derives this roster from the skill records instead.
+    return [
+        0x8a3568, 0x8a35b0, 0x8a3600, 0x8a3650, 0x8a36b0, 0x8a3700, 0x8a3758,
+        0x8a37b8, 0x8a3808, 0x8a3850, 0x8a38a8, 0x8a3900, 0x8a3958, 0x8a3998,
+        0x8a39d8, 0x8a3a30, 0x8a3a88, 0x8a3ad8, 0x8a3b30, 0x8a3b98, 0x8a3bf8,
+        0x8a3c50, 0x8a3ca8, 0x8a3cf8, 0x8a3d50, 0x8a3da8, 0x8a3e00, 0x8a3e50,
+        0x8a3e98, 0x8a3ed0, 0x8a3f18, 0x8a3f58, 0x8a3fb0, 0x8a4008, 0x8a4058,
+    ]
 
 
 def compiled_rows(authored, data, offsets):
@@ -482,6 +485,15 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
     # initializer sets 9 columns and a 6 px gap, independently of the text.
     assert read(0x1cf51c, '<I') == (0x0c0ca804,)
     assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
+    # The five sets of nine slots share an empty placeholder. Only the 35
+    # populated +20 pointers belong to the description profile; never +0/+4.
+    descriptions = []
+    for index in range(264, 309):
+        title, alternate, body = read(0x6e64a0 + index * 24, '<II12xI')
+        if data[body - 0xff000]:
+            assert body not in (title, alternate)
+            descriptions.append(body - 0xff000)
+    assert descriptions == skill_offsets
     assert read(0x32a098, '<I') == (0xae020198,)
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)

@@ -41,7 +41,7 @@ TEXT_NATIVE_SOURCES = native('at1_retail_elf.hpp', 'at1_text_bootstrap.hpp', 'at
                  'at1_text_overlay.cpp', 'at1_text_flow.hpp', 'at1_dialogue_review.hpp')
 
 UI_TEXT_NATIVE_SOURCES = native(
-    'at1_ui_text.hpp', 'at1_ui_text.cpp',
+    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_database.hpp',
     'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
     'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
     'ui/text/dialogue.cpp', 'ui/text/state.cpp',
@@ -248,6 +248,7 @@ ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = native(
+    'at1_program_image.hpp',
     'at1_installed_rpk.hpp', 'at1_installed_file_source.hpp', 'at1_relative_file_win32.hpp',
     'at1_installed_stream.hpp', 'at1_game_data_layout.hpp', 'at1_game_data_layout.cpp',
 )
