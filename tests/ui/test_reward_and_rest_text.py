@@ -107,14 +107,18 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
     runtime = ROOT / 'upstream/runtime/runtime'
+    # COFF keeps the input hooks referenced by the generated units and
+    # the Win32 font backend imports GDI even for a headless fixture.
+    win_sources = (native / 'at1_input_prompts.cpp',) if os.name == 'nt' else ()
+    win_libs = ('-lgdi32',) if os.name == 'nt' else ()
     NativeProgram((Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
-                   *ui_text_sources(ROOT), *written, stub,
+                   *ui_text_sources(ROOT), *written, stub, *win_sources,
                    native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
                    native / 'at1_name_text.cpp', runtime.parent / 'core/runtime/src/ipu/ipu.cpp',
                    runtime.parent / 'core/runtime/src/ipu/idct.cpp'),
                   includes=(generated, native, runtime / 'include', runtime / 'src'),
                   flags=('-O0', '-w', '-ffunction-sections', '-fdata-sections'),
-                  link=('-Wl,--gc-sections',), timeout=120).build(binary, jobs=3)
+                  link=('-Wl,--gc-sections', *win_libs), timeout=120).build(binary, jobs=3)
     run = [binary, elf, package]
     if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
         run.append(inputs)

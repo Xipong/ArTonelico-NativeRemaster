@@ -137,15 +137,19 @@ int main(int argc,char **argv) {try {
                     }
                     const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
                     const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                    const auto height=(b>>16)-(a>>16);
+                    const bool fixed_face=!jp && (list || centered || painter==0x319f04 || (w>=0x422010 && w<=0x422250));
+                    if(fixed_face) {
+                        check(height==16*16 && cell>=9*16 && cell<=height && (a>>16)==y+ld16(w+6)*16+16,
+                              "caption height or baseline changed between rows");
+                        if(glyphs==1 && list)check((a&65535)==x+ld16(w+4)*16,"list indent drift");
+                    }
                     if(!jp && (painter==0x2c6dd4 || painter==0x2c65ac)) {
                         const unsigned left=w==0x436b90?186:ld16(w+4);
                         check((a&65535)>=x+left*16 && (b&65535)<=x+limit*16 &&
-                              (b>>16)-(a>>16)==(list?cell:stock_cell) && cell>=9*16 && cell<=stock_cell,
+                              height==(list?16*16:stock_cell) && cell>=9*16 && cell<=stock_cell,
                               "collection title or naming field escaped its column");
-                    } else check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
-                    if(!jp && (centered || list))
-                        check((a>>16)==y+ld16(w+6)*16+(stock_cell-cell)/2 && cell<=16*16,
-                              "caption not centered in its original row");
+                    } else if(!fixed_face)check(cell==height && cell<=stock_cell && cell>=9*16,"item label square cell");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
                     if(!jp && centered)check((a&65535)>=x+19*16 && (b&65535)<=x+limit*16,
                         "synthesis heading escaped its plate");

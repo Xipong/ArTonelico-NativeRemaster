@@ -209,7 +209,8 @@ void begin_flow_scope(const Scope &scope);
 bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 bool begin_song_description(const Cpu &c,std::uint32_t o);
-unsigned caption_tier(unsigned maximum);
+// Text rows use guest sixteenths. Keep the cap line independent of width.
+inline constexpr unsigned caption_height=16*16;
 void center_caption_height(Scope &s,unsigned height);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);

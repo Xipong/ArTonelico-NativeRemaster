@@ -988,7 +988,7 @@ void song_descriptions() {
                 } else joined.push_back(0);
                 check(joined==entry.target,"song description lost bytes at the row boundary");
                 if(song_cell==16*16)++normal;
-                if(song_cell==12*16)++smallest;
+                if(song_cell<14*16)++smallest;
             }
             auto desired=glyphs(expected);std::erase(desired,translated_glyph_cp932(U' '));
             std::erase(drawn,translated_glyph_cp932(U' '));
@@ -1027,11 +1027,11 @@ void record_glyph(Cpu &c) {
             const auto o=c.r[17].w[0],x=ld32(o+8),y=ld32(o+12),pen=ld32(c.r[16].w[0]+16);
             const unsigned cell=ld16(o+22);
             if(!song_cell)song_cell=cell;
-            check(song_rows<2 && song_cell==cell && ld16(o+24)==cell &&
-                  (cell==16*16 || cell==14*16 || cell==12*16),"song description not in shared square styles");
+            check(song_rows<2 && song_cell==cell && ld16(o+24)==16*16 &&
+                  cell>=12*16 && cell<=16*16,"song width or common height changed");
             if(song_text[song_rows].empty())song_text[song_rows]=ui::state.composed_draw.target;
             const auto y0=(1824+60+55+24*song_rows)*16u;
-            check(x==(1728+40+12)*16 && y==y0+(18*16-cell)/2 && pen>=x && pen-x+cell<=(song_rows?282u:190u)*16,
+            check(x==(1728+40+12)*16 && y==y0+16 && pen>=x && pen-x+cell<=(song_rows?282u:190u)*16,
                   "song description crossed TOTAL or the right panel inset");
         }
         drawn.push_back(256u*ld8(current)+ld8(current+1));

@@ -743,11 +743,11 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
         }
     }
     if(shared_cell) {
-        // The two left-aligned song rows share one square cell. Their
-        // descriptors own the 24px pitch, not the height of the glyphs.
+        // The two left-aligned song rows share one width. The descriptors
+        // own the 24px pitch; the text keeps the common caption height.
         if(shared_cell>cell || ld16(o+24)!=cell || max_width || !original.empty())return false;
         if(shared_cell!=cell) {
-            if(ld32(o+12)>UINT32_MAX-(cell-shared_cell)/2)return false;
+            if(cell<caption_height || ld32(o+12)>UINT32_MAX-(cell-caption_height)/2)return false;
             scope.caption_cell=cell;
             scope.caption_anchor=ld32(o+8);
             cell=shared_cell;
@@ -760,7 +760,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     // Center Type 16 captions with the fitted cell. Retain the original
     // cell in the scope so the stock epilogue restores both cell and anchor.
     if(scope.caption_cell)st16(o+22,cell);
-    if(shared_cell && scope.caption_cell)center_caption_height(state.scopes.back(),cell);
+    if(shared_cell && scope.caption_cell)center_caption_height(state.scopes.back(),caption_height);
     if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
@@ -787,7 +787,7 @@ SongDescriptionRows song_description_rows(const Target &target,unsigned cell,uns
     std::array<unsigned,256> advances{};
     for(std::size_t i=0;i<n;++i)advances[i+1]=advances[i]+(*tokens)[i].advance;
     const auto units=[&](std::size_t lo,std::size_t hi) {return lo==hi?0u:24+advances[hi-1]-advances[lo];};
-    const auto normal=caption_tier(cell);
+    const auto normal=std::min(cell,caption_height);
     if(units(0,n)*normal<=upper*24)return {{target.target,Bytes{0}},normal};
     // Rank whole phrases by the tighter of the two rails. Compare uncapped
     // sizes to balance the rows even when several breaks fit the same tier.
@@ -806,7 +806,7 @@ SongDescriptionRows song_description_rows(const Target &target,unsigned cell,uns
     if(!best)return {};
     Bytes left(target.target.begin(),target.target.begin()+2*split);left.push_back(0);
     Bytes right(target.target.begin()+2*split,target.target.end());
-    return {{std::move(left),std::move(right)},caption_tier(std::min(cell,best))};
+    return {{std::move(left),std::move(right)},std::min(normal,best)};
 }
 
 bool begin_song_description(const Cpu &c,std::uint32_t o) {

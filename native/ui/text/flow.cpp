@@ -192,10 +192,8 @@ unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
 
 // Leave the row pitch and centre line to the original widget. The choice
 // of face belongs to the column, not to the current numeric value.
-constexpr unsigned caption_cells[]={16*16,14*16,12*16,11*16,10*16,9*16};
-constexpr unsigned list_cell=caption_cells[0];
 constexpr flow::Box list_row(unsigned width) {
-    return {width,18*16,list_cell,list_cell,18*16-list_cell};
+    return {width,18*16,caption_height,caption_height,18*16-caption_height};
 }
 
 // Type-15 defaults to 100 columns for a single line, regardless of the
@@ -455,9 +453,22 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         if(skill)complete=flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
         });
-        else if(detail_card && rows==1 && box.cell_x==list_cell && box.cell_y==list_cell) {
-            complete=false;
-            for(unsigned cell:caption_cells)if(at_size(cell)){complete=true;break;}
+        else if(detail_card && rows==1 && box.height==18*16 && box.cell_x==caption_height && box.cell_y==caption_height) {
+            // Only condense the run if needed. Measure the actual final
+            // ink, keep the full height and stop at the old 9px width floor.
+            // The chosen metrics are cached with the layout, not per draw.
+            complete=flow::fit_box(box,measured,fit);
+            if(!complete) {
+                auto narrow=box;
+                unsigned lo=9*16,hi=box.cell_x-1;
+                while(lo<=hi) {
+                    narrow.cell_x=(lo+hi)/2;
+                    if(flow::fit_box(narrow,measured,fit)) {
+                        complete=true;
+                        lo=narrow.cell_x+1;
+                    } else hi=narrow.cell_x-1;
+                }
+            }
         }
         else if(detail_card && rows==4)complete=flow::fit_box(box,measured,fit);
         else if(static_plain && fixed_rows==items_card_rows)
@@ -596,12 +607,6 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
     return true;
 }
 
-// Pick a shared tier rather than stretching every caption to fill its box.
-unsigned caption_tier(unsigned maximum) {
-    for(unsigned cell:caption_cells)if(maximum>=cell)return cell;
-    return maximum;
-}
-
 void center_caption_height(Scope &s,unsigned height) {
     const auto o=s.object;
     s.caption_height=ld16(o+24);
@@ -665,10 +670,10 @@ bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
     }
     const auto units=caption_width(t,24,true);
     if(!units)return false;
-    const unsigned cell=row?caption_tier(available*24/units):std::min<unsigned>(ld16(o+22),available*24/units);
+    const unsigned cell=std::min<unsigned>(row?caption_height:ld16(o+22),available*24/units);
     if(!cell || (left==ld16(w+4) && cell==ld16(o+22)))return false;
     s.caption_anchor=ld32(o+8);s.caption_cell=ld16(o+22);
-    if(row)center_caption_height(s,cell);
+    if(row)center_caption_height(s,caption_height);
     st32(o+8,c.r[22].w[0]+left*16);st16(o+22,cell);
     return true;
 }
@@ -715,7 +720,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
         const unsigned available=(ld32(plate+16)-8)*16;
         const auto units=caption_width(t,24,true);
         if(!units)return false;
-        fitted=caption_tier(available*24/units);
+        fitted=std::min(caption_height,available*24/units);
         if(fitted<9*16)return false;
         width=caption_width(t,fitted,true);
     }
@@ -724,7 +729,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     s.caption_anchor=anchor;
     if(!s.caption_cell)s.caption_cell=cell;
     if(fitted!=cell) {
-        center_caption_height(s,fitted);
+        center_caption_height(s,caption_height);
         st16(o+22,fitted);
     }
     st32(o+8,unsigned(anchor+stock/2-width/2));
