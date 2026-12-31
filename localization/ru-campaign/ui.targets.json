@@ -9609,7 +9609,7 @@
     "SLPS_256.04:ui/cstr/00960ec0": {"source_sha256": "d16154912fd3e411ea812de6f1407625b93b13a369c0e9a7b7ed6f99f7a973a9", "parts": ["(пусто)"]},
     "SLPS_256.04:ui/cstr/009622c0": {"source_sha256": "83468cebb33c54817a95f3d28b6aeb644b7b6e032adc11620f2a7ade467d786c", "parts": ["Автонавык"]},
     "SLPS_256.04:ui/cstr/009622d0": {"source_sha256": "253651b0c72b73291c6d4f557c197ec5a6daf59ae2f8c9700bc06623bc1b5bf3", "parts": ["Лечение"]},
-    "SLPS_256.04:ui/cstr/009622e0": {"source_sha256": "70a69d953e81b6255e560574dbfa9bdfaa084a9208ad7175d6aa5dacfb4d9d16", "parts": ["Расход HP"]},
+    "SLPS_256.04:ui/cstr/009622e0": {"source_sha256": "70a69d953e81b6255e560574dbfa9bdfaa084a9208ad7175d6aa5dacfb4d9d16", "parts": ["Цена HP"]},
     "SLPS_256.04:ui/cstr/008a50a0": {"source_sha256": "8540327db2af830232ffbf20f86ec9a74df3f92932c9964c3a572ac44975ace0", "parts": ["Пом"]},
     "SLPS_256.04:ui/cstr/008b41f8": {"source_sha256": "8540327db2af830232ffbf20f86ec9a74df3f92932c9964c3a572ac44975ace0", "parts": ["Пом"]},
     "SLPS_256.04:ui/cstr/008b4200": {"source_sha256": "cf30a3b4ddb11a363cdac00de89aa2a36f0cf1387f43b18534f7d91ddeb98896", "parts": ["Каштановый пом"]},
