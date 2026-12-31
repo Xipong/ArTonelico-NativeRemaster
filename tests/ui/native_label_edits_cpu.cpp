@@ -381,9 +381,18 @@ int main() {try {
     std::filesystem::remove("native-labels.at1text");
     write("AT1-NATIVE-LABELS-1\nfield.4=A\n");
     std::filesystem::rename("native-labels.at1text","source.at1text");
-    std::filesystem::create_symlink("source.at1text","native-labels.at1text");
-    labels::prepare_label_font();run();
-    check(drawn==U"試","profile label loader followed symlink");
+    std::error_code link_error;
+    std::filesystem::create_symlink("source.at1text","native-labels.at1text",link_error);
+#ifdef _WIN32
+    if(link_error.value()==1314) // ERROR_PRIVILEGE_NOT_HELD without Developer Mode
+        std::cerr<<"SKIP label symlink rejection: no symlink privilege\n";
+    else
+#endif
+    {
+        if(link_error)throw std::system_error(link_error);
+        labels::prepare_label_font();run();
+        check(drawn==U"試","profile label loader followed symlink");
+    }
     {
         // Feed the generated label dispatcher the localized action route it
         // takes before the generic menu-label painter.
@@ -543,12 +552,16 @@ int main() {try {
             labels::state.crafting_heading=witness;
             st32(plate+16,284);
             check(labels::begin_crafting_heading(c,object),"authenticated crafting heading refused");
-            // Retail begins at anchor-3*cell/2; native measures 2*cell
-            // because the first two advances are half a cell each.
-            check(ld32(object+8)==anchor+cell/2,"composed heading lost the stock center when glyph advances narrowed");
+            // Retail subtracts half of three fitted cells. Two half-cell
+            // advances and the last quad occupy exactly two fitted cells.
+            constexpr unsigned face=16*16;
+            check(ld16(object+22)==face && ld16(object+24)==face,
+                  "crafting heading did not use the square panel face");
+            const auto left=ld32(object+8)-3*face/2;
+            check(left+face==anchor,"composed heading lost the stock center when glyph advances narrowed");
             c.r[16].d[0]=object;c.r[29].d[0]=sp-2160;
             labels::end(c,0x1324fc);
-            check(ld32(object+8)==anchor && ld16(object+22)==cell && ld32(object)==source &&
+            check(ld32(object+8)==anchor && ld16(object+22)==cell && ld16(object+24)==cell && ld32(object)==source &&
                   labels::equal(source,jp) && labels::state.composed_saved.empty(),
                   "composed heading did not restore the authored center, cell and source");
         }
