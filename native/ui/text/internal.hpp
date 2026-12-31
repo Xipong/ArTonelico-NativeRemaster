@@ -51,6 +51,7 @@ struct Scope {
     bool composed_heading{};
     std::uint32_t caption_anchor{};
     std::uint16_t caption_cell{};
+    std::uint16_t caption_height{};
     unsigned help_page=~0u;
     std::uint8_t help_columns{};
     std::uint16_t help_cell{},help_gap{};

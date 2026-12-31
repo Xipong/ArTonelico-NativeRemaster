@@ -83,7 +83,7 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==810,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==811,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
@@ -113,12 +113,13 @@ int main(int argc,char **argv) {try {
                 st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?(painter==0x2c6dd4?painter:0x31ae04):0);
                 c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
                 const auto before=ui::stats.draws;
-                c.r[31].d[0]=caller;c.pc=0x117164;
+                const bool centered=ld32(w+12)==16;
+                c.r[31].d[0]=caller;c.pc=centered?0x11724c:0x117164;
                 for(unsigned i=0;i<10000 && c.pc!=caller;++i) {
                     c.pc&=~kUnwind;ps2::dispatch(c,0,0);
                 }
                 const auto o=help_entry.r[5].w[0];
-                check(c.pc==caller && o==sp+464 && ld32(o)==source && ld32(w+24)==source &&
+                check(c.pc==caller && o==sp+(centered?656:464) && ld32(o)==source && ld32(w+24)==source &&
                       ld32(w+48+16)==peer && ui::state.scopes.empty() &&
                       ld32(o+8)==x+ld16(w+4)*16u && ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
                       ld8(o+30)==100 && ui::stats.draws==before+unsigned(!jp),"item label ownership or restore");
@@ -135,6 +136,8 @@ int main(int argc,char **argv) {try {
                               "collection title or naming field escaped its column");
                     } else check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
+                    if(!jp && centered)check((a&65535)>=x+19*16 && (b&65535)<=x+limit*16,
+                        "synthesis heading escaped its plate");
                     if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>y+ld16(w+6)*16u+stock_cell))
                         throw std::runtime_error("item label overlaps neighbour source="+std::to_string(source));
                 }
@@ -188,6 +191,10 @@ int main(int argc,char **argv) {try {
             }
         }
         st32(detail,0x421920);st32(detail+112,0x421920);st32(detail+96,1);
+        for(unsigned source:{0x9c3e58u,0x9c3a50u,0x9c3a60u}) {
+            st32(0x421b00+24,source);
+            label(0x421b00,269,false,false,0x2c6368);
+        }
         label(0x421bf0,230,false,false,0x2c6368);
         for(unsigned w=0x422010;w<=0x422250;w+=192) {
             st32(w+24,0x9c3a50);

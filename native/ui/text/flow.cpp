@@ -636,12 +636,33 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     const auto anchor=ld32(o+8);
     const auto expected=std::int64_t(c.r[22].w[0])+std::int64_t(std::int16_t(ld16(w+4)))*16;
     if(expected<0 || expected>UINT32_MAX || anchor!=unsigned(expected))return false;
-    const auto width=caption_width(t,cell,true);
+    auto width=caption_width(t,cell,true);
     if(!width)return false;
-    const auto stock=std::uint64_t(count)*cell;
+    unsigned fitted=cell;
+    // The Items sheet centers the name over a Type-25 strip. Reserve four
+    // pixels on each side, including the final glyph quad, not just its ink.
+    constexpr unsigned title=0x421b00,plate=title-48;
+    if(w==title && type==16 && item_detail_owner(c) && ld32(w)==0xc265b0 &&
+       ld32(plate)==0x4135b0 && ld32(plate+12)==25 && ld32(plate+16)==258 &&
+       ld16(w+4)==ld16(plate+4)+ld32(plate+16)/2 && ld16(w+6)==ld16(plate+6)+2 &&
+       ld32(o+12)==c.r[30].w[0]+ld16(w+6)*16u && ld16(o+24)==cell && cell==18*16) {
+        const unsigned available=(ld32(plate+16)-8)*16;
+        if(width>available) {
+            const auto units=caption_width(t,24,true);
+            if(!units)return false;
+            fitted=available*24/units;
+            if(fitted<9*16)return false;
+            width=caption_width(t,fitted,true);
+        }
+    }
+    const auto stock=std::uint64_t(count)*fitted;
     if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
     s.caption_anchor=anchor;
     if(!s.caption_cell)s.caption_cell=cell;
+    if(fitted!=cell) {
+        s.caption_height=cell;
+        st16(o+22,fitted);st16(o+24,fitted);
+    }
     st32(o+8,unsigned(anchor+stock/2-width/2));
     return true;
 }
@@ -763,6 +784,7 @@ void end(Cpu &c,std::uint32_t pc) {
             if(s.caption_cell) {
                 st32(s.object+8,s.caption_anchor);
                 st16(s.object+22,s.caption_cell);
+                if(s.caption_height)st16(s.object+24,s.caption_height);
             }
         }
         state.scopes.erase(state.scopes.begin()+i);return;

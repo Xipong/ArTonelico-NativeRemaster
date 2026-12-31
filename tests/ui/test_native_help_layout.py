@@ -29,7 +29,7 @@ SPANS = {
     '0073': [OWNER],
     '0003': [(0x10e5ec, 0x10e79c), (0x10ecbc, 0x10ed04)],
     '0004': [(0x1138b4, 0x113900)],
-    '0005': [(0x1147e8, 0x114a90), (0x114ccc, 0x114f44), (0x116510, 0x116588), (0x117164, 0x11724c), (0x117638, 0x117648)],
+    '0005': [(0x1147e8, 0x114a90), (0x114ccc, 0x114f44), (0x116510, 0x116588), (0x117164, 0x117358), (0x117638, 0x117648)],
     '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119060)],
     '000C': [(0x130adc, 0x132e54), (0x132fec, 0x133ad0)],
     '0020': [(0x183e3c, 0x183e44)],
@@ -125,7 +125,7 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
         pages.update(struct.unpack_from('<I', elf, 0x7056c8 - 0xff000 + 68*i)[0]-0xff000 for i in range(340))
         pages.add(0x84e440)  # Quality, immediately followed by stars in compact panels.
         # Item-sheet naming credit and both revealed/unknown long recipe titles.
-        pages.update((0x84e460, 0x8c4a50, 0x8c4a60))
+        pages.update((0x84e460, 0x8c4a50, 0x8c4a60, 0x8c4e58))
         # A selected carousel card takes the 2D Type-15 path, not 12c2a4.
         pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
                      for va in (0x844418+20*4,0x42b1c0+24,0x711d90+3*112))
