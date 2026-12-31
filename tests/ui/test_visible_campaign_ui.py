@@ -94,6 +94,10 @@ def test_secret_cards_bind_both_panels(authored, retail):
             assert row['source_sha256'] == hashlib.sha256(raw).hexdigest()
             assert len(row['parts']) == len(ui.tokens(raw[:-1].decode('cp932'))) + 1
             assert re.search('[А-Яа-яЁё]', ''.join(row['parts']))
+            # The detail heading has a plain serial number, independent of
+            # the list entry's alternate-font command (e.g. #12).
+            if address == title and (serial := re.search(r'[０-９]+$', raw[:-1].decode('cp932'))):
+                assert row['parts'][-1].endswith(f' {int(serial[0])}'), key(offset)
 
 
 @pytest.fixture(scope='module')
@@ -346,6 +350,9 @@ def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
     # target rows being present. Keep the exact source and compact, complete
     # meaning; the runtime flow test separately exercises their admission.
     expected = {
+        # The portrait identifies who named the item, not the item itself.
+        0x84e460: ('命名', 'Автор'),
+        0x84e7b8: ('命名：', 'Автор:'),
         0x8c52d8: (
             '真っ赤な色をした石。綺麗に見えるけど、使い方によっては爆弾になってしまうのだから恐ろしい。',
             'Ярко-красный камень. Красивый, но из него можно сделать бомбу. Страшновато.'),
