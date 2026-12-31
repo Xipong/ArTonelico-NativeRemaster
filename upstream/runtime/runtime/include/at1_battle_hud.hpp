@@ -509,9 +509,9 @@ inline std::optional<std::uint32_t> burst_object(unsigned sp,unsigned d) noexcep
     if (owner<delta+0x100000 || owner>kRamSize-144) return {};
     return unsigned(owner);
 }
-inline bool burst_panel_enabled() noexcept {
-    const auto scale=::at1::camera::active_x_scale();
-    return scale>0.f && scale<::at1::camera::classic_x_scale &&
+inline bool burst_panel_enabled(bool wide_session,float scale) noexcept {
+    return (scale==::at1::camera::classic_x_scale ||
+            (wide_session && scale>0.f && scale<::at1::camera::classic_x_scale)) &&
         ::at1::hud_source::enabled.load(std::memory_order_acquire);
 }
 inline std::optional<::at1::battle_numbers::PartyAnchor> burst_panel_party(unsigned sp,unsigned d) noexcept {
@@ -522,12 +522,15 @@ inline std::optional<::at1::battle_numbers::PartyAnchor> burst_panel_party(unsig
 // The original 2F4FEC wrapper reads origin from the object, before applying
 // live descriptor placement and fill height. Translate each of its four
 // exact sprites by the same amount, preserving UVs, colors and composition.
-inline bool place_burst_gauge(const Cpu &c,unsigned kind,unsigned sprite,screen_source::Draw &draw) noexcept {
+inline bool place_burst_gauge(const Cpu &c,unsigned kind,unsigned sprite,screen_source::Draw &draw,bool wide_session) noexcept {
     namespace coords=::at1::ui_coordinates::source;
-    using Panel=::at1::battle_numbers::BurstPanel;
-    if (!burst_panel_enabled() || (kind!=0 && kind!=6) || !draw.frame || draw.count!=2 ||
+    namespace numbers=::at1::battle_numbers;
+    using Panel=numbers::BurstPanel;
+    if ((kind!=0 && kind!=6) || !draw.frame || draw.count!=2 ||
         !draw.textured || !draw.fixed_uv || draw.paint || draw.canvas ||
-        draw.texture.image.object!=::at1::battle_numbers::texture_descriptor) return false;
+        draw.texture.image.object!=numbers::texture_descriptor) return false;
+    const auto scale=::at1::camera::active_x_scale();
+    if (!burst_panel_enabled(wide_session,scale)) return false;
     const auto sp=c.r[29].w[0], depth=kind==6 ? 2304u : 2320u;
     if(c.r[29].d[0]!=sp || !detail::stack(sp,depth+104)) return false;
     const auto d=ld32(sp+40);
@@ -547,8 +550,17 @@ inline bool place_burst_gauge(const Cpu &c,unsigned kind,unsigned sprite,screen_
     const auto &a=draw.vertices[0],&b=draw.vertices[1];
     if(int(a.x)<x || int(a.y)<y || a.x>=b.x || a.y>=b.y ||
         int(b.x)>x+Panel::gauge_width*u || int(b.y)>y+Panel::gauge_height*u) return false;
-    const int dx=(coords::gs_origin_x+Panel::gauge_left(::at1::camera::active_x_scale()))*u-x;
-    const int dy=(coords::gs_origin_y+Panel::top)*u-y;
+    int dx{},dy{};
+    if (scale==::at1::camera::classic_x_scale) {
+        const int suffix=std::int16_t(ld16(burst_sign+4))+int(numbers::glyph(numbers::Kind::burst,'%').width);
+        const int right=x-coords::gs_origin_x*u+suffix*u;
+        if (right>numbers::burst_canvas_limit*u || suffix<Panel::gauge_width) return false;
+        dx=numbers::classic_burst_dx(right);
+        if (!dx) return false;
+    } else {
+        dx=(coords::gs_origin_x+Panel::gauge_left(scale))*u-x;
+        dy=(coords::gs_origin_y+Panel::top)*u-y;
+    }
     for(auto &v:std::span(draw.vertices).first(2)) {
         v.x=unsigned(int(v.x)+dx);
         v.y=unsigned(int(v.y)+dy);
