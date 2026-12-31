@@ -354,7 +354,9 @@ void retire_native_timeline(bool replacing_elf) {
 
 struct MachineCheckpoint {
     const WideQuickProfile *profile;
-    MachineCheckpoint(const WideQuickProfile *wide=nullptr) : profile(wide) {}
+    std::string_view *read_failure;
+    MachineCheckpoint(const WideQuickProfile *wide=nullptr, std::string_view *failure=nullptr)
+        : profile(wide), read_failure(failure) {}
     const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
     void resources(state::Stream &s, bool restore) const {
         if (profile) {
@@ -436,9 +438,50 @@ struct MachineCheckpoint {
         }
     }
 };
+
+// Only preflight has a Reader. The shared Stream implementation remains the
+// authority for admission, writing, full restore and rollback.
+void checkpoint_prefix(state::Reader &, const MachineCheckpoint &, bool);
 } // namespace
 
 #include "ee/checkpoint.inl"
+
+namespace {
+void checkpoint_prefix(state::Reader &s, const MachineCheckpoint &layout, bool restore) {
+    auto header = s;
+    try {
+        checkpoint_prefix<MachineCheckpoint>(s, layout, restore);
+    } catch (const std::runtime_error &) {
+        // Diagnose only a complete version after the expected magic, never
+        // mislabel a wrong profile, corrupt section or missing resource.
+        header.tag(layout.magic());
+        std::uint32_t version{};
+        header.pod(version);
+        if (version == state::current_version) throw;
+
+        // Before v71 the input latched between VBlank and the game's poll
+        // was absent. Neutral controls cannot reconstruct that tick.
+        std::string message = std::string(layout.magic()) + " v" + std::to_string(version) +
+            " is incompatible; expected v" + std::to_string(state::current_version) +
+            ". Load an in-game save from the memory card.";
+        if (layout.read_failure) {
+            // QuickNotice borrows static text. Bound the table to previous
+            // formats; unknown future IDs use the full English diagnostic.
+            static const auto previous = [] {
+                std::array<std::string, state::current_version> text;
+                for (std::size_t i = 0; i < text.size(); ++i)
+                    text[i] = "Снимок v" + std::to_string(i) + " несовместим с v" + std::to_string(state::current_version) +
+                              ". Загрузите игру с карты памяти.";
+                return text;
+            }();
+            *layout.read_failure = version < previous.size() ? std::string_view(previous[version]) : std::string_view{};
+        } else {
+            message += " If needed, open this snapshot in its original build and save in-game first.";
+        }
+        throw std::runtime_error(message);
+    }
+}
+} // namespace
 
 #include "quick_controls.inl"
 

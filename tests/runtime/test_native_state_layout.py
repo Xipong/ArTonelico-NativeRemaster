@@ -25,6 +25,13 @@ layout = load('reader_contract', 'native_state_layout.py')
 battle = load('battle_contract', 'windows_battle_probe.py')
 
 
+@pytest.mark.parametrize('version', [66, 70, 71, layout.CURRENT_STATE_VERSION + 1, 0xffffffff])
+def test_state_version_refusal_precedes_resource_read(version):
+    header = b'PS2STATE' + struct.pack('<I', version)
+    with pytest.raises(ValueError, match=rf'PS2STATE v{version}\b.*v{layout.CURRENT_STATE_VERSION}\b.*memory card'):
+        layout.read_layout(io.BytesIO(header))
+
+
 def run(args):
     env = {k:v for k,v in os.environ.items() if not k.startswith("PS2_")}
     result = subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=90, env=env)

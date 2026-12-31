@@ -94,6 +94,8 @@ def test_ee_hotload(tmp_path):
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'hot-load: 0 failed' in result.stdout
+    assert any('[state] cannot load: PS2STATE v66' in line and 'memory card' in line
+               for line in result.stderr.splitlines())
     png = (tmp_path / 'synthetic.state.png').read_bytes()
     assert read_thumbnail_rgb(png, 16000, 2) == b'\x11\x22\x33' * (16000 * 2)
 
