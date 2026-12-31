@@ -131,6 +131,9 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
                      for base,start,stride,field,id in ((0x711d90,0,112,108,9),(0x711d90,0,112,108,13),
                          (0x70f088,119,64,60,138),(0x70f088,119,64,60,140)))
         pages.update(p-0xff000 for p in (0xa5fc10,0xa5fc48,0xa5fc60,0xa5fcc0,0xa5fd08,0xa5fd50,0xa5fd98))
+        # Collection: all synthesis card titles, the naming label and all eight authors.
+        pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
+                     for va in (*range(0x6eab24,0x6eb1d8,16),0x436b60+24,*range(0x6f2028,0x6f2048,4)))
     if profiles:
         # Keep every version, including short early entries and late route
         # variants with explicit line breaks. The retail tables are the oracle.

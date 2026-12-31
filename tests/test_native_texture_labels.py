@@ -108,7 +108,13 @@ class NativeLabelTests(unittest.TestCase):
 
     def test_existing_identity_and_native_style_domains(self):
         p, _ = labels.profile()
-        self.assertEqual(len(p['labels']), 72)
+        self.assertEqual(len(p['labels']), 80)
+        self.assertEqual([row['ja'] for row in p['labels'] if row['asset_id'] == 'r2553-m7'],
+                         ['グラスメルクレシピカード', '人物カード', 'モンスターカード'])
+        for row in p['labels']:
+            if row['asset_id'] == 'r2553-m7' or row['sprite'] == '00411bc4':
+                self.assertTrue(row['resident_ink'])
+                self.assertEqual(int(row['table'], 16) + 20 * row['index'], int(row['sprite'], 16))
         self.assertEqual(len({row['sprite'] for row in p['labels']}), len(p['labels']))
         source = next(s for s in p['labels'] if s['ja'] == 'ヘルプ')
         r = dict(ja=source['ja'], rect=source['rect'], ru='Помощь', render='Справка',

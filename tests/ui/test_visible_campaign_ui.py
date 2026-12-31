@@ -365,6 +365,29 @@ def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored,
     assert len(rows[key(0x8a3b30)]['parts']) == 2
 
 
+def test_costume_names_reach_status_and_equipment_from_the_same_table(authored, retail):
+    data, image, read = retail
+    # Status stores the name directly at Type-15 widget +24. The equipment
+    # list and preview use the same selector and first-word name getter.
+    for pc, store, field in ((0x319c6c, 0x319c80, 120), (0x31c860, 0x31c870, 4),
+                             (0x2d577c, 0x2d578c, 4), (0x2d590c, 0x2d591c, 120),
+                             (0x18a2a0, 0x18a2b0, 0)):
+        assert read(pc, '<I') == (0x0c000000 | (0x1888b8 // 4),)
+        assert read(pc + 8, '<2I') == (0x0c000000 | (0x1888e0 // 4), 0x0040202d)
+        assert read(store, '<I') == (0xae020000 | field,)  # sw v0, field(s0)
+    assert read(0x1888e8, '<I') == (0x8c820000,)  # lw v0, 0(a0)
+    assert read(0x1888b8, '<6I') == (0x2c8f001f, 0x11e00006, 0x240f0024,
+                                    0x008f7818, 0x3c0e0071, 0x25ceec28)
+    offsets = [image.offset(read(0x70ec28 + i * 36, '<I')[0], 1) for i in range(31)]
+    assert len(set(offsets)) == 28  # Four records share the default costume.
+    assert {key(off) for off in offsets} <= authored['targets'].keys()
+    rows, report = compiled_rows(authored, data, set(offsets))
+    assert report['direct_candidates'] == len(rows)
+    assert rows[offsets[9]] == ('マルローネ'.encode('cp932') + b'\0',
+                                ui.lower('Марлоне', ui.font_pairs(data)))
+    assert all(source != target for source, target in rows.values())
+
+
 def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(authored, retail):
     data, image, read = retail
     footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,

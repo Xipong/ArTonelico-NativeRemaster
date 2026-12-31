@@ -221,11 +221,16 @@ inline std::u32string ascii(std::string_view text) {
 // The host and the localized row have different budgets. Keep whole SDL
 // names at both boundaries. Only the display copy ever gets an ellipsis.
 static_assert(View::KeyRow{}.keys.size()==2*source_line_glyphs+1);
-inline std::string key_preview(std::string_view keys,std::size_t limit) {
-    if(keys.size()<=limit)return std::string(keys);
-    if(limit<4)return std::string(limit,'.');
+inline std::size_t key_prefix(std::string_view keys,std::size_t limit) {
+    if(keys.size()<=limit)return keys.size();
+    if(limit<4)return 0;
     const auto end=keys.rfind(", ",limit-4);
-    if(end==keys.npos || !end)return "...";
+    return end==keys.npos?0:end;
+}
+inline std::string key_preview(std::string_view keys,std::size_t limit) {
+    const auto end=key_prefix(keys,limit);
+    if(end==keys.size())return std::string(keys);
+    if(!end)return std::string(std::min<std::size_t>(limit,3),'.');
     return std::string(keys.substr(0,end))+" ...";
 }
 inline std::u32string_view key_action_name(unsigned action, Locale locale) {
@@ -454,7 +459,9 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         return true;
     }
     case Command::key_page: {
-        const auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
+        auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
+        if(v.controls_parts>1)
+            value+=ascii(" ("+std::to_string(v.controls_part+1)+"/"+std::to_string(v.controls_parts)+")");
         return emit("controls.page",std::u32string(pick(U"Keys page: ",U"Кнопки: ",U"キーページ: "))+value,{value});
     }
     case Command::key_save:return label("controls.save");
@@ -466,6 +473,11 @@ inline Page build(const View &view,unsigned selected,bool waiting=false,bool roo
                   const at1::pc_settings_text::Catalog *catalog=nullptr,
                   bool exit_available=false,bool exit_armed=false) {
     Page page{view,selected,waiting,root,{},{},{},{},{}};
+    // A previous edit's confirmation must not obscure the newly selected
+    // action's bindings. Errors and active capture still own the footer.
+    if(view.section==Section::controls && selected!=view.binding_status_row &&
+       (view.note.code==settings::StatusCode::binding_saved || view.note.code==settings::StatusCode::binding_cancelled))
+        page.view.note.clear();
     page.exit_available=root && exit_available;
     page.exit_armed=page.exit_available && exit_armed;
     const auto line=[&](unsigned index,std::u32string &out) {
@@ -492,7 +504,8 @@ inline const std::u32string &line(const Page &page,unsigned index) {
 // Check the transaction and page identity even before another draw is ready.
 inline bool same_control_scope(const View &a,const View &b) {
     return a.section==b.section && a.packs_available==b.packs_available &&
-        a.controls_page==b.controls_page && a.key_capture==b.key_capture &&
+        a.controls_page==b.controls_page && a.controls_part==b.controls_part &&
+        a.controls_parts==b.controls_parts && a.key_capture==b.key_capture &&
         (a.section!=Section::controls || a.key_rows==b.key_rows) &&
         a.walls_available==b.walls_available && a.soundtrack_available==b.soundtrack_available &&
         a.fullscreen==b.fullscreen && a.preview==b.preview && a.recovery==b.recovery &&

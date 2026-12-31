@@ -211,6 +211,7 @@ bool begin_song_description(const Cpu &c,std::uint32_t o);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);
+bool fit_collection_field(const Cpu &c,const Target &t,Scope &s);
 bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8_t> original,Scope &s);
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);

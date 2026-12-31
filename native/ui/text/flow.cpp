@@ -2,6 +2,7 @@
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_help_layout.hpp"
 #include "../../at1_status_panel.hpp"
+#include "../../at1_story_controls.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -446,12 +447,14 @@ unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
     return cell*scale*advance/2400;
 }
 
-// The source pen advances proportionally but the last quad is a full cell.
+// Measure ordinary glyphs only. The source pen advances proportionally but
+// the last quad is a full cell. Callers must reserve any controls separately.
 unsigned caption_width(const Target &t,unsigned cell,bool require_metrics) {
     unsigned width=cell;
     for(std::size_t i=0;i<t.ordinary.size();++i) {
-        if(t.ordinary[i]!=2*i)return 0;
-        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
+        const auto at=t.ordinary[i];
+        if((t.controls.empty() && at!=2*i) || at+1u>=t.target.size())return 0;
+        const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
         const auto m=glyph_metric(pair);
         if(require_metrics && m==state.metrics.end() && at1_text::translated_glyph_scalar(pair))return 0;
         if(i+1<t.ordinary.size())
@@ -513,6 +516,59 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
     // Keep stock centering/renderer; compensate its fixed-width estimate.
     st32(o+8,x+unsigned(t.ordinary.size())*plan.cell/2-plan.ink_width/2);
     st16(o+22,std::uint16_t(plan.cell));
+    return true;
+}
+
+// Collection's four catalogues populate the same ten Type-15 rows (2c6de0).
+// The nominal 100 columns are a wrap threshold, not the available width.
+bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
+    constexpr unsigned table=0x41fd00,first=table+6*48,stride=4*48;
+    constexpr unsigned panel=0x436a70,label=panel+5*48,author=label+48;
+    const auto w=c.r[21].w[0],sp=s.sp,o=s.object;
+    const bool row=w>=first && w<first+10*stride && (w-first)%stride==0;
+    if((!row && w!=label && w!=author) || !state.proportional || t.external || s.flow ||
+       c.r[31].w[0]!=0x117640 || (sp&15) || !span(sp,2392) || o!=sp+464 ||
+       ld32(w)!=0xc265b0 || ld32(w+12)!=15 || ld32(w+24)!=t.source || ld32(w+16) ||
+       !stock_description_style(o,row?18:17,0,100) || ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u ||
+       ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return false;
+    unsigned left=ld16(w+4),right;
+    if(row) {
+        const auto list=ld32(sp+2232),number=w+48,rule=w+3*48;
+        if(ld64(sp+2216)!=0x116480 || (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
+           ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x2c6dd4 || !span(list,24) ||
+           ld32(list)!=table || ld32(list+12)!=10 || ld32(list+16)!=6 || ld32(list+20)!=4 ||
+           ld32(number)!=0x40ce90 || ld32(number+12)!=20 || ld16(number+4)>=left ||
+           ld32(rule)!=0x41207c || ld32(rule+12)!=5 || ld32(rule+16)>ld32(table+16))return false;
+        right=ld16(rule+4)+ld32(rule+16);
+        if(right>ld16(table+2*48+4))return false; // scrollbar arrow
+    } else {
+        // 2c688c publishes the author beside the naming prompt. Share the
+        // space after the Item tab, with a 4px gutter and 8px outer inset.
+        if(ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 ||
+           ld64(sp+2304)!=0x11e430 || ld64(sp+2336)!=0x2c65ac || ld32(panel)!=0x411020 ||
+           ld32(panel+16)!=258 || ld32(label+4)!=0xa0072 || ld32(author+4)!=0xa00a4 ||
+           ld32(label+24)!=0x94d7b8)return false;
+        if(w==author)left=186;
+        right=w==label?182:ld32(panel+16)-8;
+    }
+    if(right<=left || t.ordinary.empty())return false;
+    // Alternate-font runs (e.g. numbered secret cards) have their own
+    // pixel advances independent of D. Never squeeze the number sprites.
+    unsigned available=(right-left)*16;
+    for(const auto &tag:t.controls) {
+        if(!tag.starts_with('#'))return false;
+        const auto bytes=std::span(reinterpret_cast<const std::uint8_t*>(tag.c_str()),tag.size()+1);
+        const auto token=at1_story_controls::parse_alternate_font(bytes,0);
+        const auto m=at1_story_controls::measure_alternate_font(token,100,ld16(o+22));
+        if(!m || m->advance_fixed>=available)return false;
+        available-=m->advance_fixed;
+    }
+    const auto units=caption_width(t,24,true);
+    if(!units)return false;
+    const unsigned cell=std::min<unsigned>(ld16(o+22),available*24/units);
+    if(!cell || (left==ld16(w+4) && cell==ld16(o+22)))return false;
+    s.caption_anchor=ld32(o+8);s.caption_cell=ld16(o+22);
+    st32(o+8,c.r[22].w[0]+left*16);st16(o+22,cell);
     return true;
 }
 

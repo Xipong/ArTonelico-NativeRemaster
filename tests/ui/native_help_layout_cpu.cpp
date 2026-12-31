@@ -74,7 +74,7 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==690,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==807,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
@@ -96,10 +96,11 @@ int main(int argc,char **argv) {try {
                 st64(sp+2216,caller);st64(sp+2232,detail);
                 const bool direct=painter==0x31dce0 || painter==0x31d164;
                 st64(sp+2256,list?0:direct?painter:0x11907c);
-                st64(sp+2272,painter==0x2cbb08?0x11e4e8:painter);
+                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac?0x11e4e8:painter);
+                st64(sp+2288,detail);
                 st64(sp+2304,0x11e430);st64(sp+2336,painter);
                 st64(sp+2280,list?(front?0x1426b8:0x142658):0);
-                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?0x31ae04:0);
+                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?(painter==0x2c6dd4?painter:0x31ae04):0);
                 c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
                 const auto before=ui::stats.draws;
                 c.r[31].d[0]=caller;c.pc=0x117164;
@@ -109,7 +110,7 @@ int main(int argc,char **argv) {try {
                 const auto o=help_entry.r[5].w[0];
                 check(c.pc==caller && o==sp+464 && ld32(o)==source && ld32(w+24)==source &&
                       ld32(w+48+16)==peer && ui::state.scopes.empty() &&
-                      ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
+                      ld32(o+8)==x+ld16(w+4)*16u && ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
                       ld8(o+30)==100 && ui::stats.draws==before+unsigned(!jp),"item label ownership or restore");
                 unsigned glyphs=0;
                 for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
@@ -117,7 +118,12 @@ int main(int argc,char **argv) {try {
                     const auto cell=(b&65535)-(a&65535),pos=cached.ordinary.at(glyphs++);
                     const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
                     const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
-                    check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
+                    if(!jp && (painter==0x2c6dd4 || painter==0x2c65ac)) {
+                        const unsigned left=w==0x436b90?186:ld16(w+4);
+                        check((a&65535)>=x+left*16 && (b&65535)<=x+limit*16 &&
+                              (b>>16)-(a>>16)==stock_cell && cell>=9*16 && cell<=stock_cell,
+                              "collection title or naming field escaped its column");
+                    } else check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
                     if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>y+ld16(w+6)*16u+stock_cell))
                         throw std::runtime_error("item label overlaps neighbour source="+std::to_string(source));
@@ -126,6 +132,20 @@ int main(int argc,char **argv) {try {
                 ++complete;
             }
         };
+        // The scrolling list rebinds each slot to different sources; the number
+        // ends at x=45, the divider at x=249, the scroll arrows start at x=257.
+        st32(detail,0x41fd00);st32(detail+12,10);st32(detail+16,6);st32(detail+20,4);
+        for(unsigned i=0;i<108;++i) {
+            const auto w=0x41fe20+(i%10)*192;
+            st32(w+24,ld32(0x6eab24+16*i));st32(w+48+16,i+1);
+            for(bool front:{false,true})label(w,249,true,front,0x2c6dd4);
+        }
+        st32(detail,0x436a70);st32(detail+96,1);
+        for(unsigned i=0;i<8;++i) {
+            st32(0x436b90+24,ld32(0x6f2028+4*i));
+            label(0x436b60,182,false,false,0x2c65ac);
+            label(0x436b90,250,false,false,0x2c65ac);
+        }
         // The flat selected slot (11:47, area 20) shares its descriptors
         // with the projected carousel, but uses an independent text painter.
         for(unsigned w:{0x42b190u,0x42b760u}) {

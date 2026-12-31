@@ -216,7 +216,11 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],72)
+            self.assertEqual(report['count'],80)
+            self.assertEqual({row['sprite']: (row['render'], row['admitted_extent'])
+                              for row in report['labels'] if row['asset_id']=='r2553-m7' or row['sprite']=='00411bc4'},
+                             {'00411bc4': ('Вещь', [50, 18]), '00416788': ('Рецепт синтеза', [155, 15]),
+                              '0041679c': ('Карта персонажа', [155, 15]), '004167b0': ('Карта монстра', [155, 15])})
             system={row['ja']:row['fit']['em'] for row in report['labels'] if row['paint']=='system-option'}
             self.assertEqual(system,dict.fromkeys(('文字表示','振動','音声','BGM','効果音','サウンド'),14))
             # The same source wording can have distinct boxes on different sheets.

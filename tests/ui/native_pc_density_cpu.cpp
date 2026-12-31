@@ -337,6 +337,17 @@ int main(int argc, char **argv) {
             const auto shown=lower.empty()?upper:upper+U" "+lower;
             check(shown==at1::pc_settings::ascii(selected==3?bindings[3]:defaults[selected]));
         }
+        // After swapping Enter with Jump, the confirmation belongs to Jump,
+        // not to the seven inputs now on the adjacent Confirm row.
+        host.binding_status_row=0;
+        host.note=at1::settings::StatusCode::binding_saved;
+        for(const char *keys:{"KPENT, SPACE, E, M3, LCTRL, RCTRL, BKSP", "RCTRL, BKSP, ENTER, KPENT, SPACE, E, M3"}) {
+            std::snprintf(host.key_rows[1].keys.data(),host.key_rows[1].keys.size(),"%s",keys);
+            page::host_publish(host);decorate(1);
+            check(page::draw_native_list(c,b)==2 && ui::valid(captured));
+            check(row_text(67).starts_with(U"Действие/ОК") && row_text(67)!=U"Действие/ОК...");
+            check(row_text(306)+U" "+row_text(320)==at1::pc_settings::ascii(keys));
+        }
         for (bool editable : {false, true}) {
             if (editable) page::host_set_pc_settings_text(*catalog);
             for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {

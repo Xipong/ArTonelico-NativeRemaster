@@ -96,7 +96,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     } else if(pc==0x13233c) {
         if(attack_caption_pass(c,o)) {
             if(!fit_attack_caption(c,t,scope)){++stats.refusals;return false;}
-        } else (void)fit_centered_widget(c,t,t.original,scope); // optional, no guessed geometry or extra rejection
+        } else if(!fit_collection_field(c,t,scope)) (void)fit_centered_widget(c,t,t.original,scope);
     }
     state.scopes.push_back(scope);
     if(help) {

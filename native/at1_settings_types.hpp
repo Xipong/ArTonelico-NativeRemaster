@@ -58,6 +58,9 @@ struct HostView {
     Section section = Section::main;
     bool key_capture = false;
     unsigned controls_page = 0;
+    // Consecutive parts of the same four actions use the existing page arrows.
+    unsigned controls_part = 0, controls_parts = 1;
+    unsigned binding_status_row = 0;
     struct KeyRow {
         unsigned action{};
         // Display only. The settings footer can show two 30-glyph lines.

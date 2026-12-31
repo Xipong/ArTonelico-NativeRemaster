@@ -29,7 +29,7 @@ def test_window_host(host_binary, tmp_path, scenario):
     env = {**os.environ, 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'}
     env.pop('PS2_AT1_TEXT_PACKAGE', None)
     env.pop('PS2_PLAYER_LANGUAGE', None)
-    if scenario in ('ru', 'selected-jp'):
+    if scenario in ('ru', 'selected-jp', 'keymap'):
         env['PS2_AT1_TEXT_PACKAGE'] = 'selected-by-resource-manifest.at1ru'
     if scenario in ('selected-jp', 'selected-ru'):
         env['PS2_PLAYER_LANGUAGE'] = 'japanese' if scenario == 'selected-jp' else 'ru-opening'
