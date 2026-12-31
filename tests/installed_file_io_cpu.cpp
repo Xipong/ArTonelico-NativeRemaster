@@ -3,6 +3,7 @@
 #include "at1_game_data_layout.hpp"
 #include "iop/sif.cpp"
 #include "ps2/disc.hpp"
+#include "ps2/os.hpp"
 #include "ps2/state.hpp"
 
 #include <array>
@@ -118,12 +119,12 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     assert(!catalog.component_count() && !catalog.find("SLPS_256.04"));
 }
 
-int main(int argc, char **argv) {
+int file_io_main(int argc, char **argv) {
     assert(argc == 3 || argc == 4);
-    const auto root = fs::path(argv[1]);
+    const auto root = ps2::os::path(argv[1]);
     if (argc == 4) {
         assert(std::string_view(argv[2]) == "remount");
-        remount_catalog(root, argv[3]);
+        remount_catalog(root, ps2::os::path(argv[3]));
         return 0;
     }
     const bool retail = std::string_view(argv[2]) == "retail";
@@ -251,4 +252,5 @@ int main(int argc, char **argv) {
     rejects([&] { io::read(held_fd, kept.data(), kept.size()); });
     assert(io::seek(held_fd, 0, 1) == 0 && io::close(held_fd) == 0);
     disc::close();
+    return 0;
 }

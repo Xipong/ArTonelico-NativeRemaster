@@ -32,26 +32,34 @@ def test_retail_has_no_callers_for_loading_another_ee_program():
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
-    return compile_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
-                           [CORE_IOP / 'io.cpp', CORE_IOP / 'cdvd.cpp'])
+    return compile_iop_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
+                               [CORE_IOP / 'io.cpp', CORE_IOP / 'cdvd.cpp'])
 
 @pytest.fixture(scope='module')
 def iopheap_executable(tmp_path_factory):
     # The fixture includes the complete production sif.cpp translation unit and
     # executes its method-3 body. libs.cpp supplies the real put_ram owner;
-    # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
-    return compile_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
-                           [CORE_IOP / 'io.cpp', CORE_IOP / 'libs.cpp'])
+    # Clang or the linker discards uncalled scheduler/HLE functions.
+    return compile_iop_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
+                               [CORE_IOP / 'io.cpp', CORE_IOP / 'libs.cpp'])
 
 
-def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
+def compile_iop_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
+    entry = ROOT / 'tests/file_io_main.cpp'
+    if os.name == 'nt':
+        return compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags, llvm_entry=entry)
+    return compile_fixture(tmp_path_factory, name, source, [*extra_sources, entry], extra_flags)
+
+
+def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=(), *, llvm_entry=None):
     flags = ('-O2', *WARNINGS, '-pthread', *SECTIONS, '-Wl,--gc-sections', *extra_flags)
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ('-fno-omit-frame-pointer',)
     program = NativeProgram(
         (ROOT / 'tests' / source, *extra_sources, RUNTIME / 'src/disc.cpp', 'native/at1_game_data_layout.cpp'),
         ('native', RUNTIME / 'include', RUNTIME / 'src'), flags, compiler='g++',
-        sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180)
+        sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180, llvm_entry=llvm_entry,
+        link=('-municode',) if llvm_entry else ())
     return program.build(tmp_path_factory.mktemp(name) / name)
 
 

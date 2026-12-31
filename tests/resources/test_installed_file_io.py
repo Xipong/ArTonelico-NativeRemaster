@@ -11,15 +11,15 @@ import pytest
 from native_fixture_build import run_native
 
 from test_component_disc_reader import FIXTURE_ELF, SECTOR, layout_bytes, named_package, write_component
-from test_native_file_io import CORE_IOP, RUNTIME, compile_fixture
+from test_native_file_io import CORE_IOP, RUNTIME, compile_iop_fixture
 import program_image
 
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
-    return compile_fixture(tmp_path_factory, 'installed-file-io', 'installed_file_io_cpu.cpp',
-                           [CORE_IOP / 'io.cpp', RUNTIME.parent / 'core/runtime/src/os.cpp'],
-                           ['-I' + str(RUNTIME.parent / 'host')])
+    return compile_iop_fixture(tmp_path_factory, 'installed-file-io', 'installed_file_io_cpu.cpp',
+                               [CORE_IOP / 'io.cpp', RUNTIME.parent / 'core/runtime/src/os.cpp'],
+                               ['-I' + str(RUNTIME.parent / 'host')])
 
 
 def observe(executable, root, mode, *extra):
