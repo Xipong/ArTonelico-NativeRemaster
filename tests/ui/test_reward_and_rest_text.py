@@ -63,6 +63,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
+        if pc == 0x1324fc:
+            hooks.append('check_song_restore(c);')
         sources['000C'] = insert(sources['000C'], pc, ' '.join(hooks))
     sources['000C'] = insert(sources['000C'], 0x13233c,
                              'if (ps2::at1_ui_text::draw_menu_label(c, {}, {}, {}, {}) == 2) return;')
@@ -93,7 +95,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     written = []
     for unit, source in sources.items():
         path = tmp_path / f'unit_{unit}.cpp'
-        path.write_text('#include "at1_ui_text.hpp"\nnamespace gen { void record_glyph(ps2::Cpu &); }\n' + source)
+        path.write_text('#include "at1_ui_text.hpp"\nnamespace gen { void record_glyph(ps2::Cpu &); '
+                        'void check_song_restore(ps2::Cpu &); }\n' + source)
         written.append(path)
     omitted = set(re.findall(r'unit_([0-9A-F]{4})\(c,', ''.join(sources.values()))) - set(UNITS)
     stub = tmp_path / 'omitted.cpp'
@@ -104,14 +107,18 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
     runtime = ROOT / 'upstream/runtime/runtime'
+    # COFF keeps the input hooks referenced by the generated units and
+    # the Win32 font backend imports GDI even for a headless fixture.
+    win_sources = (native / 'at1_input_prompts.cpp',) if os.name == 'nt' else ()
+    win_libs = ('-lgdi32',) if os.name == 'nt' else ()
     NativeProgram((Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
-                   *ui_text_sources(ROOT), *written, stub,
+                   *ui_text_sources(ROOT), *written, stub, *win_sources,
                    native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
                    native / 'at1_name_text.cpp', runtime.parent / 'core/runtime/src/ipu/ipu.cpp',
                    runtime.parent / 'core/runtime/src/ipu/idct.cpp'),
                   includes=(generated, native, runtime / 'include', runtime / 'src'),
                   flags=('-O0', '-w', '-ffunction-sections', '-fdata-sections'),
-                  link=('-Wl,--gc-sections',), timeout=120).build(binary, jobs=3)
+                  link=('-Wl,--gc-sections', *win_libs), timeout=120).build(binary, jobs=3)
     run = [binary, elf, package]
     if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
         run.append(inputs)

@@ -489,7 +489,7 @@ void checkpoint_prefix(state::Reader &s, const MachineCheckpoint &layout, bool r
             ". Load an in-game save from the memory card.";
         if (layout.read_failure) {
             // QuickNotice borrows static text. Bound the table to previous
-            // formats; unknown future IDs use the full English diagnostic.
+            // formats; future IDs keep their exact number in the English log.
             static const auto previous = [] {
                 std::array<std::string, state::current_version> text;
                 for (std::size_t i = 0; i < text.size(); ++i)
@@ -497,7 +497,8 @@ void checkpoint_prefix(state::Reader &s, const MachineCheckpoint &layout, bool r
                               ". Загрузите игру с карты памяти.";
                 return text;
             }();
-            *layout.read_failure = version < previous.size() ? std::string_view(previous[version]) : std::string_view{};
+            *layout.read_failure = version < previous.size() ? std::string_view(previous[version])
+                : "Снимок несовместим. Загрузите игру с карты памяти.";
         } else {
             message += " If needed, open this snapshot in its original build and save in-game first.";
         }

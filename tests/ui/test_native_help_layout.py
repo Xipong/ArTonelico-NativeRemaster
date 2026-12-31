@@ -29,7 +29,7 @@ SPANS = {
     '0073': [OWNER],
     '0003': [(0x10e5ec, 0x10e79c), (0x10ecbc, 0x10ed04)],
     '0004': [(0x1138b4, 0x113900)],
-    '0005': [(0x1147e8, 0x114a90), (0x114ccc, 0x114f44), (0x116510, 0x116588), (0x117164, 0x11724c), (0x117638, 0x117648)],
+    '0005': [(0x1147e8, 0x114a90), (0x114ccc, 0x114f44), (0x116510, 0x116588), (0x117164, 0x117358), (0x117638, 0x117648)],
     '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119060)],
     '000C': [(0x130adc, 0x132e54), (0x132fec, 0x133ad0)],
     '0020': [(0x183e3c, 0x183e44)],
@@ -124,6 +124,10 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
         # The six-row crystal list and both detail cards share the same 340 records.
         pages.update(struct.unpack_from('<I', elf, 0x7056c8 - 0xff000 + 68*i)[0]-0xff000 for i in range(340))
         pages.add(0x84e440)  # Quality, immediately followed by stars in compact panels.
+        # Item-sheet naming credit and both revealed/unknown long recipe titles.
+        pages.update((0x84e460, 0x8c4780, 0x8c4a50, 0x8c4a60, 0x8c4e58))
+        # Song selector: two ordinary rows and the longest titles beside N / M.
+        pages.update((0x8bade0, 0x8bc4d8, 0x8bc650, 0x8bd3f0))
         # A selected carousel card takes the 2D Type-15 path, not 12c2a4.
         pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
                      for va in (0x844418+20*4,0x42b1c0+24,0x711d90+3*112))
@@ -131,6 +135,9 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
                      for base,start,stride,field,id in ((0x711d90,0,112,108,9),(0x711d90,0,112,108,13),
                          (0x70f088,119,64,60,138),(0x70f088,119,64,60,140)))
         pages.update(p-0xff000 for p in (0xa5fc10,0xa5fc48,0xa5fc60,0xa5fcc0,0xa5fd08,0xa5fd50,0xa5fd98))
+        # Collection: all synthesis card titles, the naming label and all eight authors.
+        pages.update(struct.unpack_from('<I',elf,va-0xff000)[0]-0xff000
+                     for va in (*range(0x6eab24,0x6eb1d8,16),0x436b60+24,*range(0x6f2028,0x6f2048,4)))
     if profiles:
         # Keep every version, including short early entries and late route
         # variants with explicit line breaks. The retail tables are the oracle.

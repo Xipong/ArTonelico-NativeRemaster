@@ -27,8 +27,9 @@ namespace ps2 {Options g_options;}
 #include "render/queue.hpp"
 #include "ps2/crash.hpp"
 #include "at1_native_ui.hpp"
-#ifndef AT1_NATIVE_VULKAN_WITH_QUEUE
+// Both queue variants omit the host clock from core/runtime/src/os.cpp.
 namespace ps2::hitch {double thread_cpu_ms() {return 0;}}
+#ifndef AT1_NATIVE_VULKAN_WITH_QUEUE
 namespace ps2::renderer::queue {
 bool active(){return false;}
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}

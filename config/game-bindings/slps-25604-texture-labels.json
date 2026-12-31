@@ -334,6 +334,19 @@
       "decoded_sha256": "759f2dcdffae7ee7dc2a275a05f5e3c20e77192d416d9b9b6ce9f39506a34f66",
       "registry": "0040f2f0",
       "registry_bytes": "2100000001636300e8b89400"
+    },
+    {
+      "id": "r2553-m7",
+      "root_ordinal": 2553,
+      "member_ordinal": 7,
+      "root_name": "fpack/shop.fp",
+      "member_name": "res/TIM/shop/CARD_MOJI.tim.lzr",
+      "offset": 1310670848,
+      "size": 2173,
+      "extent_sha256": "c8ac5ba774e3bc0c78541fdb193c1a309cd7d232bb767ec297f7a894e67e9a4d",
+      "decoded_sha256": "35e36a7bdd6c8557e5d05750aeeaa80b0d3b313672f58179e61540b30285c1f5",
+      "registry": "0040f320",
+      "registry_bytes": "250000000163630068b99400"
     }
   ],
   "labels": [
@@ -1741,6 +1754,19 @@
     },
     {
       "asset_id": "r2553-m9",
+      "ja": "No.",
+      "rect": [100, 0, 28, 15],
+      "table": "004137cc",
+      "index": 0,
+      "sprite": "004137cc",
+      "sprite_bytes": "2700640000007f000e001c000f00000000000000",
+      "size": [28, 15],
+      "uv": [100, 0, 127, 14],
+      "paint": "tint-mask",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m9",
       "ja": "Page",
       "rect": [
         0,
@@ -2130,6 +2156,54 @@
       "paint": "status-neutral",
       "resident_ink": true,
       "preserve_top": 36
+    },
+    {
+      "asset_id": "r2269-m8", "ja": "Magic", "rect": [0, 25, 62, 21],
+      "table": "00411a98", "index": 13, "sprite": "00411b9c",
+      "sprite_bytes": "3e00000019003d002d003e001500000000000000",
+      "size": [62, 21], "uv": [0, 25, 61, 45], "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m8", "ja": "Dive Point", "rect": [0, 71, 111, 18],
+      "table": "00411a98", "index": 14, "sprite": "00411bb0",
+      "sprite_bytes": "3e00000047006e0058006f001200000000000000",
+      "size": [111, 18], "uv": [0, 71, 110, 88], "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m8", "ja": "Item", "rect": [62, 25, 50, 18],
+      "table": "00411a98", "index": 15, "sprite": "00411bc4",
+      "sprite_bytes": "3e003e0019006f002a0032001200000000000000",
+      "size": [50, 18], "uv": [62, 25, 111, 42], "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m8", "ja": "Skill", "rect": [68, 43, 50, 18],
+      "table": "00411a98", "index": 16, "sprite": "00411bd8",
+      "sprite_bytes": "3e0044002b0075003c0032001200000000000000",
+      "size": [50, 18], "uv": [68, 43, 117, 60], "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m8", "ja": "Change", "rect": [0, 89, 83, 21],
+      "table": "00411a98", "index": 17, "sprite": "00411bec",
+      "sprite_bytes": "3e000000590052006d0053001500000000000000",
+      "size": [83, 21], "uv": [0, 89, 82, 109], "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m7", "ja": "グラスメルクレシピカード", "rect": [101, 0, 155, 15],
+      "table": "00416788", "index": 0, "sprite": "00416788",
+      "sprite_bytes": "250065000000ff000e009b000f00000000000000",
+      "size": [155, 15], "uv": [101, 0, 255, 14], "paint": "status-neutral", "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m7", "ja": "人物カード", "rect": [101, 32, 155, 15],
+      "table": "00416788", "index": 1, "sprite": "0041679c",
+      "sprite_bytes": "250065002000ff002e009b000f00020000000000",
+      "size": [155, 15], "uv": [101, 32, 255, 46], "paint": "status-neutral", "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m7", "ja": "モンスターカード", "rect": [101, 16, 155, 15],
+      "table": "00416788", "index": 2, "sprite": "004167b0",
+      "sprite_bytes": "250065001000ff001e009b000f00030000000000",
+      "size": [155, 15], "uv": [101, 16, 255, 30], "paint": "status-neutral", "resident_ink": true
     }
   ],
   "scope": "Localized captions bound to complete retail sprite records and source-specific paint roles.",

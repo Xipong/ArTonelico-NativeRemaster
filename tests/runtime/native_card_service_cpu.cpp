@@ -319,9 +319,21 @@ int main(int argc, char **argv) {
     test.expect(status(0x05));
     test.poll(-1);
     assert(!saved && ps2::memory_card_write_failed() && disk_image(argv[1]) == before);
-    reader.close();
     game::open(test.cpu);
     test.expect(0);
+    // Saving a checkpoint must settle an applied write. Loading its receipt
+    // after the lock is gone cannot turn an I/O failure into a second write.
+    begin_write();
+    ps2::state::Writer failed_write;
+    game::state(failed_write);
+    assert(test.poll(1) == status(0x05));
+    reader.close();
+    ps2::state::Reader failed_receipt(failed_write.out.data(),failed_write.out.size());
+    game::state(failed_receipt);
+    failed_receipt.require_end();
+    assert(test.poll(1) == status(0x05));
+    test.poll(-1);
+    assert(!saved && disk_image(argv[1]) == before);
 #endif
     begin_write();
     game::stop(test.cpu);

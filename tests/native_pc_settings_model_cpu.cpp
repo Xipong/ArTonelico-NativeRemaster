@@ -58,7 +58,16 @@ int main() {
             controls.key_capture=false;
             controls.note=at1::settings::StatusCode::binding_saved;
             assert(pc::key_details(pc::build(controls,0)).empty());
+            assert(pc::key_details(pc::build(controls,1))==pc::ascii(names[1]));
+            controls.note=at1::settings::StatusCode::binding_unsaved;
+            assert(pc::key_details(pc::build(controls,1)).empty());
             controls.note.clear();
+            controls.controls_parts=2;
+            const auto part=pc::build(controls,4);
+            assert(part.rows[4].ends_with(U"1 / 6 (1/2)"));
+            controls.controls_part=1;
+            assert(!pc::same_controls(part,pc::build(controls,4)));
+            controls.controls_part=0;controls.controls_parts=1;
         }
         assert(pc::key_preview("Left Ctrl, Right Ctrl, Backspace, Keyboard Illumination Toggle, X",60)==
                "Left Ctrl, Right Ctrl, Backspace ...");

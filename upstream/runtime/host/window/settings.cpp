@@ -114,9 +114,13 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
         }
         if (command == Command::begin) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
-            g_settings.current.fullscreen = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
-            if (!g_settings.current.fullscreen)
-                SDL_GetWindowSize(g_window, &g_settings.current.width, &g_settings.current.height);
+            // As for F11, a transient zero client size is not a usable
+            // restore target. Keep the last valid pair for Cancel/timeout.
+            const bool fullscreen=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
+            int width=0,height=0;
+            if(!fullscreen)SDL_GetWindowSize(g_window,&width,&height);
+            g_settings.current=host_settings::windowed_restore(g_settings.current,fullscreen,width,height);
+            g_settings.current.fullscreen=fullscreen;
             g_live_video.width=g_settings.current.width;g_live_video.height=g_settings.current.height;
             g_live_video.fullscreen=g_settings.current.fullscreen;
             g_settings.edit();
@@ -191,6 +195,66 @@ constexpr std::array<keymap::Action, keymap::kChangeableCount> system_control_ac
 constexpr unsigned system_control_rows = 4;
 constexpr unsigned system_control_pages = system_control_actions.size() / system_control_rows;
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
+
+namespace {
+unsigned controls_part=0, binding_status_row=0;
+
+// Prefer SDL names for the usual lists. Swaps may move several inputs onto
+// an already populated action. Use the same short legends as in-game prompts
+// before splitting a long list, and never slice a physical key in half.
+unsigned control_parts(unsigned page, unsigned part, ps2::at1_system_menu::HostView *view=nullptr) {
+    namespace pc=at1::pc_settings;
+    constexpr unsigned footer_budget=44; // two lines including separators and wide Latin capitals
+    static_assert(footer_budget<pc::View::KeyRow{}.keys.size());
+    unsigned count=1;
+    for(unsigned i=0;i<system_control_rows;++i) {
+        const auto action=system_control_actions[page*system_control_rows+i];
+        const auto &inputs=g_keys.inputs[action];
+        auto text=keymap::keys_text(g_keys,action);
+        const auto name_length=std::max(pc::key_action_name(action,pc::Locale::russian).size(),
+                                        pc::key_action_name(action,pc::Locale::japanese).size());
+        if(text.size()>footer_budget || !pc::key_prefix(text,pc::source_line_glyphs-name_length-4) ||
+           std::any_of(text.begin(),text.end(),[](unsigned char ch){return ch<32 || ch>=127;})) {
+            keymap::Config single;
+            single.inputs[action].resize(1);
+            unsigned index=0;
+            std::string segment;
+            text.clear();
+            for(int input:inputs) {
+                single.inputs[action][0]=input;
+                const auto label=at1_host_input::key_label(single,action).text;
+                if(segment.size()+2+label.size()>footer_budget) {
+                    if(index==part)text=segment;
+                    ++index;
+                    segment.clear();
+                }
+                if(!segment.empty())segment+=", ";
+                segment+=label;
+            }
+            if(part>=index)text=segment;
+            count=std::max(count,index+1);
+        }
+        if(view) {
+            auto &row=view->key_rows[i];
+            row.action=unsigned(action);
+            std::copy(text.begin(),text.end(),row.keys.begin());
+        }
+    }
+    return count;
+}
+void step_controls_page(int step) {
+    if(step<0) {
+        if(controls_part) {--controls_part;return;}
+        g_controls_page=(g_controls_page+system_control_pages-1)%system_control_pages;
+        controls_part=control_parts(g_controls_page,0)-1;
+    } else if(controls_part+1<control_parts(g_controls_page,0)) {
+        ++controls_part;
+    } else {
+        g_controls_page=(g_controls_page+1)%system_control_pages;
+        controls_part=0;
+    }
+}
+}
 
 bool russian_text_active() {
     // The launcher selects the PC locale independently of game text. Only
@@ -345,15 +409,11 @@ ps2::at1_system_menu::HostView system_settings_view() {
     for(auto &c:result.note.detail)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
     result.controls_page=g_controls_page;result.key_capture=g_controls_capture>=0;
     if(result.section == Section::controls) {
-        for (unsigned i=0; i<system_control_rows; ++i) {
-            const auto action = system_control_actions[g_controls_page * system_control_rows + i];
-            auto text=keymap::keys_text(g_keys,action);
-            for(auto &c:text)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
-            result.key_rows[i].action=unsigned(action);
-            auto &keys=result.key_rows[i].keys;
-            const auto preview=::at1::pc_settings::key_preview(text,keys.size()-1);
-            std::copy(preview.begin(),preview.end(),keys.begin());
-        }
+        result.controls_parts=control_parts(g_controls_page,controls_part,&result);
+        // An edit or external reload may remove the current continuation.
+        controls_part=std::min(controls_part,result.controls_parts-1);
+        result.controls_part=controls_part;
+        result.binding_status_row=binding_status_row;
         result.note=result.key_capture&&g_controls_note.empty()?at1::settings::StatusMessage{StatusCode::capture}:g_controls_note;
     }
     return result;
@@ -391,20 +451,21 @@ void service_system_settings() {
                         // Reload the actual disk snapshot, even after an edit with
                         // unchanged mtime. Opening the editor must not create files.
                         if (!g_keys_path.empty()) load_keys(/*create_if_missing=*/false);
-                        g_settings_section=Section::controls;g_controls_page=0;g_controls_note.clear();accepted=true;
+                        g_settings_section=Section::controls;g_controls_page=controls_part=0;g_controls_note.clear();accepted=true;
                     } else if(g_settings_section==Section::controls && g_controls_capture<0) {
                         if(request.command==page::Command::controls_back) {g_settings_section=Section::main;g_controls_note.clear();accepted=true;}
                         else if (request.command==page::Command::key_page) {
-                            const unsigned offset = request.step<0 ? system_control_pages-1 : 1;
-                            g_controls_page = (g_controls_page + offset) % system_control_pages;
+                            step_controls_page(request.step);
                             g_controls_note.clear();accepted=true;
                         }
                         else if(request.command==page::Command::key_edit&&request.step>=1&&unsigned(request.step)<=system_control_rows) {
                             g_controls_note.clear();
+                            binding_status_row=unsigned(request.step)-1;
                             g_controls_capture = system_control_actions[g_controls_page * system_control_rows + request.step - 1];
                             g_controls_wait_release=true;g_desktop.suppress();
                             g_port_gate[0].suspend();g_port_gate[1].suspend();accepted=true;
                         } else if(request.command==page::Command::key_save) {
+                            binding_status_row=system_control_rows+1;
                             std::vector<int> actions;for(int i=0;i<keymap::kChangeableCount;++i)actions.push_back(i);
                             accepted=write_key_lines(actions);g_controls_note=accepted?StatusCode::binding_saved:StatusCode::binding_unsaved;
                         }
@@ -524,9 +585,13 @@ bool system_controls_event(const SDL_Event &e) {
     if (!desktop_input::desktop_event(e) && !controller_input(e)) return false;
     if (controller_input(e)) {
         const auto id = controller_id(e);
+        // A queued event can outlive its controller. Only a connected,
+        // neutral-admitted owner may cancel a keyboard binding.
+        bool admitted=false;
         for (int port = 0; port < 2; ++port)
-            if (g_pads[port] && controller_id(g_pads[port]) == id && g_connection_gate[port].blocked())
-                return true;
+            if (g_pads[port] && controller_id(g_pads[port]) == id)
+                admitted=!g_connection_gate[port].blocked();
+        if (!admitted) return true;
     }
     // Escape is reserved and never opens capture. Honor a fresh Escape
     // even while another key/button keeps the opening-release guard active.

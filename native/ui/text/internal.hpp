@@ -51,6 +51,7 @@ struct Scope {
     bool composed_heading{};
     std::uint32_t caption_anchor{};
     std::uint16_t caption_cell{};
+    std::uint16_t caption_height{};
     unsigned help_page=~0u;
     std::uint8_t help_columns{};
     std::uint16_t help_cell{},help_gap{};
@@ -208,9 +209,13 @@ void begin_flow_scope(const Scope &scope);
 bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 bool begin_song_description(const Cpu &c,std::uint32_t o);
+// Text rows use guest sixteenths. Keep the cap line independent of width.
+inline constexpr unsigned caption_height=16*16;
+void center_caption_height(Scope &s,unsigned height);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);
+bool fit_collection_field(const Cpu &c,const Target &t,Scope &s);
 bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8_t> original,Scope &s);
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);

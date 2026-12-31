@@ -466,9 +466,12 @@ int main() {try {
         st8(object+4,17);st8(object+31,255);st8(object+30,13);
         st16(object+22,cell);st16(object+24,cell);st16(object+174,100);st16(object+176,100);
         constexpr unsigned authored_x[]={311,225,218};
+        constexpr unsigned plate_x[]={178,91,76};
         unsigned n=0;
         for(const auto &route:labels::crafting_headings) {
             const auto source=owner+route.source_offset;
+            const auto plate=route.widget-48;
+            st16(plate+4,plate_x[n]);st16(plate+12,25);
             const auto anchor=origin+authored_x[n++]*16;
             st16(route.widget+4,std::uint16_t((anchor-origin)/16));st16(route.widget+12,16);
             st32(route.widget+24,source);st32(object,source);st32(object+8,anchor);
@@ -479,6 +482,13 @@ int main() {try {
             labels::state.crafting_heading={owner,sp+2288,source,route.draw_return,route.call,0,1,jp,ru};
             Cpu c{};c.r[21].d[0]=route.widget;c.r[22].d[0]=origin;c.r[28].d[0]=0xa7ea70;
             c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+            const auto witness=labels::state.crafting_heading;
+            st32(plate+16,0);
+            check(!labels::begin_crafting_heading(c,object) && ld32(object)==source &&
+                  ld32(object+8)==anchor && labels::state.composed_saved.empty(),
+                  "crafting heading without its plate changed the original draw");
+            labels::state.crafting_heading=witness;
+            st32(plate+16,284);
             check(labels::begin_crafting_heading(c,object),"authenticated crafting heading refused");
             // Retail begins at anchor-3*cell/2; native measures 2*cell
             // because the first two advances are half a cell each.

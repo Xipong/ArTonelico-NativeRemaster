@@ -32,8 +32,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace ps2::at1_texture_labels {
@@ -63,6 +65,7 @@ struct State {
     std::vector<Label> labels;
     std::vector<std::uint8_t> ring_annotation_pixels;
     std::vector<std::uint8_t> resistance_pixels;
+    std::vector<std::uint8_t> status_chart_pixels;
     ui::Canvas status_title;
 } state;
 constexpr int system_width=74;
@@ -77,6 +80,16 @@ bool matches_bytes(std::uint32_t a,std::span<const std::uint8_t> bytes) {
     return span(a,bytes.size()) && std::equal(bytes.begin(),bytes.end(),ram_access_range(a,bytes.size()));
 }
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
+// The collection sign is a Days One caption glyph, not a requirement for
+// every bundled PC settings font and its fixed 24-pixel tiles.
+constexpr unsigned numero_index=at1::caption_outline::glyph_count;
+int glyph_index(char32_t c) {
+    if (c >= 32 && c <= 126) return int(c - 32);
+    if (c == U'Ё') return 95;
+    if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
+    if (c == U'№') return int(numero_index);
+    return c == U'ё' ? 160 : -1;
+}
 std::u32string utf8(std::span<const std::uint8_t> b) {
     std::u32string result;
     const auto status=::at1::utf8::decode(
@@ -84,7 +97,7 @@ std::u32string utf8(std::span<const std::uint8_t> b) {
     require(status!=::at1::utf8::Error::encoding,"label UTF-8 scalar encoding");
     require(status==::at1::utf8::Error::none,"label length");
     for (auto c : result) {
-        require(c == U'\n' || (c >= 32 && c <= 126) || (c >= U'А' && c <= U'я') || c == U'Ё' || c == U'ё', "unsupported native label glyph/control");
+        require(c == U'\n' || glyph_index(c)>=0, "unsupported native label glyph/control");
     }
     require(!result.empty() && result.size() <= 120, "label length");
     require(result.front() != U'\n' && result.back() != U'\n' && result.find(U"\n\n") == std::u32string::npos &&
@@ -99,16 +112,10 @@ bool resident(const Binding &b) {
     return !b.guards.empty();
 }
 constexpr int menu_min_ink_width_per_mille = 700;
-int glyph_index(char32_t c) {
-    if (c >= 32 && c <= 126) return int(c - 32);
-    if (c == U'Ё') return 95;
-    if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
-    return c == U'ё' ? 160 : -1;
-}
 std::array<ui::Glyph, at1::caption_outline::glyph_count> pc_font;
 bool pc_glyph(char32_t scalar, ui::Glyph &out) {
     const int index=glyph_index(scalar);
-    if(index<0) return false;
+    if(index<0 || unsigned(index)>=pc_font.size()) return false;
     out=pc_font[unsigned(index)]; return true;
 }
 void prepare_pc_font() {
@@ -195,8 +202,104 @@ constexpr bool is_map_style(CaptionStyle style) {
 constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
+struct PlacedGlyph { const DenseGlyph *g; int x; };
+struct CaptionRun {
+    int left=100000, right=-1, top=100000, bottom=-1;
+    int inset{}, width{};
+};
+// Measure exactly the contours that will be painted. No raster surfaces are
+// allocated while looking for a size that fits a whole row family.
+bool measure_caption(const Label &l,const Face &face,CaptionStyle style,CaptionRun &run,
+                     std::vector<PlacedGlyph> *placed=nullptr) {
+    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
+    run.inset=inset;
+    int pen25=400; // exact /25 dense-pixel units: space=.28em
+    for (auto c:l.text) {
+        const auto g=glyph(face,c); if (!g || c==U'\n') return false;
+        if (c==U' ') { pen25 += int(face.em)*28; continue; }
+        const int x=(pen25+100+12)/25;
+        if(placed)placed->push_back({g,x});
+        run.left=std::min(run.left,x); run.right=std::max(run.right,x+int(g->width));
+        run.top=std::min(run.top,g->y); run.bottom=std::max(run.bottom,g->y+int(g->height));
+        pen25 += (int(g->width)+tracking)*25;
+        if (pen25>8192*25) return false;
+    }
+    if (run.right<=run.left) return false;
+    const int source_width=run.right-run.left, margin=2*inset+8*l.padding;
+    run.width=source_width;
+    if (style==CaptionStyle::command) {
+        run.width=(source_width*int(at1::battle_commands::ink_width_percent)+99)/100;
+    } else if (fit_width) {
+        // The two longest complete titles need 64-67% width; the longest
+        // enemy name needs 69.58% after rounding to the 4x lattice.
+        const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
+            style == CaptionStyle::enemy_name ? 695 :
+            style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
+        run.width=std::min(source_width,l.width*4-margin);
+        if (1000*run.width<minimum_ink_width*source_width) return false;
+    }
+    return run.width+margin<=l.width*4 && run.bottom-run.top+margin<=l.height*4;
+}
+
+int caption_baseline(const Face &face,int height) {
+    const auto *cap=glyph(face,U'Н'), *tail=glyph(face,U'р');
+    require(cap && tail,"caption face missing baseline glyphs");
+    return (height*4-cap->y-tail->y-int(tail->height))/2;
+}
+
+struct CaptionLine { int em{}, baseline{}; };
+std::vector<CaptionLine> catalog_lines(std::span<const Label> labels,
+        std::span<const Source *const> sources,std::span<const Face> faces) {
+    // The catalog carries an authored type scale, not a final pixel size.
+    // Width varies with the Japanese word. The paint, alignment and line
+    // box identify peers; generic menu ink also spans distinct size ranges
+    // (e.g. a reward caption and a destination in equally tall cells).
+    using Role=std::tuple<CaptionStyle,int,int,int,int>;
+    std::map<Role,std::vector<std::size_t>> groups;
+    for(std::size_t i=0;i<labels.size();++i) {
+        const auto &l=labels[i];
+        const auto paint=sources[i]->paint;
+        if(l.layout || paint==CaptionStyle::system_option)continue; // existing fixed rails
+        groups[{paint,l.align,l.height,l.preferred,paint==CaptionStyle::menu ? l.minimum : 0}].push_back(i);
+    }
+    std::vector<CaptionLine> lines(labels.size());
+    for(const auto &[role,indices]:groups) {
+        if(indices.size()<2)continue;
+        const auto &first=labels[indices.front()];
+        CaptionLine chosen;
+        for(auto face=faces.rbegin();face!=faces.rend();++face) {
+            const int em=int(face->em);
+            if(em>first.preferred || em<first.minimum)continue;
+            int low=0,high=first.height*4;
+            const bool fits=std::all_of(indices.begin(),indices.end(),[&](auto i){
+                const auto &l=labels[i];
+                CaptionRun run;
+                if(em<l.minimum || !measure_caption(l,*face,sources[i]->paint,run))return false;
+                const int edge=run.inset+4*l.padding;
+                low=std::max(low,edge-run.top);
+                high=std::min(high,l.height*4-edge-run.bottom);
+                return true;
+            });
+            if(!fits)continue;
+            const int baseline=caption_baseline(*face,first.height);
+            // A custom edit can exhaust the vertical margin even at its
+            // minimum. Prefer a shared line, then a shared em with the
+            // smallest necessary per-row adjustment, never clipped ink.
+            if(!chosen.em)chosen={em,baseline};
+            if(low>high)continue;
+            chosen={em,std::clamp(baseline,low,high)};
+            break;
+        }
+        // Incompatible custom edits keep their individual authored bounds;
+        // never shrink below a minimum or lose an otherwise valid catalog.
+        for(auto i:indices)lines[i]=chosen;
+    }
+    return lines;
+}
+
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
-               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu, unsigned palette=0) {
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu, unsigned palette=0,
+               CaptionLine line={}) {
     if(baseline) *baseline=-1;
     // CARD_MAGIC has three 256-entry banks. Entries 144 and 166 are flat
     // Page and caption ink; 97 and 70 are the level and total rims.
@@ -206,17 +309,12 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
         {{132,107,123},{107,82,90},{198,189,189},{181,173,181}},
         {{107,123,132},{82,90,107},{189,189,198},{173,181,181}},
     };
-    if(palette>=std::size(songs))return false;
-    const auto &song=songs[palette];
-    // A heading occupies the shared menu rail, not the Japanese glyph cell.
-    // Use the entire line at the chosen cap height, with denser spacing only
-    // in this role. The two longest complete translations need 64-67% width.
-    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
-    // The longest enemy name needs 69.58% after rounding to the 4x lattice.
-    // Keep its authored minimum em and the same spacing as the other names.
-    const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
-        style == CaptionStyle::enemy_name ? 695 :
-        style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
+    // Other sheets have their own CLUT numbering (e.g. card bank 3).
+    // Only the CARD_MAGIC paint roles index this three-bank table.
+    const bool song_ink = style==CaptionStyle::song_page || style==CaptionStyle::song_level ||
+                          style==CaptionStyle::song_total;
+    if(song_ink && palette>=std::size(songs))return false;
+    const auto &song=songs[song_ink ? palette : 0];
     const bool status_gradient=style==CaptionStyle::status_gradient;
     const bool blue_gradient=style==CaptionStyle::menu || status_gradient;
     const bool multiplier=style==CaptionStyle::charge_multiplier;
@@ -232,35 +330,17 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
     const auto blue_bottom=status_gradient ? std::array{29,43,88} : std::array{48,62,102};
     const auto blue_rim=status_gradient ? std::array{212,220,243} : std::array{212,219,242};
     for (int em=l.preferred; em>=l.minimum; --em) {
+        if(line.em && em!=line.em)continue;
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
         if (face==faces.end()) return false;
-        struct Placed { const DenseGlyph *g; int x; };
-        std::vector<Placed> placed;
-        int left=100000,right=-1,top=100000,bottom=-1;
-        int pen25=400; // exact /25 dense-pixel units: space=.28em
-        for (auto c:l.text) {
-            const auto g=glyph(*face,c); if (!g || c==U'\n') return false;
-            if (c==U' ') { pen25 += em*28; continue; }
-            const int x=(pen25+100+12)/25;
-            placed.push_back({g,x});
-            left=std::min(left,x); right=std::max(right,x+int(g->width));
-            top=std::min(top,g->y); bottom=std::max(bottom,g->y+int(g->height));
-            pen25 += (int(g->width)+tracking)*25;
-            if (pen25>8192*25) return false;
-        }
-        if (placed.empty()) return false;
+        CaptionRun run;
+        std::vector<PlacedGlyph> placed;
+        if(!measure_caption(l,*face,style,run,&placed))continue;
+        const auto &[left,right,top,bottom,inset,bw]=run;
         const int source_width=right-left,bh=bottom-top;
         const int cw=l.width*4,ch=l.height*4;
         constexpr auto command_percent=at1::battle_commands::ink_width_percent;
-        int bw=source_width;
-        if (style==CaptionStyle::command) {
-            bw=(source_width*int(command_percent)+99)/100;
-        } else if (fit_width) {
-            bw=std::min(source_width,cw-2*inset-8*l.padding);
-            if (1000*bw<minimum_ink_width*source_width) continue;
-        }
         const int w=bw+2*inset,h=bh+2*inset;
-        if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
         Mask body(std::size_t(source_width)*bh),ink(std::size_t(w)*h);
         for (const auto &p:placed) for (unsigned y=0;y<p.g->height;++y) for (unsigned x=0;x<p.g->width;++x) {
             auto &a=body[std::size_t(p.g->y-top+int(y))*source_width+p.x-left+x];
@@ -302,13 +382,11 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
         const int free=cw-w-8*l.padding;
         const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0);
         int oy=(ch-h)/2;
-        if(l.layout==1 || style==CaptionStyle::system_option) {
+        if(line.em || l.layout==1 || style==CaptionStyle::system_option) {
             // Center one cap-to-descender band, not each word's lit pixels.
             // Keep unusually tall custom captions inside the reserved rim.
-            const auto *cap=glyph(*face,U'Н'), *tail=glyph(*face,U'р');
-            if(!cap || !tail)return false;
-            const int line=(ch-cap->y-tail->y-int(tail->height))/2;
-            oy=std::clamp(line+top-inset,4*l.padding,ch-h-4*l.padding);
+            const int target=line.em ? line.baseline : caption_baseline(*face,l.height);
+            oy=std::clamp(target+top-inset,4*l.padding,ch-h-4*l.padding);
         }
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
         canvas.rgba.assign(std::size_t(cw)*ch,0);
@@ -1510,7 +1588,66 @@ std::span<const std::uint8_t> localize_resistance_image(const at1_tim2_transfer:
     return state.resistance_pixels;
 }
 
-std::span<const std::uint8_t> localize_battle_annotation_image(const at1_tim2_transfer::RamUpload &payload) {
+// HEROINE_STATUS (status.fp #4): the graph frame, gauge and legends are
+// baked into two adjoining sprites. Localize the original indexed surface
+// before either sprite is sampled; the live graph and numbers are separate.
+std::span<const std::uint8_t> localize_status_chart(const at1_tim2_transfer::RamUpload &payload) {
+    constexpr unsigned size=256;
+    constexpr at1::identity::Hash original{
+        0xca,0xf7,0x41,0x8a,0x19,0x2a,0x66,0xcc,0xdb,0xfd,0x6a,0x5d,0x60,0xbf,0xea,0x1c,
+        0x84,0x78,0x8e,0x2d,0x5e,0x48,0x6c,0x98,0x44,0xed,0xb7,0xef,0xdd,0x67,0x09,0xd5};
+    const auto &layout=payload.value;
+    if(!state.ready || layout.source!=scene_source::ImageSource{at1_texture_manager::heroine_status_descriptor,0,0} ||
+       layout.width!=size || layout.height!=size || payload.bytes!=size*size || !gs::is_eight(layout.format))return {};
+    constexpr std::array<std::uint16_t,20> sprites{
+        58,0,200,114,255,115,56,0,0,0, 58,115,85,235,255,121,171,0,0,0};
+    for(unsigned i=0;i<sprites.size();++i)
+        if(read<std::uint16_t>(0x412810+2*i)!=sprites[i])return {};
+    const auto source=payload.observe();
+    if(at1::identity::sha256(source.pixels)!=original)return {};
+    if(!state.status_chart_pixels.empty())return state.status_chart_pixels;
+
+    // Sample the intact dithered margins on each scanline, preserving the
+    // upper plate's 45-degree cut and the lower plate's horizontal edge.
+    struct Band {unsigned x,y,w,h,margin; int em,align; std::u32string_view text;};
+    constexpr std::array bands{
+        Band{157,95,65,20,222,19,2,U"Рост"},
+        Band{123,115,99,20,222,19,2,U"заряда"},
+        Band{123,152,102,21,122,16,1,U"Защита от GD"},
+        Band{11,208,104,21,9,16,1,U"Гармония"},
+    };
+    std::vector<std::uint8_t> pixels(source.pixels.begin(),source.pixels.end());
+    for(const auto &band:bands) {
+        Label label;
+        label.text=band.text;label.width=int(band.w);label.height=int(band.h);
+        label.preferred=label.minimum=band.em;label.align=band.align;
+        ui::Canvas canvas;
+        if(!outline_a(label,state.faces,canvas,nullptr,CaptionStyle::tint_mask))return {};
+        const auto scale=canvas.raster_scale;
+        const auto coverage=[&](unsigned x,unsigned y) {
+            unsigned sum=0;
+            for(unsigned dy=0;dy<scale;++dy)for(unsigned dx=0;dx<scale;++dx)
+                sum+=canvas.rgba[((y*scale+dy)*band.w+x)*scale+dx]>>24;
+            return sum/(scale*scale);
+        };
+        for(unsigned y=0;y<band.h;++y)for(unsigned x=0;x<band.w;++x) {
+            const auto u=band.x+x,v=band.y+y;
+            const auto margin=band.margin==222 && u+v<254 ? 120u : band.margin;
+            const auto background=source.pixels[v*size+margin+(u&3)];
+            const auto ink=coverage(x,y),shade=x && y>=2 ? coverage(x-1,y-2) : 0u;
+            // Original periwinkle lettering and offset shadow, in the
+            // source CLUT. Leave coverage outside these four bands alone.
+            pixels[v*size+u]=ink>=106 ? 215 : ink>=76 ? 181 : ink>=44 ? 131 : ink>=20 ? 79 :
+                            shade>=76 ? 19 : shade>=32 ? 28 : background;
+        }
+    }
+    state.status_chart_pixels=std::move(pixels);
+    return state.status_chart_pixels;
+}
+
+std::span<const std::uint8_t> localize_annotation_image(const at1_tim2_transfer::RamUpload &payload) {
+    if(payload.value.source.object==at1_texture_manager::heroine_status_descriptor)
+        return localize_status_chart(payload);
     if(payload.value.source.object==at1_texture_manager::battle_effect_descriptor)
         return localize_resistance_image(payload);
     if(payload.value.source.object==at1_texture_manager::battle_ring_descriptor)
@@ -1607,19 +1744,21 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             if (!sizes[em]) continue;
             Face face;
             face.em = em;
-            face.glyphs.reserve(at1::caption_outline::glyph_count);
+            face.glyphs.reserve(numero_index+1);
             for (unsigned i = 0; i < at1::caption_outline::glyph_count; ++i)
                 face.glyphs.push_back(font.rasterize(at1::caption_outline::scalar(i), em));
+            face.glyphs.push_back(font.rasterize(U'№',em));
             faces.push_back(std::move(face));
         }
         // The picker and the character sheet share the translated string, not
         // its role. Only the picker occupies the full menu heading rail.
         ui::Canvas status_title;
         const auto title=std::find_if(labels.begin(),labels.end(),[](const auto &v){return v.layout==1;});
+        const auto lines=catalog_lines(labels,sources,faces);
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,source.bytes[14]))
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,source.bytes[14],lines[i]))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
             // Item and Shop category tabs share the authored sprite atlas.
             // Replace its ink within the draw so TEST, depth and tint still
@@ -1654,9 +1793,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         };
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
-        stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
+        stats.font_glyphs = state.faces.size() * state.faces.front().glyphs.size();
         stats.prepared = state.labels.size();
-        at1_texture_manager::battle_annotation_paint.store(localize_battle_annotation_image,std::memory_order_release);
+        at1_texture_manager::annotation_paint.store(localize_annotation_image,std::memory_order_release);
         std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; native source sprites own unchanged labels\n", state.labels.size());
         return true;
     } catch (const std::exception &e) { error = e.what(); return false; }

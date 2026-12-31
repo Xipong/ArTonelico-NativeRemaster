@@ -62,10 +62,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 if (bounded_model && triangle_chart && supports_world_projection(state)) {
                     const auto vp=world_viewport(state);
                     if (node.mesh->finite_depth_positions) {
-                        const auto &bounds=node.mesh->bounds;
-                        rigid_footprint=raster::Projection(*triangle_chart).rigid_bounds(full,vp,bounds);
-                        if (!rigid_footprint->area() || raster::Projection::outside_clipped_scissor(
-                                *triangle_chart,sampled_program.clip,full,vp,bounds)) reason="outside_triangle_scissor";
+                        rigid_footprint=rigid_triangle_footprint(*triangle_chart,sampled_program.clip,full,vp,node.mesh->bounds);
+                        if (!rigid_footprint->area()) reason="outside_triangle_scissor";
                     } else rigid_footprint=full;
                 }
             }

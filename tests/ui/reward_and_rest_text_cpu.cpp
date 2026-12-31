@@ -42,6 +42,8 @@ constexpr unsigned copy_slot=0xc3fb98, text=copy_slot+64, heap=0xe00000;
 bool recording{};
 bool song_geometry{};
 unsigned song_cell{};
+unsigned song_rows{};
+std::array<ui::Bytes,2> song_text;
 unsigned magic_limit{};
 std::vector<unsigned> drawn;
 
@@ -483,7 +485,7 @@ void help_plates(const char *assets) {
     for(unsigned i=0;i<help::topics.topics;++i)
         check(!help::title(i).empty(),"missing translated Help title");
     const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
-        [](auto p){return p.topic==2 && p.layout==help::PlateLayout::inn_and_camp;});
+        [](const auto &p){return p.topic==2 && p.legends.front().text==U"Гостиница";});
     check(page!=std::end(help::pages),"missing synthesis Help resource");
     std::vector<std::uint8_t> original(art::bytes,0x55);
     original[0]=17;original[1]=14;original[2]=19;
@@ -525,18 +527,23 @@ void help_plates(const char *assets) {
     if(!assets)return;
     const auto root=std::filesystem::path(assets);
     for(const auto *name:{"HELP16_03.ipu","HELP16_07.ipu"}) {
+        const bool pickup=std::string_view(name)=="HELP16_07.ipu";
         const auto frame=decode_help_plate(root/name);
         const auto verify=[&](bool painted) {
-            unsigned changed=0;
+            unsigned heading=0,first=0,second=0;
             for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
                 const auto i=art::offset(x,y);
                 const bool different=std::memcmp(g_ram+rgb+i,frame.data()+i,3)!=0;
-                check(ld8(rgb+i+3)==frame[i+3] &&
-                      (!different || (painted && 15<=y && y<50 && 248<=x && x<592)),
-                      "Help hook touched non-header RGB or alpha");
-                changed+=different;
+                check(ld8(rgb+i+3)==frame[i+3],"Help hook touched alpha");
+                if(!different)continue;
+                check(painted,"Help hook bypassed admission");
+                if(15<=y && y<50 && 248<=x && x<592)++heading;
+                else if(pickup && 237<=y && y<262 && 293<=x && x<422)++first;
+                else if(pickup && 262<=y && y<288 && 293<=x && x<554)++second;
+                else check(false,"Help hook touched illustration outside lettering");
             }
-            check(bool(changed)==painted,"Help hook did not follow source admission");
+            check(bool(heading)==painted && bool(first)==(pickup && painted) &&
+                  bool(second)==(pickup && painted),"Help hook omitted a line");
         };
         copy_to_ram(rgb,frame.data(),frame.size());
         c.r[31].w[0]=0x134250;art::before_pack(c);verify(false);
@@ -545,7 +552,8 @@ void help_plates(const char *assets) {
         ui::state.mode=Mode::present;
         rasterized.clear();
         art::before_pack(c);verify(true);
-        check(rasterized==help::title(15),"Help plate used a different topic's title");
+        check(rasterized==help::title(15)+(pickup?U"Тема беседы!Не забудьте подобрать":U""),
+              "Help plate used a different title or legend");
     }
 }
 
@@ -943,6 +951,7 @@ void magic_results() {
 
 void song_descriptions() {
     constexpr unsigned list=0x41be30,first=list+6*48,second=first+48;
+    unsigned normal=0,smallest=0;
     for(unsigned song=0;song<78;++song) {
         const auto src=ld32(0x70b118+144*song+132);
         const auto &entry=ui::state.targets.at(ui::find_source(src));
@@ -960,9 +969,27 @@ void song_descriptions() {
             cache(entry.target,entry.original);baseline(c);
             c.r[20].w[0]=owner;c.r[4].w[0]=packet_context;c.r[5].w[0]=list;
             c.r[6].w[0]=(1728+40)*16;c.r[7].w[0]=(1824+60)*16;st8(0xc265dc,128);
-            song_geometry=russian;song_cell=0;
+            song_geometry=russian;song_cell=song_rows=0;song_text={};
             recording=true;run(c,0x1163b0,0x31d164);recording=false;
             song_geometry=false;
+            if(russian) {
+                check(song_rows==2 && !song_text[0].empty(),"song description did not restore both rows");
+                auto joined=song_text[0];joined.pop_back();
+                if(!song_text[1].empty()) {
+                    std::u32string first_line;
+                    for(auto pair:glyphs(song_text[0]))first_line+=translated_glyph_scalar(pair);
+                    check(first_line.size()>1 && first_line.back()==U' ',"song description split a word");
+                    first_line.pop_back();
+                    const auto tail=first_line.substr(first_line.rfind(U' ')+1);
+                    for(auto link:{U"а",U"и",U"в",U"во",U"к",U"ко",U"о",U"с",U"со",U"у",U"за",U"из",U"на",U"от",U"по",
+                                   U"не",U"об",U"до",U"ни",U"но",U"для",U"без",U"при",U"под",U"над",U"или"})
+                        check(tail!=link,"song description left a dangling link");
+                    joined.insert(joined.end(),song_text[1].begin(),song_text[1].end());
+                } else joined.push_back(0);
+                check(joined==entry.target,"song description lost bytes at the row boundary");
+                if(song_cell==16*16)++normal;
+                if(song_cell<14*16)++smallest;
+            }
             auto desired=glyphs(expected);std::erase(desired,translated_glyph_cp932(U' '));
             std::erase(drawn,translated_glyph_cp932(U' '));
             check(drawn==desired,"song description did not reach both stock glyph rows");
@@ -972,12 +999,23 @@ void song_descriptions() {
                   "song description changed original buffers or scope");
         }
     }
+    // At 10/24 (blank 5/24), 66 of the 78 descriptions fit at 16px,
+    // five more at 14px. Do not send every exception to the smallest tier.
+    check(normal>=66 && smallest<=7,"song outliers reduced the common size");
     ui::state.mode=Mode::present;
 }
 
 }
 
 namespace gen {
+void check_song_restore(Cpu &c) {
+    if(!song_geometry)return;
+    const unsigned o=c.r[16].w[0];
+    check(song_rows<2 && ld32(o)==owner+(song_rows?2219:2198) && ld16(o+22)==18*16 && ld16(o+24)==18*16 &&
+          ld32(o+8)==(1728+40+12)*16 && ld32(o+12)==(1824+60+55+24*song_rows)*16 &&
+          ui::state.scopes.empty() && ui::state.composed_saved.empty(),"song row style or pointer leaked after draw");
+    ++song_rows;
+}
 void record_glyph(Cpu &c) {
     if(recording) {
         const auto current=ld32(c.r[16].w[0]+36);
@@ -989,9 +1027,11 @@ void record_glyph(Cpu &c) {
             const auto o=c.r[17].w[0],x=ld32(o+8),y=ld32(o+12),pen=ld32(c.r[16].w[0]+16);
             const unsigned cell=ld16(o+22);
             if(!song_cell)song_cell=cell;
-            check(song_cell==cell && ld16(o+24)==18*16,"song description cells changed between rows");
-            const auto y0=(1824+60+55)*16u;
-            check((y==y0 || y==y0+24*16) && pen>=x && pen-x+cell<=(y==y0?190u:282u)*16,
+            check(song_rows<2 && song_cell==cell && ld16(o+24)==16*16 &&
+                  cell>=12*16 && cell<=16*16,"song width or common height changed");
+            if(song_text[song_rows].empty())song_text[song_rows]=ui::state.composed_draw.target;
+            const auto y0=(1824+60+55+24*song_rows)*16u;
+            check(x==(1728+40+12)*16 && y==y0+16 && pen>=x && pen-x+cell<=(song_rows?282u:190u)*16,
                   "song description crossed TOTAL or the right panel inset");
         }
         drawn.push_back(256u*ld8(current)+ld8(current+1));

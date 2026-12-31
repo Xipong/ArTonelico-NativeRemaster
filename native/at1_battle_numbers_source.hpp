@@ -297,7 +297,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         const bool overhang=numbers::Row{*current,{},kind}.end_x()>16*src::width;
         if (x>(src::gs_origin_x+src::width)*16 && !overhang) return {};
         numbers::PercentAnchor placement{};
-        if (draw.wide && at1_battle_hud::burst_panel_enabled())
+        if ((draw.wide || overhang) && at1_battle_hud::burst_panel_enabled(draw.wide,x_scale))
             if (const auto party=at1_battle_hud::burst_panel_party(sp,d))
                 placement={*party,draw.frame,draw.epoch,x_scale};
         row=numbers::percentage(*current,placement);

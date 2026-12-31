@@ -612,6 +612,37 @@ void keymap_scenario(const std::filesystem::path &directory) {
     assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);
     start_edges(g_keys,SDL_SCANCODE_P);
+    quickmenu::use_font(nullptr,true);
+    g_notice_text=kStartNotice;
+    assert(send(C::begin) && send(C::controls));
+    bind(keymap::Cross,SDL_SCANCODE_RETURN);
+    assert(g_notice_text==kStartNotice && kStartNotice==
+        "Карта [M]  Прыжок / Назад [Enter]  Подтвердить [Keypad Enter, Space, E, Middle Mouse, Left Ctrl, Right Ctrl, Backspace]  Меню игры [Tab, T]");
+    namespace pc=at1::pc_settings;
+    const auto selected=pc::build(page::snapshot,2);
+    assert(selected.rows[2].starts_with(U"> Действие/ОК: KPENT"));
+    assert(pc::key_details(selected)==U"KPENT, SPACE, E, M3, LCTRL, RCTRL, BKSP");
+    assert(pc::build(page::snapshot,1).note==U"Назначение сохранено");
+    load_keys();
+    assert(keymap::keys_text(g_keys,keymap::Circle)=="Keypad Enter, Space, E, Middle Mouse, Left Ctrl, Right Ctrl, Backspace");
+    // A long but valid file assignment must remain inspectable in both directions.
+    write(initial+"\ncircle = A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z\n");
+    assert(send(C::controls_back) && send(C::controls));
+    std::string joined;
+    const auto parts=page::snapshot.controls_parts;
+    assert(parts>1);
+    for(unsigned part=0;part<parts;++part) {
+        assert(page::snapshot.controls_page==0 && page::snapshot.controls_part==part);
+        if(part)joined+=", ";
+        joined+=page::snapshot.key_rows[2].keys.data();
+        assert(send(C::key_page));
+    }
+    assert(joined=="A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z");
+    assert(page::snapshot.controls_page==1 && send(C::key_page,-1));
+    assert(page::snapshot.controls_page==0 && page::snapshot.controls_part==parts-1);
+    bind(keymap::Circle,SDL_SCANCODE_U);
+    assert(page::snapshot.controls_part==0 && page::snapshot.controls_parts==1);
+    assert(send(C::controls_back) && send(C::cancel));
 }
 
 static unsigned card_errors=0;

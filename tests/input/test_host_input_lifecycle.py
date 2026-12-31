@@ -78,14 +78,23 @@ class HostInputLifecycle(unittest.TestCase):
                       source_function(source, "void controller_button_event(") +
                       source_function(source, "void drain_native_actions() {"))
 
-    def test_wheel_binding_consumer(self):
+    def capture_source(self):
         owners = ROOT / "upstream/runtime/host/window"
         bindings = (owners / "bindings.cpp").read_text()
         functions = [source_function(bindings, signature) for signature in
                      ("bool controller_input(", "SDL_JoystickID controller_id(const",
                       "SDL_JoystickID controller_id(SDL_GameController", "int binding_input(", "bool binding_cancelled(")]
         functions.append(source_function((owners / "settings.cpp").read_text(), "bool system_controls_event("))
-        self.run_host('wheel_binding_consumer', 'capture_event.inc', "\n".join(functions))
+        return "\n".join(functions)
+
+    def test_wheel_binding_consumer(self):
+        self.run_host('wheel_binding_consumer', 'capture_event.inc', self.capture_source())
+
+    def test_binding_capture_hotplug(self):
+        source = (ROOT / 'upstream/runtime/host/window/input.cpp').read_text()
+        poll = source_function(source, 'static void poll_controllers(')
+        self.run_host('binding_capture_hotplug', 'capture_event.inc',
+                      self.capture_source() + poll[:poll.index('    poll_port(0);')] + '}\n')
 
     def run_host(self, name, include=None, content=None):
         with tempfile.TemporaryDirectory() as directory:

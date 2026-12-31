@@ -53,15 +53,21 @@ inline Token glyph(std::uint32_t offset,std::uint16_t pair,char32_t scalar,
     const bool hyphen=scalar==U'-' || scalar==U'‐';
     return {offset,2,advance,ink,1,1,true,space,false,space,close,open,decimal,sentence,hyphen};
 }
-// Conservative occupied row envelope of a plain, stock full-cell run.
-// Only ordinary CP932 pairs and authored CR are accepted. The final
-// automatic advance past the last occupied row is not a visible row.
-inline unsigned stock_plain_rows(std::span<const std::uint8_t> bytes,unsigned columns) {
+// Conservative occupied row envelope of a stock full-cell run. An inline
+// font adds columns without forcing a wrap until the next ordinary pair.
+template<class MeasureRun>
+inline unsigned stock_rows(std::span<const std::uint8_t> bytes,unsigned columns,MeasureRun measure) {
     if(!columns || columns>=255 || bytes.empty() || bytes.size()>4096 ||
-       bytes.back() || (bytes.size()-1)%2) return 0;
+       bytes.back()) return 0;
     unsigned rows=1,col=0,glyphs=0;
-    for(std::size_t at=0;at+1<bytes.size();at+=2) {
+    for(std::size_t at=0;at+1<bytes.size();) {
         const auto lead=bytes[at],trail=bytes[at+1];
+        if(lead=='#') {
+            const auto [size,advance]=measure(at);
+            if(!size || size>=bytes.size()-at || col>254 || advance>254-col)return 0;
+            at+=size;col+=advance;continue;
+        }
+        at+=2;
         if(lead=='C' && trail=='R'){++rows;col=0;}
         else {
             if(!((lead>=0x81 && lead<=0x9f)||(lead>=0xe0 && lead<=0xfc)) ||
@@ -72,6 +78,9 @@ inline unsigned stock_plain_rows(std::span<const std::uint8_t> bytes,unsigned co
         if(rows>20)return 0;
     }
     return glyphs?rows:0;
+}
+inline unsigned stock_plain_rows(std::span<const std::uint8_t> bytes,unsigned columns) {
+    return stock_rows(bytes,columns,[](std::size_t){return std::pair{0u,0u};});
 }
 struct Layout {
     std::vector<std::uint8_t> bytes;
@@ -171,13 +180,25 @@ template<class Decode>
 void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
     mark_russian_links(tokens,decode,true);
     unsigned quotes=0;
-    for(auto &t:tokens) {
+    bool word_start=true;
+    for(std::size_t i=0;i<tokens.size();++i) {
+        auto &t=tokens[i];
         if(t.metric) {
             const auto ch=decode(t.offset);
             if(ch==U'«')++quotes;
             if(ch==U'»' && quotes)--quotes;
-            if(ch==U'…')t.glue_left=t.sentence_end=true;
+            if(ch==U'…') {
+                // In "Что?! …Мне?!" the pause introduces the next word.
+                // Skip neutral controls, but never a blank or authored CR.
+                auto next=i+1;
+                while(next<tokens.size() && !tokens[next].newline && !visible(tokens[next]))++next;
+                const auto letter=next<tokens.size() && tokens[next].metric ? decode(tokens[next].offset) : char32_t{};
+                if(word_start && ((letter>=U'А' && letter<=U'я') || letter==U'Ё' || letter==U'ё'))
+                    t.glue_right=true;
+                else t.glue_left=t.sentence_end=true;
+            }
         }
+        if(t.newline || visible(t))word_start=t.newline || t.space;
         // A short quoted term is usually one semantic unit. Long quotations
         // may still wrap, and authored CRs remain authoritative.
         if(t.newline)quotes=0;
@@ -224,7 +245,7 @@ inline const char *message(Error error) noexcept {
 
 namespace detail {
 // A readable line can end only at a word break, compound split, CR or EOF.
-// Count columns by token range: every non-CR token is one measured glyph.
+// Inline objects contribute their native column count, not a glyph slot.
 inline bool word_break(std::span<const Token> tokens, std::size_t i, bool dialogue) {
     const auto &left=tokens[i-1];
     if(dialogue)while(i<tokens.size() && !tokens[i].newline && !visible(tokens[i]))++i;
@@ -299,8 +320,8 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
         if (!t.newline) {
             // The dialogue adapter admits only known neutral controls here.
             // They occupy bytes, but not a glyph, column or reveal operation.
-            if(dialogue && t.inline_object) {
-                // A source-authenticated inline image owns its native width,
+            if(t.inline_object) {
+                // A source-authenticated image or font run owns its native width,
                 // not an ordinary text operation. Its bytes and extent remain
                 // indivisible when selecting a word boundary near the image.
                 if(t.metric || t.operations || !t.advance || !t.ink || t.ink!=t.advance || t.space)

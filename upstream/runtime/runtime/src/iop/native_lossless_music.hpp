@@ -60,8 +60,8 @@ public:
     // Transactional V3 manifest load; relative files stay under its directory.
     bool load_manifest(const std::filesystem::path&, std::string *error=nullptr);
     std::vector<TrackEntry> tracks() const; // metadata snapshots; no file I/O
-    // Snapshot of validated metadata, without file I/O or a shared mutable cursor.
-    // Registration and reads still require the same serialized owner. A later
+    // Once registration is complete, the index and metadata are immutable.
+    // Safe alongside PCM reads: no file I/O or mutable reader state. A later
     // file read can fail even when metadata exists; handle replacement failure.
     std::optional<TrackDescription> describe(TrackKey) const;
 private:

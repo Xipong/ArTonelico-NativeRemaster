@@ -457,13 +457,41 @@ void placement_refusals() {
         check(bool(plan) && !num::percent_origin(plan->draw.row),"hidden/foreign/empty party cannot relocate Burst");
     }
 }
-void wide_burst_panel() {
+void classic_burst_numbers() {
+    ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+    for(unsigned x:{530u,597u,598u,759u}) {
+        auto c=list_entry({.burst=true,.current=410,.burst_x=x,.burst_y=141,.collapsed=true});
+        if(x>597) {
+            st64(party+448,0);
+            check(!source::detail::prepare(c),"hidden roster moved an offscreen classic Burst");
+            st64(party+448,0x10000);
+        }
+        check(source::draw_list(c)==2 && native_calls==1 && !captured.wide && !captured.party.invocation,
+              "classic close camera dropped the active Burst row without a window ticket");
+        const auto &row=captured.row;
+        const auto paint=num::display_row(row,captured.wide);
+        check(row.current.x==int(x-36)*16 && row.end_x()==int(x+43)*16 &&
+              paint.current.x==int(std::min(x,597u)-36)*16 && paint.current.y==117*16 &&
+              paint.width()==79 && paint.end_x()<=640*16 && !num::percent_origin(row),
+              "classic Burst must shift only the painted row and only by its overflow");
+        if(x>597) {
+            auto stale=captured;++stale.row.placement.epoch;
+            auto wrong_aspect=captured;wrong_aspect.wide=true;
+            check(!num::valid(stale) && !num::valid(wrong_aspect),"stale roster authorized a classic close-up");
+        }
+    }
+    ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+}
+void burst_panel() {
     namespace h=ps2::at1_battle_hud;
     constexpr int u=16, base_x=1728*u, base_y=1824*u;
     constexpr unsigned owner=party+h::burst_offset-h::party_offset;
-    for(const std::array camera : std::array{std::array{469,168},std::array{759,141}}) {
+    ps2::at1_widescreen::Patch cold;
+    for(const std::array camera : std::array{std::array{469,168},std::array{597,180},
+                                           std::array{598,180},std::array{759,141}}) {
         const auto [x,y]=camera;
-        const auto list=list_entry(Scenario{.burst=true});
+        const auto list=list_entry(Scenario{.burst=true,.current=410,.burst_x=unsigned(x),
+                                            .burst_y=unsigned(y),.collapsed=x>=598});
         const auto sp=list.r[29].w[0];
         st16(owner+40+100,x);
         st16(owner+40+102,y);
@@ -494,7 +522,7 @@ void wide_burst_panel() {
             draw.vertices[0]={unsigned(base_x+(x+x0)*u),unsigned(base_y+(y+y0)*u),42,0x80706050,108,124};
             draw.vertices[1]={unsigned(base_x+(x+x1)*u),unsigned(base_y+(y+y1)*u),42,0x80706050,188,924};
             const auto old=draw;
-            check(h::place_burst_gauge(leaf,fill?6:0,sprite,draw),"owned gauge accepts all four sprites");
+            check(h::place_burst_gauge(leaf,fill?6:0,sprite,draw,true),"owned gauge accepts all four sprites");
             for(unsigned j=0;j<2;++j) {
                 const auto &a=old.vertices[j],&b=draw.vertices[j];
                 check(int(b.x)-int(a.x)==(614-x)*u && int(b.y)-int(a.y)==(180-y)*u &&
@@ -502,11 +530,23 @@ void wide_burst_panel() {
                       "gauge uses a stable common translation without rescaling its live fill");
             }
             auto other=old;
-            check(!h::place_burst_gauge(leaf,fill?6:0,sprite+20,other) && other.vertices[0].x==old.vertices[0].x,
+            check(!h::place_burst_gauge(leaf,fill?6:0,sprite+20,other,true) && other.vertices[0].x==old.vertices[0].x,
                   "foreign sprite cannot use Burst's lane");
             ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
-            check(!h::place_burst_gauge(leaf,fill?6:0,sprite,other) && other.vertices[0].y==old.vertices[0].y,
-                  "classic gauge is not moved even with wide session bound");
+            st64(party+448,0);
+            check(!h::place_burst_gauge(leaf,fill?6:0,sprite,other,false) && other.vertices[0].x==old.vertices[0].x,
+                  "hidden party cannot bring back an offscreen gauge");
+            st64(party+448,0x10000);
+            for(auto *session:{&cold,&ps2::at1_widescreen::session()}) {
+                auto classic=old;
+                session->screen_draw(leaf,sprite,fill?6:0,classic);
+                for(unsigned j=0;j<2;++j) {
+                    const auto &a=old.vertices[j],&b=classic.vertices[j];
+                    check(int(b.x)-int(a.x)==std::min(0,597-x)*u && a.y==b.y &&
+                          a.u==b.u && a.v==b.v && a.z==b.z && a.rgba==b.rgba,
+                          "classic gauge and fill must follow the percent sign on cold boot and resize");
+                }
+            }
             ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
         }
     }
@@ -544,8 +584,9 @@ int main(int argc,char**argv) {try {
     check(argc==2,"retail ELF input");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"pinned ELF size");baseline.resize(kRamSize);std::copy(elf.begin()+0x1000,elf.end(),baseline.begin()+0x100000);
-    std::memcpy(g_ram,baseline.data(),kRamSize);
     std::string error;auto &wide=ps2::at1_widescreen::session();
+    classic_burst_numbers();
+    std::memcpy(g_ram,baseline.data(),kRamSize);
     check(wide.bind_cold_boot(elf,error),error.c_str());check(wide.begin_frame(42),"source wide frame");
     for(unsigned bank:{0u,1u})for(unsigned prior:{0u,7u,509u}) {
         Scenario s;s.bank=bank;s.prior=prior;differential(s);s.row=9;s.current=7;s.maximum=99;differential(s);
@@ -592,6 +633,7 @@ int main(int argc,char**argv) {try {
     check(painted(classic_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x() &&
           painted(wide_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x()-2*16,
           "queued HP/MP rows must retain the aspect active at submission");
-    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();wide_stat_spacing();wide_burst_panel();centered_burst_aperture();
+    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();wide_stat_spacing();
+    classic_burst_numbers();burst_panel();centered_burst_aperture();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

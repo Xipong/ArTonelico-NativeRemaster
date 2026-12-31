@@ -14,9 +14,13 @@ void refresh_cursor() {
 void publish_key_bindings() {
     at1_host_input::publish(g_keys);
     const bool showing_bindings = g_notice_text == kStartNotice;
-    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
-        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
-        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]";
+    const auto hint = [](int action, const char *english, const char *russian) {
+        return std::string(quickmenu::player_text(english, russian)) + " [" + keymap::keys_text(g_keys, action) + "]";
+    };
+    kStartNotice = hint(keymap::R2, "Map", "Карта") + "  "
+        + hint(keymap::Cross, "Jump / Back", "Прыжок / Назад") + "  "
+        + hint(keymap::Circle, "Confirm", "Подтвердить") + "  "
+        + hint(keymap::Triangle, "Game menu", "Меню игры");
     if (showing_bindings) g_notice_text = kStartNotice;
 }
 

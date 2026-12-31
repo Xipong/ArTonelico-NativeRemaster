@@ -2056,7 +2056,28 @@ void unlit_triangle_clip_w_planes() {
     }
 }
 
+void rigid_triangle_footprint_samples() {
+    constexpr raster::Viewport vp{{640,448},{640,448},{1728*16,1824*16},1};
+    constexpr scene_snapshot_batch::Rect full{0,0,640,448};
+    constexpr raster::Bounds bounds{{{-20,-20,0,1},{20,20,0,1}}};
+    constexpr scene_source::Vector clip{1,1,2048.5f,2047.5f};
+    auto chart=raster::identity_matrix;
+    chart[3]={2048,2048,0,1};
+    const auto visible=rigid_triangle_footprint(chart,clip,full,vp,bounds);
+    need(visible.area() && visible!=full && visible==raster::Projection(chart).rigid_bounds(full,vp,bounds),
+         "visible rigid sample retains the projected write footprint");
+    chart[3][0]+=4096;
+    need(!rigid_triangle_footprint(chart,clip,full,vp,bounds).area(),"HiP rejects wrapped X before raster projection");
+    need(rigid_triangle_footprint(chart,{0,0,2048.5f,2047.5f},full,vp,bounds)==full &&
+         rigid_triangle_footprint(chart,{1,1,1,1},full,vp,bounds)==full,
+         "disabled clip axes or uncertain W retain conservative wrap coverage");
+    chart[3][0]=2700;
+    need(!rigid_triangle_footprint(chart,{0,0,1,1},full,vp,bounds).area(),
+         "ordinary raster bounds still reject an unwrapped box with disabled clip axes");
+}
+
 void unlit_triangle_scissor_planes() {
+    rigid_triangle_footprint_samples();
     struct Case {unsigned axis;float shear;bool wrap;bool submitted;};
     constexpr Case cases[]{
         {0,100,false,false}, {1,100,false,false}, // positive-W triangle lies beyond the viewport
@@ -4441,11 +4462,14 @@ void opaque_screen_depth() {
         }
         auto encoder=at1VkBeginEncoding(g_device);
         measure_world=true;world_color_copies=world_depth_copies=0;
-        need(scene.record_at(1,encoder,*target),"record adjacent raw Screen triangles");
+        OwnedScene::RasterStats stats{};
+        need(scene.record(1,encoder,*target,nullptr,{},nullptr,nullptr,&stats),"record adjacent raw Screen triangles");
         measure_world=false;
         const auto expected=barrier || pull_edge ? 3u : 2u;
         need(world_color_copies==expected && world_depth_copies==(depth_test ? expected : 0u),
              "only matching opposite diagonal halves can share the previous RGB and Z");
+        if (depth_test) need(stats.joined==3u-expected,
+             "only sample-disjoint Screen triangles may share both FB_ONLY passes");
         visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);

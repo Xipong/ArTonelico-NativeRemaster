@@ -11,6 +11,18 @@ def wrap(name,body,endpoint=''):
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}{traps}}}\n'
 
 
+def bind_selector_operand(body, expression, *, cancel=False):
+    # Confirm (0x11e870) and Cancel (0x11e900) read the same folded address.
+    # Match the following mask so another pad read cannot consume this pulse.
+    mask = 0x4000 if cancel else 0x2000
+    read = '    set32(c.r[15], ld32(0x00ADEA30u));'
+    original = ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
+                f'{read}\n'
+                f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;\n')
+    assert body.count(original) == 1, f'Expected one selector read before mask {mask:#x}'
+    return body.replace(original, original.replace(read, f'    set32(c.r[15],{expression});'))
+
+
 def list_render_bodies(src):
     """The same type-25 draw, row capture and selector setter serve Items and Recipe."""
     a,b,l=src['0007'],src['0005'],src['0010']
@@ -32,7 +44,7 @@ def original_list_bodies(elf, generated):
     for unit, text in src.items():
         assert hashlib.sha256(text.encode()).hexdigest() == PINS[unit], f'original Items unit {unit} drift'
     a=src['0007']
-    confirm=part(a,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],fixture_operand);',1)
+    confirm=bind_selector_operand(part(a,0x11e830,0x11efbc), 'fixture_operand')
     mapping=part(src['0071'],0x2c4ca8,0x2c4cf0)
     pattern=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
     mapping, matches = re.subn(pattern, '{ c.pc=c.r[15].w[0];return; }', mapping)

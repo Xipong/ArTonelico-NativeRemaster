@@ -367,6 +367,30 @@ void exercise_stage_environment(unsigned context) {
     const auto resumed=resume_strip();
     assert(resumed->atlas_cell==bounds);
     assert(resume_strip()==resumed);
+    // The record can select another descriptor without rewriting the strip.
+    // Its row, not the original descriptor's, must authorize atlas clamping.
+    constexpr auto alternate=source+0x700,other_cell=material+60;
+    const std::array<std::uint16_t,7> other_row{slot,16,12,19,15,4,4};
+    std::memcpy(PS2_RAM+other_cell,other_row.data(),sizeof other_row);
+    st32(alternate,other_cell);st16(alternate+12,50);st32(alternate+28,0x80602040);
+    st32(decor_list,alternate);
+    const auto switched=draw_list(decor_list,decor,0x1dd904);
+    assert(!switched->front()->atlas_cell && switched->front()->tint==0x80602040);
+    assert(switched->front()->geometry==fixed->front()->geometry);
+    assert(!resume_strip()->atlas_cell && resumed->atlas_cell==bounds);
+    st32(alternate,material);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    assert(resume_strip()->atlas_cell==bounds && !switched->front()->atlas_cell);
+    // Neither an event nor a different mesh layout can reuse the static run.
+    st16(alternate+12,10);
+    assert(!env::submit(after,decor_list,env::Role::decor));
+    st16(alternate+12,50);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    st16(decor_list+4,1);
+    assert(!env::submit(after,decor_list,env::Role::decor) && !resume_strip()->atlas_cell);
+    st16(decor_list+4,2);
+    st32(decor_list,source+0x300);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->tint==fixed->front()->tint);
     // Index and table changes alone must retire the old certificate.
     st16(source+0x300+8,1);
     assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);

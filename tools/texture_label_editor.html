@@ -162,8 +162,8 @@ function validateFields(fields, rect, native, layout) {
     numeric(fields.padding ?? 0,'native padding',0,16,true);
     if (FIXED_EFFECTS.some(k => own(fields, k))) throw Error('Эффекты и интервал задаёт menu-gradient.');
     const text = fields.render ?? fields.ru;
-    if (text.length > 120 || /[^\x20-\x7eА-Яа-яЁё]/.test(text))
-      throw Error('Native labels: render (или ru) — одна непустая строка до 120 символов ASCII или русской кириллицы.');
+    if (text.length > 120 || /[^\x20-\x7eА-Яа-яЁё№]/.test(text))
+      throw Error('Native labels: render (или ru) — одна непустая строка до 120 символов ASCII, русской кириллицы или №.');
     return;
   }
   for (const key of ['font_size','minimum_font_size']) if (own(fields, key)) numeric(fields[key], key, 1, Number.MAX_SAFE_INTEGER);

@@ -437,6 +437,11 @@
       "style": "menu",
       "native_preset": "menu-gradient",
       "text_regions": [
+        {"ja": "Magic", "ru": "Магия", "rect": [0, 25, 62, 21], "font_size": 16, "minimum_font_size": 13, "align": "center"},
+        {"ja": "Dive Point", "ru": "Очки погружения", "rect": [0, 71, 111, 18], "font_size": 14, "minimum_font_size": 11, "align": "center"},
+        {"ja": "Item", "ru": "Вещь", "rect": [62, 25, 50, 18], "font_size": 15, "minimum_font_size": 12, "align": "center"},
+        {"ja": "Skill", "ru": "Навык", "rect": [68, 43, 50, 18], "font_size": 15, "minimum_font_size": 12, "align": "center"},
+        {"ja": "Change", "ru": "Смена", "rect": [0, 89, 83, 21], "font_size": 16, "minimum_font_size": 13, "align": "center"},
         {
           "ja": "装備",
           "ru": "Снаряжение",
@@ -985,6 +990,7 @@
       "style": "menu",
       "native_preset": "menu-gradient",
       "text_regions": [
+        {"ja": "No.", "ru": "№", "rect": [100, 0, 28, 15], "font_size": 14, "minimum_font_size": 13, "align": "right"},
         {
           "ja": "Page",
           "ru": "Страница",
@@ -1049,6 +1055,16 @@
           "align": "center",
           "padding": 0
         }
+      ]
+    },
+    {
+      "id": "r2553-m7",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {"ja": "グラスメルクレシピカード", "ru": "Рецепт синтеза", "rect": [101, 0, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"},
+        {"ja": "人物カード", "ru": "Карта персонажа", "rect": [101, 32, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"},
+        {"ja": "モンスターカード", "ru": "Карта монстра", "rect": [101, 16, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"}
       ]
     },
     {

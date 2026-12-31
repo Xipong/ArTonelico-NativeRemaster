@@ -64,9 +64,10 @@ public:
             }
         };
         if (command.disjoint_split) {
-            assert(command.look.two_pass && command.prepared && !command.clipped);
-            emit(command.prepared->color,command.look,false,command.run.first_vertex,command.vertices);
-            emit(command.prepared->depth,command.look,true,command.run.first_vertex,command.vertices);
+            assert(command.look.two_pass && (!command.clipped || command.regions.size()==1));
+            const auto [color,depth]=command.prepared ? *command.prepared : prepare_raster_pipelines(command.look);
+            emit(color,command.look,false,command.run.first_vertex,command.vertices);
+            emit(depth,command.look,true,command.run.first_vertex,command.vertices);
         } else if (command.look.two_pass) {
             record_split_shapes(command.run,command.look,command.run.first_vertex,emit,
                                 WorldPath::none,command.prepared);

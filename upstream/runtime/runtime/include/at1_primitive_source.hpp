@@ -11,6 +11,7 @@
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <bit>
+#include <cstring>
 
 namespace ps2::at1_primitive_source {
 namespace detail {
@@ -66,6 +67,51 @@ inline void publish_icon(Cpu &c,unsigned stack,unsigned primitive,screen_source:
     for(unsigned i=0;i<4;++i)source.vertices[i]={draw.vertices[i].x,draw.vertices[i].y};
     at1_battle_pointer::observe_primitive_draw(source);
 }
+}
+
+// Each empty bucket is {next, type=0}. The original loop still executes
+// the final iteration, the terminator and any backedge that can yield.
+inline void link_empty_buckets(Cpu &c) {
+    const auto index=c.r[13].sd[0],limit=c.r[12].sd[0];
+    if(c.budget<8 || index<0 || index>=limit || limit>0x7fffffff ||
+       c.r[15].w[0]!=unsigned(index)*8)return;
+    const auto count=std::min(unsigned(c.budget)/8,unsigned(limit-index-1));
+    const auto at=c.r[4].w[0]+c.r[15].w[0];
+    if(!count || at>=kRamSize || count>(kRamSize-at)/8 ||
+       !ram_policy::group_ram_writes(at,count*8))return;
+    auto *out=ram_access_range(at,count*8);
+    for(unsigned i=0;i<count;++i) {
+        const std::uint32_t bucket[]{at+(i+1)*8,0};
+        std::memcpy(out+i*8,bucket,sizeof bucket);
+    }
+    set32(c.r[13],unsigned(index)+count);
+    set32(c.r[14],at+count*8);
+    set32(c.r[15],(unsigned(index)+count)*8);
+    c.budget-=int(count*8);
+}
+
+// A zero tag dispatches through a writable guest table. Only fold a run
+// while the live target is the empty handler and the links are sequential.
+inline void visit_empty_buckets(Cpu &c) {
+    constexpr unsigned table=0x9858c0, empty=0x12f918, clocks=2+4+7+2;
+    const auto at=c.r[16].w[0];
+    if(!at || c.budget<int(clocks))return;
+    const auto slots=ram_uncontended_span(at,unsigned(c.budget)/clocks*8);
+    unsigned bytes=0;
+    while(bytes+8<=slots.size()) {
+        std::uint32_t bucket[2];
+        std::memcpy(bucket,slots.data()+bytes,sizeof bucket);
+        if(bucket[1] || bucket[0]!=at+bytes+8)break;
+        bytes+=8;
+    }
+    if(!bytes)return;
+    const auto target=ram_uncontended_span(table,4);
+    if(target.size()!=4 || load<std::uint32_t>(target.data())!=empty)return;
+    set32(c.r[14],table);
+    set32(c.r[15],empty);
+    set32(c.r[16],at+bytes);
+    c.pc=empty;
+    c.budget-=int(bytes/8*clocks);
 }
 
 // 10F0E8 authors the four independent edges of a rectangle. Its eight

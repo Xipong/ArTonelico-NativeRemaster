@@ -150,7 +150,9 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     e, f, writer, hse_writer, projected = map(unit, (0x1E, 0x1F, 4, 9, 0x16))
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
-    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'aaa2bb6f7991d841e55d48bb90096e53b0bd1ad1a08946bede58c3d5bb0919db'
+    # Expanding the grouped save of r16, r17, r18, ra at sp+80..104 into
+    # four st64 calls reproduces the previous projection slice byte for byte.
+    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'c018efce385a8f54c2d128b50f63d100ff09177d3871a3e64821b52dcbe10046'
     trace = (HERE / 'retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'

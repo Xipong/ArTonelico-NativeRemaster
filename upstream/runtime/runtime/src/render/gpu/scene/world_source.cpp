@@ -815,7 +815,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         !object.program->skin && !object.program->uv && !surface && !draw.replacement &&
         object.space==scene_source::WorldSpace::world &&
         (setup[0]&(2u|16u))==2u && !(setup[7]&(15u<<24)) ? alternate : object.geometry;
-    const auto mesh=LV.world_resources.get({object.lifetime,object.resource,geometry->variant},geometry,
+    auto mesh=LV.world_resources.get({object.lifetime,object.resource,geometry->variant},geometry,
         [&] { return resident_mesh(geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
     LV.world_states.publish_resource(parameters,object.resource);
@@ -1009,29 +1009,26 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         !object.program->skin && !object.program->uv && !surface && !draw.room_visibility &&
         object.space==scene_source::WorldSpace::world && !object.floor_plane_count &&
         object.panorama_edge==scene_source::PanoramaEdge::none;
+    auto skin_prefix=object.program && object.program->program==5 ?
+        mesh->skin_at(*object.geometry) : nullptr;
+    auto program=source_world_program(object,parameters.program);
     const auto acquire=[&] {
         if(rigid) {
-            // These draws already publish a new animated pose lease. Keep
-            // mesh, material and program residency, not a second per-object
-            // owner to recycle the independently retained publication.
+            // Animated parts publish independently. Construct their instance
+            // directly from the finished draw instead of clearing it first.
             parameters.instances.reset();
-            return std::pair{std::make_shared<WorldInstance>(),false};
+            return std::pair{std::make_shared<WorldInstance>(std::move(draw)),false};
         }
         if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
         return parameters.instances->acquire(object.resource);
     };
     auto [instance,pooled]=acquire();
-    decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
-        mesh->skin_at(*object.geometry) : nullptr;
-    // The previous source is still the instance's draw here.
-    const auto program=source_world_program(object,parameters.program);
-    const auto &program_state=program->state;
     // A returned instance may never have reached a sampler (most distant
     // HiP parts or a superseded scene). There is no proof to invalidate.
     if(pooled && (instance->preparations.visual.has_readers() ||
                   (instance->preparations.physical && instance->preparations.physical->has_readers()))) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
-            surface,program_state,scissor);
+            surface,program->state,scissor);
         // The reference pose binds to its first sampled viewport. A kept
         // pose bound to another chart rebinds at this publication's target.
         const auto &chart_gen=*SC.target().gen;
@@ -1047,33 +1044,35 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         republish(instance->preparations.visual);
         if(instance->preparations.physical)republish(*instance->preparations.physical);
     }
-    instance->mesh=mesh; instance->material=parameters.material;
+    if(!rigid)instance->source=std::move(draw);
+    const auto &published=instance->source.object;
+    instance->mesh=std::move(mesh); instance->material=parameters.material;
     instance->skin_prefix=std::move(skin_prefix);
     instance->sampled_surface=std::move(surface);
 #ifdef _WIN32
     // The resolved player pose carries the render owner's immutable source token
     // through delayed encoding. Reset it on reuse of pooled instances.
-    const auto actor_class=object.resource>>32;
+    const auto actor_class=published.resource>>32;
     const auto source=(actor_class==0x41435452 || actor_class==0x41435453) &&
-        std::uint32_t(object.resource)==0xd0ad50 ? ps2::renderer::input_source_frame() : 0;
+        std::uint32_t(published.resource)==0xd0ad50 ? ps2::renderer::input_source_frame() : 0;
     instance->player_qa_source=source && at1_input_response::includes(source) ? source : 0;
 #endif
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    if(object.program)parameters.program=program;
-    instance->program=program;
+    if(published.program)parameters.program=program;
+    instance->program=std::move(program);
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
     auto &target_gen=*SC.target().gen;
-    append_world(target_gen,authored_scene::layout.load(std::memory_order_acquire),instance);
+    const auto triangles=instance->mesh->count/3;
+    append_world(target_gen,authored_scene::layout.load(std::memory_order_acquire),std::move(instance));
     publish_depth_write(access.depth);
-    if (access.color) pointer_color_write(target_gen,object.frame);
-    if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
-        object.source.version==scene_source::qmap_version)
-        target_gen.encounter_field=object.source.camera.generation;
-    instance->source=std::move(draw);
-    SC.target().triangles+=mesh->count/3;
+    if (access.color) pointer_color_write(target_gen,published.frame);
+    if (access.color && (published.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
+        published.source.version==scene_source::qmap_version)
+        target_gen.encounter_field=published.source.camera.generation;
+    SC.target().triangles+=triangles;
 }
 } // namespace ps2::renderer::gpu::hw

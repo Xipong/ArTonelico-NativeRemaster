@@ -92,11 +92,22 @@ inline bool has_glyph_overlap(const Row &row) {
     }
     return false;
 }
+// In 4:3 the camera owns the position until the suffix crosses the edge.
+// Its right edge is fixed relative to the gauge regardless of digit count.
+inline constexpr int classic_burst_dx(int right16) noexcept {
+    namespace coords=ui_coordinates::source;
+    return std::min(0,coords::width*coords::gs_units-right16);
+}
 // The original slash can overlap the first cell of the maximum by one
 // logical pixel. In the wide layout keep one pixel of breathing room
 // between both runs without moving the card's right-aligned maximum.
 // This is paint placement only; the original row still owns retirement.
 inline Row display_row(const Row &source, bool wide) {
+    if (!wide && source.kind==Kind::burst && source.placement.x_scale==camera::classic_x_scale) {
+        auto row=source;
+        row.current.x+=classic_burst_dx(source.end_x());
+        return row;
+    }
     if (!wide || source.kind!=Kind::stats) return source;
     auto row=source;
     const auto slash_width=int(glyph(source.kind,'/').width)*source.current.step;
@@ -156,16 +167,19 @@ struct BurstPanel {
     }
     static constexpr int gauge_left(float scale) noexcept {return center_x(scale)-gauge_width/2;}
 };
+inline bool valid_percent_anchor(const PercentAnchor &anchor) noexcept {
+    namespace coords = ui_coordinates::source;
+    const auto [left,right,top]=anchor.party;
+    return anchor.frame && anchor.epoch && anchor.x_scale>0.f && anchor.x_scale<=camera::classic_x_scale &&
+        left>=0 && right<=coords::width*coords::gs_units && left<right &&
+        top>=0 && top<=coords::height*coords::gs_units;
+}
 struct PercentOrigin { int x{}, y{}; };
 inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
-    if (row.kind != Kind::burst || !row.placement.frame || !row.placement.epoch ||
-        !valid(row.current,row.kind) || row.current.step!=16) return {};
     namespace coords = ui_coordinates::source;
-    const auto [left,right,top]=row.placement.party;
-    if (left<0 || right>coords::width*coords::gs_units || left>=right ||
-        top<0 || top>coords::height*coords::gs_units) return {};
     const auto scale=row.placement.x_scale;
-    if (!(scale>0.f && scale<::at1::camera::classic_x_scale)) return {};
+    if (row.kind!=Kind::burst || !valid(row.current,row.kind) || row.current.step!=16 ||
+        !valid_percent_anchor(row.placement) || scale==camera::classic_x_scale) return {};
     return PercentOrigin{(BurstPanel::center_x(scale)-int(row.width())/2)*coords::gs_units,
                          (BurstPanel::top-BurstPanel::gap-int(row.height()))*coords::gs_units};
 }
@@ -174,7 +188,7 @@ inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) 
     if (!valid(value,Kind::burst) || value.step!=16) return {};
     Row row{value,{},Kind::burst,placement};
     if (row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
-    if (row.end_x()>16*burst_canvas_limit || (row.end_x()>16*640 && !percent_origin(row))) return {};
+    if (row.end_x()>16*burst_canvas_limit || (classic_burst_dx(row.end_x()) && !valid_percent_anchor(placement))) return {};
     return row;
 }
 
@@ -182,7 +196,8 @@ inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) 
 // only authorizes later movement of the assembled roster with its meter.
 inline bool current_percent_placement(const Draw &draw) noexcept {
     const auto &placement=draw.row.placement;
-    return draw.wide && placement.frame==draw.frame && placement.epoch==draw.epoch &&
+    return draw.wide==(placement.x_scale<camera::classic_x_scale) &&
+        placement.frame==draw.frame && placement.epoch==draw.epoch &&
         (!draw.party.invocation || (draw.party.frame==draw.frame && draw.party.epoch==draw.epoch));
 }
 inline bool valid(const Draw &draw) {

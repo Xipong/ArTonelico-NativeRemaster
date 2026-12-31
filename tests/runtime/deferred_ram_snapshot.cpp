@@ -22,6 +22,21 @@ static void check_register_spans() {
     c.r[31].d[0]=22;
     assert(ram_policy::group_ram_writes(edge-8,16));
     store_gprs64<16,31>(c,29,-8);
+    // Two live device values touch but do not cover the stack save. The
+    // final byte then changes owners inside that previously clear gap.
+    unsigned reads=0;
+    const auto pixel=[&](auto *out){++reads;*out=7;};
+    publish_ram_probe(edge-9,1,pixel);
+    publish_ram_probe(edge+8,1,pixel);
+    assert(ram_policy::group_ram_writes(edge-8,16));
+    store_gprs64<16,31>(c,29,-8);
+    assert(!reads && ld64(edge-8)==11 && ld64(edge)==22);
+    publish_ram_probe(edge+7,1,pixel);
+    assert(!ram_policy::group_ram_writes(edge-8,16));
+    store_gprs64<16,31>(c,29,-8);
+    assert(ld64(edge)==22 && !reads);
+    assert(ram_policy::group_ram_writes(edge-8,16));
+    assert(ld8(edge-9)==7 && ld8(edge+8)==7 && reads==2);
     bool read=false;
     publish_ram_probe(edge,8,[&](auto *out){read=true;std::memset(out,1,8);});
     load_gprs64<17,18>(c,29,-8);
@@ -74,6 +89,7 @@ static void check_owner_handoff() {
     ram_overwrite(kRamSize,16);
     assert(rejects([]{(void)ld8(0);}));
     assert(rejects([]{store(g_ram,std::uint8_t{'!'});}));
+    assert(rejects([]{Cpu c{};store_gprs64<16,31>(c,29,0);}));
     assert(rejects([&]{(void)ram_access_range(address,1);}));
     checked.count_down();
     owner.join();

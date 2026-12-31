@@ -2,9 +2,10 @@
 from pathlib import Path
 import os
 import re
-import shlex
 import subprocess
 import sys
+
+from native_fixture_build import NativeProgram, SANITIZERS, SECTIONS, WARNINGS
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -59,20 +60,18 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
         authors.append(f'void {name}(Cpu &c,unsigned) {{\n'+body+'}\n')
     source.write_text(fixture.replace('/* RETAIL_AUTHORS */', ''.join(authors)))
     binary = tmp_path / 'native-ui-texture-source'
-    result = subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O0', '-g', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
-        '-Wno-misleading-indentation', '-Wno-unused-label', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie', '-pthread',
-        '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
-        '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(ROOT / 'upstream/runtime/core/engine/include'),
-        '-I' + str(ROOT / 'tests/rendering/resources'), '-I' + str(ROOT / 'upstream/runtime/host'), '-I' + str(ROOT / 'upstream/runtime/core/host'),
-        '-I' + str(ROOT / 'tests'),
-        str(source), str(ROOT / 'native/at1_widescreen.cpp'),
-        str(ROOT / 'native/at1_texture_labels.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),
-        str(ROOT / 'native/at1_text_overlay.cpp'),
-        '-o', str(binary),
-    ], text=True, capture_output=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
+    # The AOT runner already parallelizes suites. Budget each sanitized TU
+    # independently instead of sharing one compiler timeout across all five.
+    NativeProgram(
+        (source, 'native/at1_widescreen.cpp', 'native/at1_texture_labels.cpp',
+         'native/at1_system_menu.cpp', 'native/at1_text_overlay.cpp'),
+        includes=('native', 'upstream/runtime/runtime/include', 'upstream/runtime/engine/include',
+                  'tests/rendering/resources', 'upstream/runtime/host', 'tests'),
+        flags=('-iquote', ROOT / 'tests/ui', '-O0', '-g', '-ffp-contract=off', *WARNINGS,
+               '-Wno-misleading-indentation', '-Wno-unused-label', *SECTIONS, *SANITIZERS,
+               '-fno-omit-frame-pointer', '-pthread'),
+        compiler='g++', link=('-Wl,--gc-sections',), timeout=120,
+    ).build(binary, jobs=1)
     result = subprocess.run([str(binary), str(elf), *([str(quad_output)] if quad_output else [])],
                             text=True, capture_output=True, timeout=60,
                             env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0'})
