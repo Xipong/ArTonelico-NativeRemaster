@@ -483,7 +483,7 @@ void help_plates(const char *assets) {
     for(unsigned i=0;i<help::topics.topics;++i)
         check(!help::title(i).empty(),"missing translated Help title");
     const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
-        [](auto p){return p.topic==2 && p.layout==help::PlateLayout::inn_and_camp;});
+        [](const auto &p){return p.topic==2 && p.legends.front().text==U"Гостиница";});
     check(page!=std::end(help::pages),"missing synthesis Help resource");
     std::vector<std::uint8_t> original(art::bytes,0x55);
     original[0]=17;original[1]=14;original[2]=19;
@@ -525,18 +525,23 @@ void help_plates(const char *assets) {
     if(!assets)return;
     const auto root=std::filesystem::path(assets);
     for(const auto *name:{"HELP16_03.ipu","HELP16_07.ipu"}) {
+        const bool pickup=std::string_view(name)=="HELP16_07.ipu";
         const auto frame=decode_help_plate(root/name);
         const auto verify=[&](bool painted) {
-            unsigned changed=0;
+            unsigned heading=0,first=0,second=0;
             for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
                 const auto i=art::offset(x,y);
                 const bool different=std::memcmp(g_ram+rgb+i,frame.data()+i,3)!=0;
-                check(ld8(rgb+i+3)==frame[i+3] &&
-                      (!different || (painted && 15<=y && y<50 && 248<=x && x<592)),
-                      "Help hook touched non-header RGB or alpha");
-                changed+=different;
+                check(ld8(rgb+i+3)==frame[i+3],"Help hook touched alpha");
+                if(!different)continue;
+                check(painted,"Help hook bypassed admission");
+                if(15<=y && y<50 && 248<=x && x<592)++heading;
+                else if(pickup && 237<=y && y<262 && 293<=x && x<422)++first;
+                else if(pickup && 262<=y && y<288 && 293<=x && x<554)++second;
+                else check(false,"Help hook touched illustration outside lettering");
             }
-            check(bool(changed)==painted,"Help hook did not follow source admission");
+            check(bool(heading)==painted && bool(first)==(pickup && painted) &&
+                  bool(second)==(pickup && painted),"Help hook omitted a line");
         };
         copy_to_ram(rgb,frame.data(),frame.size());
         c.r[31].w[0]=0x134250;art::before_pack(c);verify(false);
@@ -545,7 +550,8 @@ void help_plates(const char *assets) {
         ui::state.mode=Mode::present;
         rasterized.clear();
         art::before_pack(c);verify(true);
-        check(rasterized==help::title(15),"Help plate used a different topic's title");
+        check(rasterized==help::title(15)+(pickup?U"Тема беседы!Не забудьте подобрать":U""),
+              "Help plate used a different title or legend");
     }
 }
 
