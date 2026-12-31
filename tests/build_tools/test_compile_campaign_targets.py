@@ -57,6 +57,24 @@ def test_compile_reports_incomplete_install_without_publishing(tmp_path):
     assert not list(tmp_path.glob('*.at1*'))
 
 
+def test_campaign_diary_clue_and_ayatane_recollection():
+    targets = json.loads((ROOT / 'localization/ru-campaign/story.targets.json').read_bytes())['targets']
+
+    def dialogue(event, row):
+        parts = targets[f'Event/{event}.evd:dialogue/{row}']['parts']
+        return [parts[key] for key in sorted(parts, key=int)]
+
+    # Read down the first column of the entry named in the chest clue.
+    date = targets['Event/464.evd:choice/7/0']['parts']['0']
+    assert date in dialogue(466, 5)[0]
+    initials = ''.join(line[0] for row in range(1, 5) for line in dialogue(464, row))
+    assert initials.upper() == 'НАЖМИНАШКАФ'
+
+    # Lyner quotes Ayatane's three lines verbatim, not a second paraphrase.
+    for i in range(3):
+        assert dialogue(407, 13 + i) == dialogue(492, 26 + i)
+
+
 def test_installed_campaign_build_verify_and_reject_stale_package(tmp_path):
     installed = os.getenv('AT1_INSTALLED_GAME_DATA')
     if not installed:
@@ -67,7 +85,7 @@ def test_installed_campaign_build_verify_and_reject_stale_package(tmp_path):
     receipt = json.loads(built.stdout)
     story_file, ui_file = tmp_path / 'story.at1ru', tmp_path / 'ui.at1ui'
     assert receipt['story_sha256'] == hashlib.sha256(story_file.read_bytes()).hexdigest()
-    assert receipt['story_sha256'] == '83692d9f9663fec9c5186430197065d242c9622cd3b692116f5481bff9161223'
+    assert receipt['story_sha256'] == '1ad39cb7f55ae77418b48e8a0cbf3919d371d260fa05fb9ee0e089b7f21542e3'
     assert receipt['ui_rows'] > 0 and receipt['story_records'] > 0
     assert receipt['ui_sha256'] == hashlib.sha256(ui_file.read_bytes()).hexdigest()
     verified = compile_campaign(installed, authored, '--check', tmp_path)
