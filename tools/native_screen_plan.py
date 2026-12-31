@@ -239,6 +239,10 @@ def callback_lines(plan, image):
 
 
 def screen_records(plan, image):
+    # Keep both retail backedges as the scalar and scheduler boundaries.
+    header, owner = 'at1_primitive_source.hpp', 'ps2::at1_primitive_source::'
+    plan.before(0x12ec3c, 0x01e47821, header, owner + 'link_empty_buckets', 'cpu')
+    plan.before(0x12ed70, 0x520002eb, header, owner + 'visit_empty_buckets', 'cpu')
     header, owner = 'at1_screen_record_source.hpp', 'ps2::screen_record_source::'
     for pc in (0x1104e8, 0x111b00, 0x123068, 0x123408):
         plan.before(pc, instruction(image, pc), header, owner + 'authenticate')

@@ -6,6 +6,30 @@ instrument = load_stage('instrument_screen_primitive_units')
 from aot_stage import source_block_with_newline as body
 
 
+def test_primitive_order_table(tmp_path):
+    from native_compilation_fixture import planned_sources
+    raw, elf = writer_inputs()
+    name = 'unit_000B.cpp'
+    native = planned_sources(raw, elf, ('screen',))[name]
+    parts = []
+    for role, source in [('oracle', (raw/name).read_text()), ('native', native)]:
+        build = body(source, 0x12ec28, 0x12ec9c)
+        walk = body(source, 0x12ed70, 0x12eda4)
+        if role == 'native':
+            assert 'link_empty_buckets(c)' in build
+            assert 'visit_empty_buckets(c)' in walk
+        # Stop on entry to any other handler. Leave the actual table read,
+        # indirect jump, empty handler and both preemptible backedges intact.
+        jump = 'c.pc = t; if (t - 0x0012C000u'
+        assert walk.count(jump) == 1
+        walk = walk.split(jump)[0] + 'c.pc = t; if (t != 0x12f918) return; }\n'
+        walk += body(source, 0x12f918, 0x12f920) + '\nL_0012F920: return;'
+        parts += [f'void {role}_build(Cpu &c) {{\n{build}\n}}',
+                  f'void {role}_walk(Cpu &c) {{\n{walk}\n}}']
+    (tmp_path/'order_table.inc').write_text('\n'.join(parts))
+    check_screen_writer(tmp_path, HERE / 'order_table_cpu.cpp', elf, 'PASS primitive order table')
+
+
 def test_native_primitive_source(tmp_path):
     raw, elf = writer_inputs()
     image = elf.read_bytes()
