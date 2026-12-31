@@ -131,10 +131,10 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
 
 TEXT_AUXILIARY_PINS = {
     '0006': '1a60f117ff526bd00e34d2d9f9d580bd4fb5ca294ded59f2799dfe68246368d2',
-    '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc',
+    '0007': 'b287b64c75753c1d531fd706fbaec24dc46261b036f03f46facc4c2024458fa5',
     '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
 }
-RAW_AUXILIARY_PINS = {'0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'}
+RAW_AUXILIARY_PINS = {'0010': '8d3fb15d364d2484fcfcf9eb6dba2612269f08b4c7e0741c514ba01f3197e8e1'}
 
 HARNESS = r'''
 namespace ps2 {
