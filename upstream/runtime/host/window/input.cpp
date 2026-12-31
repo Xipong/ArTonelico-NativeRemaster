@@ -228,8 +228,13 @@ static void poll_controllers() {
         int count=0;const auto *keys=SDL_GetKeyboardState(&count);
         bool held=SDL_GetMouseState(nullptr,nullptr)!=0;
         for(int i=0;i<count;++i)held|=keys[i]!=0;
-        for(auto *pad:g_pads)if(pad)for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
-            held|=SDL_GameControllerGetButton(pad,SDL_GameControllerButton(b))!=0;
+        // A pad still waiting for its first neutral sample couldn't have
+        // opened capture. Its held buttons must not block a keyboard binding.
+        for(int port=0;port<2;++port) {
+            if(!g_pads[port] || g_connection_gate[port].blocked())continue;
+            for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
+                held|=SDL_GameControllerGetButton(g_pads[port],SDL_GameControllerButton(b))!=0;
+        }
         if(!held)g_controls_wait_release=false;
     }
     poll_port(0);

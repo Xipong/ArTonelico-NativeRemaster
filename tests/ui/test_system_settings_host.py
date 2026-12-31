@@ -10,6 +10,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_windowed_preview_restore_size(tmp_path):
+    """Transient client sizes at Begin must not poison the rollback target."""
+    from native_fixture_build import NativeProgram, run_native
+    from sdl_host_build import source_function
+    source = (ROOT / 'upstream/runtime/host/window/settings.cpp').read_text(encoding='utf-8')
+    (tmp_path / 'edit_player_setting.inc').write_text(source_function(source, 'bool edit_player_setting('))
+    program = NativeProgram(('tests/ui/windowed_preview_cpu.cpp',),
+                            includes=(tmp_path, 'native', 'upstream/runtime/host',
+                                      'upstream/runtime/runtime/include'), sdl=True)
+    run_native(program.build(tmp_path / 'windowed-preview'), tmp_path)
+
+
 @pytest.fixture(scope="module")
 def host_binary(tmp_path_factory):
     from sdl_host_build import build, window_sources

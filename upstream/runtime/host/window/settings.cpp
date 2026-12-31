@@ -114,9 +114,13 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
         }
         if (command == Command::begin) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
-            g_settings.current.fullscreen = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
-            if (!g_settings.current.fullscreen)
-                SDL_GetWindowSize(g_window, &g_settings.current.width, &g_settings.current.height);
+            // As for F11, a transient zero client size is not a usable
+            // restore target. Keep the last valid pair for Cancel/timeout.
+            const bool fullscreen=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
+            int width=0,height=0;
+            if(!fullscreen)SDL_GetWindowSize(g_window,&width,&height);
+            g_settings.current=host_settings::windowed_restore(g_settings.current,fullscreen,width,height);
+            g_settings.current.fullscreen=fullscreen;
             g_live_video.width=g_settings.current.width;g_live_video.height=g_settings.current.height;
             g_live_video.fullscreen=g_settings.current.fullscreen;
             g_settings.edit();
@@ -581,9 +585,13 @@ bool system_controls_event(const SDL_Event &e) {
     if (!desktop_input::desktop_event(e) && !controller_input(e)) return false;
     if (controller_input(e)) {
         const auto id = controller_id(e);
+        // A queued event can outlive its controller. Only a connected,
+        // neutral-admitted owner may cancel a keyboard binding.
+        bool admitted=false;
         for (int port = 0; port < 2; ++port)
-            if (g_pads[port] && controller_id(g_pads[port]) == id && g_connection_gate[port].blocked())
-                return true;
+            if (g_pads[port] && controller_id(g_pads[port]) == id)
+                admitted=!g_connection_gate[port].blocked();
+        if (!admitted) return true;
     }
     // Escape is reserved and never opens capture. Honor a fresh Escape
     // even while another key/button keeps the opening-release guard active.
