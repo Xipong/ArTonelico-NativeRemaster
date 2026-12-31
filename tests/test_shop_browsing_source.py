@@ -5,7 +5,7 @@ from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 SPECS=[('0077', 2998768, 2998928), ('0077', 3001500, 3001660), ('0079', 3039920, 3039956), ('0010', 1319572, 1319736), ('0010', 1322752, 1322884), ('0010', 1323052, 1323100), ('0007', 1173552, 1175484), ('0007', 1176348, 1176528)]
-PINS={'0077': 'b4a04ae91e8bb3f35d5516c8ec7f7aebfc562ddeef2107d0bdf66219446369bf', '0079': '423db5c3224a0269c416b8678de33ea19a8aa0e2dd99e21a7747377c66ab9bf5', '0010': '8d3fb15d364d2484fcfcf9eb6dba2612269f08b4c7e0741c514ba01f3197e8e1', '0007': 'b287b64c75753c1d531fd706fbaec24dc46261b036f03f46facc4c2024458fa5'}
+PINS={'0077': '611debd405e97e5607841328800f18e2d09fa73f4da27b011bdef0f1a745d173', '0079': '149159c2bd468fbf7695aaaa2e1206d96e7b9acd9cdd5978be674f36285dcd78', '0010': '4af80ac8b551d8dcaa085c2fdcfc2f48b15c252545be0818b79d86353f7dca81', '0007': 'a7e35d84fc6f3eccc2f523aac20c06242fa34f31c38dd222d53d0fb545faecd4'}
 def source_parts():
  elf=Path(os.environ['AT1_ELF']); raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'

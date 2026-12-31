@@ -26,7 +26,7 @@ void unit_0001(Cpu&c,unsigned e,unsigned d){assert(e==285);++waits;c.pc=c.r[31].
 void unit_008F(Cpu&c,unsigned e,unsigned){assert(e==132);c.pc=c.r[31].w[0];}
 void unit_0093(Cpu&c,unsigned e,unsigned){assert(e==9||e==11);set32(c.r[2],0);c.pc=c.r[31].w[0];}
 '''
-    body = source_unit(generated/'unit_0001.cpp','0001',0x106aa8,0x106b50,'73084430985b3d6638d14c89b0873c59df3ed9adb4c1055534ce12a97afc91cc')
+    body = source_unit(generated/'unit_0001.cpp','0001',0x106aa8,0x106b50,'5f4c35c74d301fa1bcff07597cf0f92f113c2a9adbe44ebd94943347f2058027')
     source += body.replace('void unit_0001(', 'void original_wait(', 1)
     source += source_unit(generated/'unit_0090.cpp','0090',0x343570,0x343600,'4e60247d337259e8f59e3a12aabe5517aab5e0fe134d90e1db6e8aefdb7b0fbf')
     source += '''}
@@ -45,5 +45,5 @@ int main(){using namespace ps2;
 }
 '''
     path=tmp_path/'wait.cpp';path.write_text(source);binary=tmp_path/'wait'
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),*('-I'+str(path) for path in core_includes()),str(path),'-o',str(binary)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'tests'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),*('-I'+str(path) for path in core_includes()),str(path),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

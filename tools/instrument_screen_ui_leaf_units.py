@@ -17,7 +17,7 @@ UNITS = ('unit_0005.cpp',)
 def instrument_unit(name,text,elf):
     if name not in UNITS:return text
     old=part(text,0x114b90,0x114ccc)
-    tail=old[old.index('    c.r[16].d[0] = ld64((c.r[29].w[0]));'):]
+    tail=old[old.index('    load_gprs64<16, 17, 18, 19, 20, 21, 22, 23, 31>(c, 29, 0);'):]
     text=replace(text,0x114b90,0x114ccc,
         'L_00114B90:\n    ps2::at1_ui_leaf_source::clipped(c);\n    c.budget-=5;\n'+tail)
     for first,last,method in ((0x115168,0x1152a8,'fog_quad(c,false)'),(0x115550,0x115690,'fog_quad(c,true)')):

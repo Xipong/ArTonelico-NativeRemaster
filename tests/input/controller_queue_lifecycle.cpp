@@ -159,6 +159,13 @@ void verify_waiting_controller() {
 }
 
 int main() {
+    // The test owns three virtual pads. A real Windows controller enumerated
+    // before them would take the first port freed by the hotplug scenario.
+#ifdef _WIN32
+    for (auto hint : {SDL_HINT_XINPUT_ENABLED, SDL_HINT_DIRECTINPUT_ENABLED,
+                      SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_RAWINPUT, SDL_HINT_JOYSTICK_WGI})
+        SDL_SetHintWithPriority(hint, "0", SDL_HINT_OVERRIDE);
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
     assert(SDL_Init(SDL_INIT_GAMECONTROLLER) == 0);
     for (int port=0; port<2; ++port) {

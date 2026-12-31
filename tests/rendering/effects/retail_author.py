@@ -8,11 +8,11 @@ def authenticate_elf(elf):
 
 
 UNIT_PINS = {
-    'unit_0004.cpp': '892abfa950d42220ecdd6827aaee7b44af43dc6527c3dc2211f53c66b587c96f',
-    'unit_0009.cpp': 'c91b39f05a9f49530899587001dddc74448b17e3b510d7377dcfd994f293cecd',
-    'unit_0016.cpp': '2b1d4135754ec5a61720a3c5d6135fb2dfa207e6fa7fbdbda626fa236e5b2f2c',
-    'unit_001E.cpp': 'a59048b43b24594d26757e86e87f3701a93a6dac97e7800804e05efbb48630a5',
-    'unit_001F.cpp': '8cb19d1c8ef2c307149d4cddde6f9bcb73078ab05454fdf6c50d5e711c3e4f12',
+    'unit_0004.cpp': 'b5328869b8545868f60df2d6671aab9cf4db9a58d12b03802d6cd429fcd884c1',
+    'unit_0009.cpp': '57eb63613050acc31bdda57f007703b97ad3126ad6f5df91cba7d945afa6af1f',
+    'unit_0016.cpp': '36f8c1088e898fb0a4e4e25ee43441c890820661b5d44e082df1498f45961a9c',
+    'unit_001E.cpp': 'b3d70cf2a9df4369e0f4c3e68e07b38983e100f5d2d9eb68dce80fb1a65afdf2',
+    'unit_001F.cpp': 'abc71c79524a072cad9c6ca4552a49349e2853a4fa098332d9196815df5012e6',
 }
 PAINT = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0017AD90u);'
 DIRECT_PAINT = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00179BC4u);'

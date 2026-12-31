@@ -40,6 +40,8 @@ def sdl_flags():
         libs = shlex.split(subprocess.check_output([config, '--libs'], text=True))
     else:
         raise SkipTest('SDL2 development files required for the window host')
+    if os.name == 'nt':
+        cflags.append('-DSDL_MAIN_HANDLED')  # fixtures supply their own console main
     return cflags, libs
 
 
@@ -54,7 +56,7 @@ def run_keymap_fixture(cpp, directory):
     subprocess.run([binary], check=True, timeout=30)
 
 
-def build(exe, fixture, *extra, wraps=(), sanitize=False):
+def build(exe, fixture, *extra, wraps=(), sanitize=False, unicode_main=False):
     host = RUNTIME / 'host'
     runtime = RUNTIME / 'runtime'
     generated = exe.parent / 'generated'
@@ -68,8 +70,16 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
     flags = ('-O1', '-ffunction-sections', '-fdata-sections', '-pthread')
     if sanitize:
         flags += ('-fsanitize=undefined', '-fno-sanitize-recover=all')
+    sources = (fixture, host / 'keymap.cpp', runtime_core() / 'runtime/src/os.cpp', *extra)
+    link = ('-Wl,--gc-sections', *('-Wl,--wrap=' + name for name in wraps))
+    entry = None
+    if os.name == 'nt':
+        if unicode_main:
+            link += ('-municode',)
+        # COFF resolves even unused guest/renderer calls in host translation units.
+        if 'clang' in Path(shlex.split(os.environ.get('CXX') or 'c++')[0]).name:
+            entry, sources = sources[0], sources[1:]
     return NativeProgram(
-        (fixture, host / 'keymap.cpp', runtime_core() / 'runtime/src/os.cpp', *extra),
-        includes=tuple(includes), flags=flags, sdl=True, timeout=240,
-        link=('-Wl,--gc-sections', *('-Wl,--wrap=' + name for name in wraps)),
+        sources, llvm_entry=entry, includes=tuple(includes), flags=flags,
+        sdl=True, timeout=240, link=link,
     ).build(exe)

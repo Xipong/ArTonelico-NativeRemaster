@@ -12,17 +12,17 @@ from aot_stage import source_block as block
 
 FLAGS = ('-O2', '-ffp-contract=off', *WARNINGS, '-fsanitize=undefined', '-fno-sanitize-recover=all')
 PINS = {
-    'unit_0028.cpp': '16345322e837cb1a61eebea4ec94f596bb969bacad2e47f40960f839f12c4c37',
-    'unit_0026.cpp': 'c5e3f44fce2000c81c7cfb1297e7e3643142060bb1d91b1aa0c7715a9a032375',
-    'unit_0090.cpp': '44d8a9868d0dbcdec0280654c02cf648756a85a56a0ee719d430dddea480cd68',
-    'unit_000B.cpp': 'af51122a16bbfa98d4fcfbf9689c87b3db2cdea12d5e5e0c0a1521e22eab487e',
+    'unit_0028.cpp': 'f280ae6d2beda795f688485143c4170a254814aa458c5cb9f7b3ae92758dfd5a',
+    'unit_0026.cpp': 'f778977458834ef32e5530d072d2c3a4da0b0c0a18bbc4a5fa90769fee89b77e',
+    'unit_0090.cpp': 'e16f360d3b543a198621b43c94260e583550931039251e07b4da9930d2a2e206',
+    'unit_000B.cpp': 'ddd7f1fef7c54f4657cd7d7d56df9d9ff3142b1f4f408ce4c3d937e7a1e0edf6',
 }
 
 
 def battle_stage_binding(tmp_path, elf_path, generated):
     root = Path(generated)
     battle = (root / 'unit_0033.cpp').read_bytes()
-    assert hashlib.sha256(battle).hexdigest() == '8f3bfdb7b6f1429d52bf0dccbcff76b6f86daeb3fad5d0a309aac2b6745723b1'
+    assert hashlib.sha256(battle).hexdigest() == 'cf1e84ca22c4c752d1273c0e479e368e81619aec11e4d2caacc1defbfb17b8f0'
     battle = battle.decode()
     scene = (root / 'unit_0037.cpp').read_text()
     product = compilation('resource', raw=root, elf=Path(elf_path))

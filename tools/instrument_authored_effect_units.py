@@ -295,7 +295,7 @@ def hip_pose_unit(name,text):
              '    c.budget-=63; goto L_0033CC34;\n'),
         )
     else:
-        restore='    c.r[16].d[0] = ld64'
+        restore='    load_gprs64<16, 17, 18, 19, 20, 21, 31>(c, 29, 160);'
         epilogue=restore+body(text,0x1546b4,0x1546f0).split(restore,1)[1]
         changes=(
             (0x1543a8,0x154400,
@@ -549,9 +549,9 @@ def model_bounds_unit(name,text):
         )
     elif name==HIP_REBUILT_SHAPE_UNIT:
         start=body(text,0x150698,0x1506e8)
-        for saved in range(16,24):
-            start=exact(start,f'    st64((c.r[29].w[0] + {64+8*(saved-16)}u), c.r[{saved}].d[0]);\n','')
-        start=exact(start,'    st64((c.r[29].w[0] + 128u), c.r[30].d[0]);\n','')
+        # The native bounds owner only needs the original return address.
+        start=exact(start,'    store_gprs64<16, 17, 18, 19, 20, 21, 22, 23, 30, 31>(c, 29, 64);\n',
+                    '    st64((c.r[29].w[0] + 136u), c.r[31].d[0]);\n')
         start=exact(start,'    set32(c.r[12], c.r[4].w[0] + 144u);\n'
             '    st32((c.r[29].w[0] + 48u), c.r[12].w[0]);\n'
             '    st32((c.r[29].w[0] + 52u), 0u);\n','')

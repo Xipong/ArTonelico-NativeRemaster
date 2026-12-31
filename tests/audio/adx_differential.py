@@ -38,7 +38,7 @@ STEREO = Channel('unit_00B0.cpp', '003C04E8', '003C0658', '003C0418', '003C06AC'
                  '493dcbc8bf4c3ec8d17126edaa803594e244778943c0e4c15e14a8a8db844c9d',
                  'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
 
-STEREO_ROUTINE = (0x3C0390, 0x3C0748, '0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f')
+STEREO_ROUTINE = (0x3C0390, 0x3C0748, '37f636016e024192706e50efadef6e909a1d25358d3bf78e06aa3768c369139d')
 
 
 def instrumented():
@@ -81,14 +81,14 @@ def count_calls(body):
 
 def write_job_oracle(path, product, *, scheduler=False):
     """Keep the caller fixed for the decode-job test; include slot dispatch for the scheduler."""
-    job_end, job_hash = ((0x3AC2E8, '84af2eb750f161cbd12970b66c38b4f92b41e82205752112d4cd7c07ff1dcb0a')
+    job_end, job_hash = ((0x3AC2E8, '48a2d5dbda97c7a7417598dcfddafa86b80e80f91561537c3c784eb20ee50d1a')
                          if scheduler else
-                         (0x3AC278, 'b854dc266e0bc49f45a8c5621040c538d236e7e88d6f8cffcdde74d6ba84a9fc'))
+                         (0x3AC278, '49f60522ec17250fd0d3656703920cbdcca39c92f05c3793a2fabbae82861044'))
     entries = 'if(entry==12)goto L_003AC170; if(entry==13)goto L_003AC180;'
     if scheduler:
         entries += 'if(entry==18)goto L_003AC278;'
     sections = (
-        ('unit_00AF', 0x3BFDE8, 0x3BFFC8, '385e7eaac4dd0c8d44bd614ef326fc2df2097c68600ca1dfd792fdc2dc4fe304',
+        ('unit_00AF', 0x3BFDE8, 0x3BFFC8, '7b7cf542b649909358bb66d5b571b5e2d1c0b2f577ecd25cfbf5f74e99aef724',
          'if(entry!=322)throw std::runtime_error("downmix not qualified");'),
         ('unit_00B0', *STEREO_ROUTINE,
          'if(entry!=33)throw std::runtime_error("bad stereo entry"); goto L_003C06D8;'),

@@ -33,7 +33,7 @@ def _execute(source, table, compiler):
         cpp.write_text(MEMORY + source)
         data = root / 'table.bin'
         data.write_bytes(table)
-        binary = NativeProgram((cpp,), includes=('upstream/runtime/runtime/include',),
+        binary = NativeProgram((cpp,), includes=('upstream/runtime/runtime/include', 'tests'),
                                flags=('-O1', *SANITIZERS), compiler=compiler, compiler_env=None,
                                timeout=60).build(root / 'probe')
         return run_native(binary, data, timeout=15).stdout
@@ -58,6 +58,7 @@ template<class T>T load(unsigned a){assert(a<=ram.size()&&sizeof(T)<=ram.size()-
 template<class T>void store(unsigned a,T v){assert(a<=ram.size()&&sizeof(T)<=ram.size()-a);std::memcpy(&ram[a],&v,sizeof v);}
 auto ld8(unsigned a){return load<std::uint8_t>(a);}auto ld16(unsigned a){return load<std::uint16_t>(a);}auto ld32(unsigned a){return load<std::uint32_t>(a);}auto ld64(unsigned a){return load<std::uint64_t>(a);}
 void st8(unsigned a,std::uint8_t v){store(a,v);}void st16(unsigned a,std::uint16_t v){store(a,v);}void st32(unsigned a,std::uint32_t v){store(a,v);}void st64(unsigned a,std::uint64_t v){store(a,v);}
+#include "fixtures/scalar_gprs64.inc"
 }
 namespace gen {using namespace ps2;constexpr unsigned kMaxDepth=192,kUnwind=1;
 """

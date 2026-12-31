@@ -18,7 +18,7 @@
       "group": "ui",
       "address": "0x001324fc",
       "word": "0xdfb00850",
-      "aot_first": "c.r[16].d[0] = ld64((c.r[29].w[0] + 2128u));"
+      "aot_first": "load_gprs64<16, 17, 31>(c, 29, 2128);"
     },
     {
       "name": "ui.measure.begin",
@@ -39,7 +39,7 @@
       "group": "ui",
       "address": "0x00132e34",
       "word": "0xdfb00850",
-      "aot_first": "c.r[16].d[0] = ld64((c.r[29].w[0] + 2128u));"
+      "aot_first": "load_gprs64<16, 17, 18, 19, 20, 31>(c, 29, 2128);"
     },
     {
       "name": "ui.prompt.sprite",

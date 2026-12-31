@@ -13,7 +13,7 @@ class OriginalADXHeader(unittest.TestCase):
    self.assertEqual(hashlib.sha256(s.encode()).hexdigest(),pin)
    return s
   version=part(0x39a980,0x39a9f8,'5d06723e0336102a6f10383dd6a23ce798522789a331a00ae1e5b7f70f739068')
-  loop=part(0x39abf8,0x39ae58,'5dcb96e98929edc54d7159c308040231ec62c93feebde5882127b4664dc147be')
+  loop=part(0x39abf8,0x39ae58,'2443ad1ff7dcc8064377a44ed71d14e6d36b0e3b47cdf92886f152c79a1eb529')
   pre=r'''
 #include <array>
 #include <cassert>
@@ -29,6 +29,7 @@ template<class T>void write(uint32_t a,T v){assert(a<=ram.size()-sizeof(T));std:
 uint8_t ld8(uint32_t a){return read<uint8_t>(a);} uint16_t ld16(uint32_t a){return read<uint16_t>(a);} uint32_t ld32(uint32_t a){return read<uint32_t>(a);} uint64_t ld64(uint32_t a){return read<uint64_t>(a);}
 void st8(uint32_t a,uint8_t v){write(a,v);} void st16(uint32_t a,uint16_t v){write(a,v);} void st32(uint32_t a,uint32_t v){write(a,v);} void st64(uint32_t a,uint64_t v){write(a,v);}
 void set32(Reg&r,uint32_t v){r.sd[0]=static_cast<int32_t>(v);} constexpr unsigned kMaxDepth=8;
+#include "fixtures/scalar_gprs64.inc"
 void unit_00A6(Cpu&,unsigned,unsigned);
 '''
   body=pre+'void unit_00A6(Cpu&c,unsigned entry,unsigned depth){if(entry==192)goto L_0039A980;if(entry==197)goto L_0039ABF8;assert(false);return;\n'+version+loop+'}\n'+r'''
@@ -60,7 +61,7 @@ int main(){std::string hex;unsigned available;while(std::cin>>available>>hex){ra
     for available in [len(h),4096]:add(h,available,n>=(60 if h[18]==4 else 48))
   with tempfile.TemporaryDirectory() as t:
    p=pathlib.Path(t);(p/'test.cpp').write_text(body)
-   subprocess.run(['g++','-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+   subprocess.run(['g++','-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I'+str(pathlib.Path(__file__).resolve().parents[1]),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
    result=subprocess.run([str(p/'test')],input='\n'.join(cases)+'\n',text=True,capture_output=True)
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
    actual=[[int(x) for x in line.split()] for line in result.stdout.splitlines()]

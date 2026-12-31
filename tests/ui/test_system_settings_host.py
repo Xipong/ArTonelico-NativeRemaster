@@ -34,6 +34,21 @@ def test_window_host(host_binary, tmp_path, scenario):
     if scenario in ('selected-jp', 'selected-ru'):
         env['PS2_PLAYER_LANGUAGE'] = 'japanese' if scenario == 'selected-jp' else 'ru-opening'
         env['PS2_PLAYER_MANIFEST_OWNS_PACKS'] = '1'
+    if scenario == 'catalog':
+        # A regular, valid catalog behind a link must not be loaded. Windows
+        # without symlink privileges can exercise the same guard via a junction.
+        target = tmp_path / 'original'
+        target.mkdir()
+        linked = tmp_path / 'linked'
+        linked.mkdir()
+        try:
+            (linked / 'pc-settings.lang').symlink_to(target / 'pc-settings.lang')
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            import _winapi
+            linked.rmdir()
+            _winapi.CreateJunction(str(target), str(linked))
     subprocess.run([host_binary, tmp_path, scenario], env=env, check=True, timeout=30)
 
 

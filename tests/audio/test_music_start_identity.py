@@ -10,7 +10,7 @@ from retail_audio_probe import original_span, probe, retail_image
 def run_bridge(raw, elf):
     image = retail_image(Path(elf).read_bytes())
     body = original_span(raw, '0012', 0x148298, 0x148348,
-                         '58f8e3fe64a17406e365dd910c4091dc4a447a5b67474a435bed1bca00e59818')
+                         '0d0d3c1646f5d4bc0f7ba133fcc7469312aaae5a44ae44af7603511987593f6c')
     channels = image.read(0x5910d0, 121 * 2)
     hall = image.read(0x8963d0, 99 * 16)
     ids = [struct.unpack_from("<i", hall, i*16+4)[0] for i in range(99)]

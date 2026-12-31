@@ -94,6 +94,6 @@ def instrument_unit(name,text,_elf=None):
                      '    throw std::runtime_error("Retired HSE matrix builder continuation");\n')
         return '#include "at1_actor_projection.hpp"\n'+exact(text,source,replacement)
     if name=='unit_000A.cpp':
-        anchor='\nL_00128760:\n    c.r[16].d[0] = ld64((c.r[29].w[0] + 224u));'
-        return exact(text,anchor,anchor.replace('    c.r[16]','    ps2::at1_actor_projection::finish(c);\n    c.r[16]'))
+        anchor='\nL_00128760:\n    load_gprs64<16, 17, 18, 19, 20, 21, 22, 23, 30, 31>(c, 29, 224);'
+        return exact(text,anchor,anchor.replace('    load_gprs64','    ps2::at1_actor_projection::finish(c);\n    load_gprs64'))
     return text
