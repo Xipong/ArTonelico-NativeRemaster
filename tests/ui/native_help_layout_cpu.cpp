@@ -439,7 +439,7 @@ int main(int argc,char **argv) {try {
     }
     if(descriptions) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==3,"description fixture package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==6,"description fixture package");
         constexpr unsigned items=0x1900000, detail=items+25484, items_widgets=0x421920;
         constexpr unsigned item_body=0x421ec0, skill_body=0x436110;
         st32(0xc265dc,128);
@@ -494,7 +494,8 @@ int main(int argc,char **argv) {try {
             return std::pair{rect,rows.size()};
         };
         Cpu c{};
-        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u}}) {
+        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u},
+                std::pair{38u,0x9c2578u},std::pair{118u,0x9c41c8u},std::pair{214u,0x9c1650u}}) {
             baseline(c);st16(detail+100,id);c.r[21].w[0]=detail;c.r[16].w[0]=items_widgets;
             call_native(c,0x2c5d60); // real item class/table resolver and descriptor store
             check(ld32(item_body+24)==source && ld32(item_body+16)==0x040d,"retail Items descriptor producer drift");
@@ -527,7 +528,7 @@ int main(int argc,char **argv) {try {
         check(ld32(skill_body+24)==skill.source,"retail Skill descriptor producer drift");
         render(c,skill,skill_body,false,false);
         check(ui::skill_card_draw(help_entry,help_entry.r[5].w[0]),"real Skill constructor did not match card aperture");
-        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=2 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
+        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=5 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
         return 0;
     }
     check(ui::state.targets.size()==201,"complete source-bound Help package");

@@ -117,7 +117,8 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
     if len(pages) != 201:
         raise AssertionError('retail complete Help page census')
     if descriptions:
-        pages = {0x8c52d8, 0x8c5f98, 0x8a3600}
+        # Include the three formerly overflowing equipment and synthesis notes.
+        pages = {0x8c52d8, 0x8c5f98, 0x8a3600, 0x8c3578, 0x8c51c8, 0x8c2650}
     if details:
         pages = {struct.unpack_from("<I", elf, 0x7056c8 - 0xff000 + 68*i + 64)[0]-0xff000 for i in range(340)}
         assert len(pages)==335
