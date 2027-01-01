@@ -10,7 +10,7 @@ import wave
 
 import pytest
 
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native, runtime_core
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import require_retail_elf
 from benchmark_native_asset_io import make_adx, make_sse
@@ -20,8 +20,8 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 IOP = RUNTIME / 'src/iop'
 native_mono_fixture = NativeProgram(
     sources=('tests/audio/native_mono_archive_cpu.cpp', 'native/at1_game_data_layout.cpp',
-             IOP / 'at1_mono_audio.cpp', IOP / 'native_adx.cpp',
-             IOP / 'native_lossless_game.cpp', IOP / 'native_lossless_music.cpp'),
+             IOP / 'at1_mono_audio.cpp', runtime_core() / 'runtime/src/iop/native_adx.cpp',
+             IOP / 'native_lossless_game.cpp', runtime_core() / 'runtime/src/iop/native_lossless_music.cpp'),
     includes=('native', RUNTIME / 'include', IOP),
     flags=('-O1', '-g', '-pthread', *SANITIZERS),
 ).fixture()

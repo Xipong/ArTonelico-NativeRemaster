@@ -237,8 +237,8 @@ DISC_READ_RUNTIME_ADAPTERS = (
 )
 
 AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
-                          'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
-                          'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
+                          'runtime/src/iop/at1_mono_audio.cpp', 'core/runtime/src/iop/native_adx.cpp',
+                          'core/runtime/include/ps2/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
                           'runtime/src/iop/at1_ezmidi_bytes.hpp',
@@ -258,16 +258,17 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'core/runtime/src/iop/spu2_state.hpp', 'runtime/src/iop/at1_spu_mixer.hpp',
                           'core/runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
                           'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
-ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
+ADX_SOURCES = ('core/cmake/PS2NativeRuntime.cmake', 'core/licenses/runtime/dr_flac-LICENSE.txt',
+               'core/runtime/include/ps2/audio_clock.hpp',
                'core/runtime/include/ps2/adx_cursor.hpp', 'core/runtime/include/ps2/pcm_sample.hpp',
                'core/runtime/include/ps2/wave_pcm.hpp',
                'core/runtime/include/ps2/audio_codec.hpp', 'core/runtime/include/ps2/audio_mix.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
-               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'core/runtime/include/ps2/native_lossless_music.hpp', 'core/runtime/src/iop/native_lossless_music.cpp',
                'core/runtime/src/iop/native_pcm.hpp',
-               'runtime/src/iop/native_lossless_reader.inc',
-               'runtime/src/iop/native_lossless_manifest.inc',
-               'runtime/src/iop/vendor/dr_flac.h')
+               'core/runtime/src/iop/native_lossless_reader.inc',
+               'core/runtime/src/iop/native_lossless_manifest.inc',
+               'core/runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = native(
     'at1_program_image.hpp',
     'at1_installed_rpk.hpp', 'at1_installed_file_source.hpp', 'at1_relative_file_win32.hpp',

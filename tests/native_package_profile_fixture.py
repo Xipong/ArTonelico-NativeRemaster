@@ -77,8 +77,8 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
-                          if n.endswith('.cpp')}
-                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\n')
+                          if n.endswith('.cpp') and not n.startswith('core/')}
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\nps2_attach_runtime(ps2runtime)\nps2_attach_audio_sources(ps2runtime)\n')
     put(test.runtime, 'core/engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in inventory.CANONICAL_SOURCES}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}

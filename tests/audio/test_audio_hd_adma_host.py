@@ -15,9 +15,8 @@ from sdl_host_build import build, RUNTIME
 @pytest.fixture(scope="module")
 def host(tmp_path_factory):
     exe = tmp_path_factory.mktemp("audio-host") / "host"
-    iop = RUNTIME / "runtime/src/iop"
     build(exe, Path(__file__).with_name("audio_hd_adma_host_cpu.cpp"), RUNTIME / "core/host/stretch.cpp",
-          RUNTIME / "core/runtime/src/iop/spu2.cpp", iop / "native_lossless_music.cpp",
+          RUNTIME / "core/runtime/src/iop/spu2.cpp", RUNTIME / "core/runtime/src/iop/native_lossless_music.cpp",
           sanitize=True, unicode_main=True)
     return exe
 

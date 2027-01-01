@@ -1,7 +1,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_game_data_layout.hpp"
 #include "at1_audio_contract.hpp"
-#include "native_adx.hpp"
+#include "ps2/native_adx.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"

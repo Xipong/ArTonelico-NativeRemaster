@@ -1,5 +1,5 @@
 #include "ps2/native_lossless_game.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include "at1_audio_contract.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_resource_selection.hpp"
@@ -10,12 +10,13 @@
 namespace ps2::iop::native_music {
 namespace {
 std::shared_ptr<const LosslessMusicCatalog> catalog;
+constexpr std::string_view pack_format = "AT1_LOSSLESS_MUSIC_V3";
 }
 std::shared_ptr<const LosslessMusicCatalog> game_lossless_source() { return catalog; }
 int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out,bool deep_pcm) {
     LosslessMusicCatalog inspected;std::string error;
     bool valid=false;
-    try{valid=inspected.load_manifest(manifest,&error);}catch(const std::exception&){error="source inspection failed";}
+    try{valid=inspected.load_manifest(manifest,pack_format,&error);}catch(const std::exception&){error="source inspection failed";}
     out<<"{\"format\":\"at1-music-pack-check-v1\",\"valid\":"<<(valid?"true":"false")
        <<",\"game_binding_verified\":false,\"playback_qualified\":false,\"deep_pcm_requested\":"<<(deep_pcm?"true":"false");
     if(!valid){out<<",\"pcm_fully_verified\":false,\"error\":"<<std::quoted(error)<<",\"tracks\":[]}\n";return 2;}
@@ -59,7 +60,7 @@ bool configure_game_lossless(std::string_view verified_boot_sha256,const std::fi
     if(!selected.replaced() || verified_boot_sha256!=at1_native_music::retail_sha256)return false;
     ::at1::resource_selection::verify(selected,::at1::resource_selection::Shape::file);
     auto next = std::make_shared<LosslessMusicCatalog>();
-    if (!next->load_manifest(selected.path)) return false;
+    if (!next->load_manifest(selected.path,pack_format)) return false;
     catalog = std::move(next);
     at1_native_music::archive_replacement.enabled = true;
     return true;

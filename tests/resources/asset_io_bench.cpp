@@ -1,6 +1,10 @@
 #include "at1_game_data_layout.hpp"
 #include "at1_native_lzr.hpp"
+#if __has_include("ps2/native_adx.hpp")
+#include "ps2/native_adx.hpp"
+#else // historical benchmark checkout predating Core extraction
 #include "native_adx.hpp"
+#endif
 
 #include <algorithm>
 #include <array>

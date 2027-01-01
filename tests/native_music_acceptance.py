@@ -173,15 +173,15 @@ def main(argv=None):
         if not windows_python or not (Path(windows_python).is_file() or shutil.which(windows_python)):
             parser.error('Windows Python is unavailable; set AT1_WINDOWS_PYTHON or put python.exe on PATH')
     report={'scope':'CPU only; no live game/device or active music routing', 'commands':[]}
-    bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'runtime/src/iop/native_adx.cpp',
+    bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'core/runtime/src/iop/native_adx.cpp',
            R/'core/runtime/include/ps2/audio_codec.hpp',R/'core/runtime/include/ps2/adx_cursor.hpp',
-           R/'runtime/src/iop/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
+           R/'core/runtime/include/ps2/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
            P/'tools/native_audio_plan.py',P/'tools/native_plan.py',Path(__file__).resolve()]
     report['bound_sources']={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}
     try:
         data,report['fixture']=original_member()
         fixture=out/'original.adx'; fixture.write_bytes(data)
-        sources=[P/'tests/native_music_cpu.cpp',R/'runtime/src/iop/native_adx.cpp',P/'native/at1_native_music.cpp']
+        sources=[P/'tests/native_music_cpu.cpp',R/'core/runtime/src/iop/native_adx.cpp',P/'native/at1_native_music.cpp']
         flags=['-std=c++20','-O2','-Wall','-Wextra','-Werror','-I'+str(R/'runtime/include'), '-I'+str(R/'core/runtime/include'),
                '-I'+str(R/'runtime/src/iop'),'-I'+str(P/'native')]
         for compiler,extra,name in [('clang++',[],'clang'),('g++',['-fsanitize=undefined','-fno-sanitize-recover=all'],'ubsan')]:

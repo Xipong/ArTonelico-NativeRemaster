@@ -76,7 +76,6 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
-    runtime/src/iop/native_lossless_music.cpp
     runtime/src/iop/native_lossless_game.cpp
     "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
@@ -105,7 +104,6 @@ add_library(ps2runtime STATIC
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
     runtime/src/render/queue.cpp
-    runtime/src/iop/native_adx.cpp
     runtime/src/iop/at1_mono_audio.cpp
     runtime/src/iop/at1_ezmidi_bank.cpp
     runtime/src/iop/at1_sequence_player.cpp
@@ -146,6 +144,7 @@ ps2_add_native_scene(at1_scene_core OBJECT)
 
 # Native hardware drawing and target caches used by the desktop renderer.
 ps2_attach_runtime(ps2runtime)
+ps2_attach_audio_sources(ps2runtime)
 set_property(SOURCE "${PS2_RUNTIME_ROOT}/runtime/src/ipu/ipu.cpp" APPEND PROPERTY
     COMPILE_DEFINITIONS PS2_IPU_OBSERVER_HEADER="at1_io_tail.hpp")
 at1_runtime_compile(ps2runtime)

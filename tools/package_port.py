@@ -507,16 +507,42 @@ def caption_rasterizer_notice(header: bytes) -> bytes:
     return notice
 
 
+CORE_AUDIO_CMAKE = 'core/cmake/PS2NativeRuntime.cmake'
+FLAC_NOTICE = 'licenses/runtime/dr_flac-LICENSE.txt'
+
+
+def runtime_cpp_attached(name: str, cmake: str, core_cmake: str) -> bool:
+    # Core sources are attached by reviewed CMake functions, not duplicated in
+    # the adapter's source list. Never execute archive-supplied CMake.
+    consumer = re.sub(r'(?m)#.*$', '', cmake)
+    if not name.startswith('core/'):
+        return name in consumer
+    audio = name in ('core/runtime/src/iop/native_adx.cpp',
+                     'core/runtime/src/iop/native_lossless_music.cpp')
+    owner = 'ps2_attach_audio_sources' if audio else 'ps2_attach_runtime'
+    if not re.search(r'(?m)^\s*' + owner + r'\(ps2runtime\)', consumer):
+        return False
+    shared = re.sub(r'(?m)#.*$', '', core_cmake)
+    body = re.search(r'(?ms)^function\(' + owner + r' target\)\s*(.*?)^endfunction\(\)', shared)
+    if body is None:
+        return False
+    expected = ('"${PS2_RUNTIME_ROOT}/' + name.removeprefix('core/') + '"' if audio
+                else '"${src}/' + name.removeprefix('core/runtime/src/') + '"')
+    target_sources = re.search(r'(?s)target_sources\(\$\{target\}\s+PRIVATE\s+(.*?)\)', body[1])
+    return bool(target_sources and expected in target_sources[1])
+
+
 def validate_native_sources(args, bound: dict) -> dict:
     builder = build_helper()
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
+    core_cmake = contained(args.runtime_source, CORE_AUDIO_CMAKE).read_text()
     result = builder.bind_native_sources(args.project, args.runtime_source)
     for name in (*_NATIVE_SOURCES.RUNTIME_MODULES,
                  *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
-        if name.endswith('.cpp') and name not in cmake:
+        if name.endswith('.cpp') and not runtime_cpp_attached(name, cmake, core_cmake):
             fail('native source absent from runtime CMake consumer: ' + name)
     for name in COMPONENT_CONSUMERS:
         if digest(contained(args.runtime_source, name)) != bound.get(name):
@@ -710,6 +736,7 @@ def add_notices(payload: Payload, args):
         if not header.startswith(b'/*') or end < 0 or b'BSD 2-Clause License' not in header[:end]:
             fail('missing xxHash BSD notice')
         payload.add('licenses/runtime/xxhash-LICENSE.txt', header[:end + 2] + b'\n')
+    payload.file(args.runtime_source, 'core/' + FLAC_NOTICE, FLAC_NOTICE)
     if args.player:
         for name in ('LICENSE.TXT', 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
@@ -1322,9 +1349,14 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake):
             for member in layout.HEADERS:
                 if member in names and archive.read(member) != expected:
                     fail('archive UI layout generated header mismatch: ' + member)
-        if cmake is not None and any(name.encode() not in cmake
-                for name in _NATIVE_SOURCES.RUNTIME_MODULES if name.endswith('.cpp')):
-            fail('archive native CMake consumer missing')
+        if cmake is not None:
+            core_member = 'upstream/runtime/' + CORE_AUDIO_CMAKE
+            if core_member not in names:
+                fail('archive native Core CMake consumer missing')
+            core_cmake = archive.read(core_member).decode()
+            if any(not runtime_cpp_attached(name, cmake.decode(), core_cmake)
+                   for name in _NATIVE_SOURCES.RUNTIME_MODULES if name.endswith('.cpp')):
+                fail('archive native CMake consumer missing')
         required.update(native_compiler_tools())
         required.add('tools/instrument_hse_pose.py')
         required.update(screen_source_paths())
@@ -1828,6 +1860,9 @@ class _ArchiveVerifier:
         # including direct project TUs and retained header mirrors.
         if any(not isinstance(self.bound.get(n), str) or not SHA.fullmatch(self.bound[n]) for n in ADX_SOURCES):
             fail('native ADX decoder source inventory missing')
+        self.required.add(FLAC_NOTICE)
+        if FLAC_NOTICE in self.names and self.files[FLAC_NOTICE]['sha256'] != self.bound['core/' + FLAC_NOTICE]:
+            fail('native FLAC license binding mismatch')
         if self.kind == 'source':
             self.required.update(
                 (
@@ -1858,8 +1893,14 @@ class _ArchiveVerifier:
                 member = 'upstream/runtime/' + name
                 if member in self.names and self.files[member]['sha256'] != self.bound[name]:
                     fail('native ADX SOURCE binding mismatch')
-            if cmake is not None and any(n.encode() not in cmake for n in ADX_SOURCES if n.endswith('.cpp')):
-                fail('native slice CMake consumer missing')
+            core_member = 'upstream/runtime/' + CORE_AUDIO_CMAKE
+            if cmake is not None:
+                if core_member not in self.names:
+                    fail('native slice Core CMake consumer missing')
+                core_cmake = self.archive.read(core_member).decode()
+                if any(not runtime_cpp_attached(n, cmake.decode(), core_cmake)
+                       for n in ADX_SOURCES if n.endswith('.cpp')):
+                    fail('native slice CMake consumer missing')
 
     def verify_renderer(self):
         canonical = self.provenance['canonical_native_sources']

@@ -42,7 +42,7 @@ void schedule(std::uint64_t at, const Job &job) {
 }
 
 #include "stretch.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <atomic>

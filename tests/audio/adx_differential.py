@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import sha
 from aot_slices import block as aot_block
-from native_fixture_build import NativeProgram, WARNINGS
+from native_fixture_build import NativeProgram, WARNINGS, runtime_core
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 
@@ -62,7 +62,7 @@ def decoder_binary(work, fixture, *, sanitize=True, warnings=True, lossless=Fals
         flags.extend(('-fsanitize=undefined', '-fno-sanitize-recover=all'))
     if lossless:
         includes.append(iop)
-        sources.append(iop / 'native_lossless_music.cpp')
+        sources.append(runtime_core() / 'runtime/src/iop/native_lossless_music.cpp')
     return NativeProgram(tuple(sources), includes=(*includes, runtime / 'include'), flags=tuple(flags),
                          compiler='g++', timeout=90).build(work / fixture)
 

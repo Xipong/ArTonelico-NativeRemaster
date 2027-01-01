@@ -656,6 +656,10 @@ class ExportTests(unittest.TestCase):
             for name, contents in expected.items():
                 self.assertEqual(archive.read(name), contents)
             self.assertFalse(set(excluded) & set(archive.namelist()))
+            self.assertEqual(archive.read(port.FLAC_NOTICE),
+                             (self.runtime / 'core' / port.FLAC_NOTICE).read_bytes())
+            self.assertEqual(archive.read('upstream/runtime/core/' + port.FLAC_NOTICE),
+                             archive.read(port.FLAC_NOTICE))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
 

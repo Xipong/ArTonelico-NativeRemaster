@@ -6,8 +6,8 @@
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
 #include "ps2/state.hpp"
-#include "native_adx.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_adx.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include "iop/spu2.hpp"
 #include <algorithm>
 #include <array>
