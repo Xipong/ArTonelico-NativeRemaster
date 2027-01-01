@@ -6,7 +6,7 @@
 
 ## Кто владеет воспроизведением
 
-Декодер ADX и каталог WAV/FLAC принадлежат Core: [native_adx](../../upstream/runtime/core/runtime/include/ps2/native_adx.hpp) и [native_lossless_music](../../upstream/runtime/core/runtime/include/ps2/native_lossless_music.hpp). AT сохраняет формат манифеста, идентификаторы AFS, выбор клипа, часы, жизненный цикл и SPU2-маршрутизацию.
+Декодер ADX и каталог WAV/FLAC принадлежат Core: [native_adx](../../upstream/runtime/core/runtime/include/ps2/native_adx.hpp) и [native_lossless_music](../../upstream/runtime/core/runtime/include/ps2/native_lossless_music.hpp). Core также владеет очередями сменных запросов, ожиданием общего префикса, двухблочным stereo producer/restore с fallback на исходный ADX и DSP голосом из неизменяемого банка ADPCM. AT сохраняет формат манифеста, идентификаторы AFS, выбор клипа, часы, игровые команды, диагностические счётчики и SPU2-маршрутизацию.
 
 | Участок | Владелец и граница | Что проверить |
 |---|---|---|

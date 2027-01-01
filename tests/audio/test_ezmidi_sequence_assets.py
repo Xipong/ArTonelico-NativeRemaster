@@ -83,6 +83,7 @@ def test_ezmidi_retail_voice_pcm(tmp_path):
         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-fsanitize=undefined', '-fno-sanitize-recover=all',
         '-I', str(runtime / 'include'), '-I', str(runtime.parent / 'core/runtime/include'), '-I', str(runtime.parent / 'core/runtime/src'),
+        '-I', str(runtime.parent / 'core/runtime/src/iop'),
         '-I', str(runtime / 'src'), '-I', str(ROOT / 'native'),
         str(runtime / 'src/iop/at1_sequence_player.cpp'), str(runtime / 'src/iop/at1_ezmidi_bank.cpp'),
         str(ROOT / 'tests/audio/ezmidi_sampled_voice_cpu.cpp'),

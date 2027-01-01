@@ -220,6 +220,7 @@ IOP_KERNEL_SOURCES = (
 )
 INSTALLED_DISC_SOURCES = (
     'core/runtime/include/ps2/disc_access.hpp', 'core/runtime/include/ps2/installed_disc.hpp',
+    'core/runtime/include/ps2/positioned_file.hpp',
     'core/runtime/src/disc/boot_config.hpp',
     'core/runtime/src/disc/installed.inl', 'core/runtime/src/disc/transfer.hpp',
 )
@@ -238,7 +239,8 @@ DISC_READ_RUNTIME_ADAPTERS = (
 
 AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'core/runtime/src/iop/native_adx.cpp',
-                          'core/runtime/include/ps2/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
+                          'core/runtime/include/ps2/native_adx.hpp', 'core/runtime/include/ps2/audio_source_work.hpp',
+                          'core/runtime/include/ps2/native_stereo_stream.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
                           'runtime/src/iop/at1_ezmidi_bytes.hpp',
@@ -247,7 +249,7 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'runtime/src/iop/at1_sequence_pitch.hpp', 'runtime/src/iop/at1_sequence_playback.hpp',
                           'runtime/src/iop/at1_sequence_player.cpp', 'runtime/src/iop/at1_sequence_player.hpp',
                           'runtime/src/iop/at1_sequence_ramp.hpp', 'runtime/src/iop/at1_sequence_source.cpp',
-                          'runtime/src/iop/at1_sequence_time.hpp', 'runtime/src/iop/at1_sequence_voice.hpp',
+                          'runtime/src/iop/at1_sequence_time.hpp', 'core/runtime/src/iop/native_sample_voice.hpp',
                           'runtime/src/iop/at1_sequence_voices.hpp',
                           'runtime/include/at1_sound_control.hpp', 'runtime/src/iop/at1_sound_control.cpp',
                           'core/runtime/src/ee/kernel.cpp', 'core/runtime/src/ee/kernel.hpp',

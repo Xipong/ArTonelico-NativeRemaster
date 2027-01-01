@@ -7,6 +7,7 @@
 #include "at1_archive_residency.hpp"
 #include "at1_ordered_admission.hpp"
 #include "at1_relative_file_win32.hpp"
+#include "ps2/positioned_file.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -54,31 +55,9 @@ constexpr char program_guest[] = "SLPS_256.04";
 
 [[noreturn]] void fail(const std::string &why) { throw std::runtime_error("AT1LAY01: " + why); }
 
-#ifdef _WIN32
-using NativeHandle = HANDLE;
-const NativeHandle invalid_handle = INVALID_HANDLE_VALUE;
-void close_handle(NativeHandle h) { CloseHandle(h); }
-#else
-using NativeHandle = int;
-constexpr NativeHandle invalid_handle = -1;
-void close_handle(NativeHandle h) { close(h); }
-static_assert(sizeof(off_t) >= 8, "AT1LAY01 needs 64-bit host file offsets");
-#endif
-
-class Handle {
-public:
-    explicit Handle(NativeHandle value) : value_(value) {}
-    Handle(Handle &&other) noexcept : value_(std::exchange(other.value_, invalid_handle)) {}
-    Handle &operator=(Handle &&other) noexcept {
-        std::swap(value_, other.value_);
-        return *this;
-    }
-    ~Handle() { if (value_ != invalid_handle) close_handle(value_); }
-    NativeHandle get() const { return value_; }
-    explicit operator bool() const { return value_ != invalid_handle; }
-private:
-    NativeHandle value_;
-};
+using positioned_file::NativeHandle;
+using positioned_file::invalid_handle;
+using positioned_file::Handle;
 
 #ifdef _WIN32
 BY_HANDLE_FILE_INFORMATION checked_file_info(const Handle &handle, bool directory, bool either_kind = false) {
@@ -244,39 +223,7 @@ private:
     RelativeFileOpen relative_;
 };
 
-std::uint64_t file_size(const Handle &file) {
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0) fail("cannot determine file size");
-    return static_cast<std::uint64_t>(size.QuadPart);
-}
 
-void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t size) {
-    // An explicit offset removes the shared cursor. Each calling thread
-    // owns its event, and the operation completes before it returns or
-    // reuses that event; separate consumers never wait on the same signal.
-    struct ReadEvent {
-        HANDLE value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        ~ReadEvent() { if (value) CloseHandle(value); }
-    };
-    if (!size) return;
-    thread_local const ReadEvent event;
-    if (!event.value) fail("cannot allocate component read event");
-    while (size) {
-        OVERLAPPED op{};
-        op.Offset = static_cast<DWORD>(offset);
-        op.OffsetHigh = static_cast<DWORD>(offset >> 32);
-        op.hEvent = event.value;
-        const auto n = static_cast<DWORD>(std::min<std::size_t>(size, 1u << 20));
-        if (!ReadFile(file.get(), out, n, nullptr, &op) && GetLastError() != ERROR_IO_PENDING)
-            fail("short component read");
-        DWORD got = 0;
-        if (!GetOverlappedResult(file.get(), &op, &got, TRUE) || got != n)
-            fail("short component read");
-        out += n;
-        offset += n;
-        size -= n;
-    }
-}
 #else
 Handle directory_at(NativeHandle parent, const fs::path &name) {
     Handle directory(openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -341,24 +288,25 @@ private:
     Handle root_;
 };
 
+
+#endif
+
 std::uint64_t file_size(const Handle &file) {
-    struct stat info{};
-    if (fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0) fail("not a readable regular file");
-    return static_cast<std::uint64_t>(info.st_size);
+    const auto size = positioned_file::regular_extent(file);
+#ifdef _WIN32
+    if (!size) fail("cannot determine file size");
+#else
+    if (!size) fail("not a readable regular file");
+#endif
+    return *size;
 }
 
 void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t size) {
-    while (size) {
-        const auto n = std::min<std::size_t>(size, 1u << 20);
-        const auto got = pread(file.get(), out, n, static_cast<off_t>(offset));
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) fail("short component read");
-        out += got;
-        offset += static_cast<std::uint64_t>(got);
-        size -= static_cast<std::size_t>(got);
-    }
+    const auto result = positioned_file::read_at(file, offset, out, size, positioned_file::ReadMode::bounded_exact);
+    if (result.status == positioned_file::ReadStatus::no_event)
+        fail("cannot allocate component read event");
+    if (!result.complete()) fail("short component read");
 }
-#endif
 
 #ifdef _WIN32
 installed_rpk::FileInfo rpk_identity(const BY_HANDLE_FILE_INFORMATION &info) {

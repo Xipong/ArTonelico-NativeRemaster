@@ -3,7 +3,7 @@
 #include "at1_sequence_assets.hpp"
 #include "at1_sequence_gain.hpp"
 #include "at1_sequence_ramp.hpp"
-#include "at1_sequence_voice.hpp"
+#include "native_sample_voice.hpp"
 #include "iop/spu2.hpp"
 #include "ps2/state.hpp"
 
@@ -15,6 +15,9 @@
 #include <vector>
 
 namespace ps2::iop::at1_ezmidi {
+
+using audio::sample_voice::Voice;
+using audio::sample_voice::VoiceParameters;
 
 enum class VoiceSource : std::uint8_t { midi, effect, immediate };
 
@@ -71,7 +74,7 @@ public:
         if (group_limit && std::ranges::count_if(entries_, in_group) >= group_limit) {
             auto victim = candidate(in_group, note.priority, true);
             if (victim == entries_.end()) return false;
-            victim->sound.prepare_fast_release();
+            victim->sound.prepare_release(0xc021);
             release(*victim);
             victim->slot_state = NoteVoice::detached_from_group;
         }
@@ -106,7 +109,7 @@ public:
             // A returned slot remains in the free FIFO while its old DSP voice
             // fades. Track its position only while a tail occupies that slot.
             voice.slot_state = NoteVoice::first_free_slot + free_on(voice.core);
-            voice.sound.prepare_fast_release();
+            voice.sound.prepare_release(0xc021);
         });
     }
 
