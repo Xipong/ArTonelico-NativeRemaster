@@ -94,7 +94,7 @@ HD_RUNTIME = (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
         'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
         'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp',
-        'texture_region.hpp', 'replacement_residency.hpp',
+        'texture_region.hpp', 'replacement_intake.hpp', 'replacement_residency.hpp',
         'native_image_binding.hpp', 'native_image_resources.hpp')),
     'core/runtime/src/render/at1_asset_input.hpp',
     *('core/engine/vulkan/shaders/' + name for name in (
