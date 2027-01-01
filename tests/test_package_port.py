@@ -470,12 +470,17 @@ class ExportTests(unittest.TestCase):
             self.call(source=source)
             for name, mode in owners.items():
                 public = name if name.startswith('upstream/') else 'native/' + name
-                changes = {public: None} if source else {}
+                runtime_member = public.startswith('upstream/runtime/')
+                changes = {public: None} if source and not runtime_member else {}
                 with self.subTest(source=source, member=public):
                     if source:
                         # Honest membership omission with the canonical pin retained.
-                        self.reject_rewritten({public: None}, 'required archive inventory missing')
+                        reason = ('archive complete runtime source inventory mismatch' if runtime_member
+                                  else 'required archive inventory missing')
+                        self.assertIn(public, self.reject_rewritten({public: None}, reason))
 
+                    # Core membership is checked before the canonical pin. Keep
+                    # its bytes here so the second mutation reaches that gate.
                     def erase_evidence(manifest):
                         p = manifest['provenance']
                         p['canonical_native_sources'].pop(public)
