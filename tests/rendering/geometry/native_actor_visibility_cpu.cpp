@@ -352,10 +352,10 @@ void verify_hse_transition_witness() {
     scene::Parameters a,b;
     a.sx=a.sy=b.sx=b.sy=fp::kOne;a.sprites=b.sprites=true;
     a.part=old->front();a.part.offset=0;b.part=next->front();b.part.offset=0;
-    owner.begin_pose(1,a,old,{71,0},sprite,true);
+    owner.begin_pose(1,a,old,{71,0},sprite);
     owner.finish_pose();
     st16(sprite+126,1);
-    owner.begin_pose(1,b,next,{71,scene_source::nominal_tick_ns},sprite,true);
+    owner.begin_pose(1,b,next,{71,scene_source::nominal_tick_ns},sprite);
     check(owner.edit.adjacent && owner.compatible_cel_part(0,a,b),"adjacent HSE pose lost unique atlas match");
     auto changed=b;changed.part.u=1;
     check(!owner.compatible_cel_part(0,a,changed),"different UV admitted as a compatible HSE cel");
@@ -365,14 +365,14 @@ void verify_hse_transition_witness() {
     owner.edit.group=next;
     owner.finish_pose();
     st16(sprite+126,0);
-    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns},sprite,true);
+    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns},sprite);
     check(owner.edit.adjacent,"reverse HSE adjacency was not recognized");
     owner.finish_pose();
-    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns+1},sprite,true);
+    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns+1},sprite);
     check(!owner.edit.adjacent,"held cel was incorrectly treated as a transition");
     owner.finish_pose();
     st16(sprite+126,2);
-    owner.begin_pose(1,b,clip.group(clip[2]),{71,3*scene_source::nominal_tick_ns},sprite,true);
+    owner.begin_pose(1,b,clip.group(clip[2]),{71,3*scene_source::nominal_tick_ns},sprite);
     check(!owner.edit.adjacent,"HSE seek across an authored cel was treated as continuous");
     at1_hse_timeline::retire(descriptor);
 }

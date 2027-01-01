@@ -235,7 +235,7 @@ inline void cut_map_model_camera() noexcept {
 inline void publish_map_model_camera(const Cpu &c) noexcept {
     constexpr unsigned context=scene_camera::model_context;
     const auto owner=ld32(world_map_timing::owner_slot),sp=c.r[29].w[0];
-    if(!owner || !world_map_timing::interpolate_camera(world_map_timing::fields()) ||
+    if(!owner || world_map_timing::fields()!=world_map_timing::stock_fields ||
        !current_epoch() || !span(sp,48) ||
        ld64(sp+24)!=0x151a60u || ld64(sp+32)!=0x2cf968u || c.r[16].w[0]!=context)return;
     scene_source::Camera value;

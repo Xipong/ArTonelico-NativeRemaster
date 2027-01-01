@@ -46,7 +46,6 @@ void hd_bind_sources() {
 
 at1::hd::Request hd_request(const MaterialState &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
-    // Preserve the actual TEX1 even when a diagnostic PS2_MIPMAP=0 masks it.
     return {c.tex0,st.texa,c.clamp,((c.tex1>>2)&7u)!=0 && ((c.tex1>>6)&7u)>=2};
 }
 

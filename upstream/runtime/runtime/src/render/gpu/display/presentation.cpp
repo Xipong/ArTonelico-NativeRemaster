@@ -214,19 +214,11 @@ bool scheduled_picture_available() {
         has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
 }
 
-namespace detail { extern bool authored_map_selection; }
-
 bool scene_requested() {
     // Bootstrap without a previous selection. Afterwards the host requests
     // a new scene only once the presentation clock and WSI can use it.
     if(!scheduled_picture_available())return true;
-    if (g_present_inflight.load(std::memory_order_acquire)) {
-        // Only one next authored map state can be pinned. The active WSI
-        // receipt owns its color, UI and source until Present returns.
-        const auto shown=display_receipt.visible;
-        return authored_map_selection && shown && g_picture.pointer_source==shown &&
-            display_receipt.ack_source==shown && !g_present_capture.armed();
-    }
+    if (g_present_inflight.load(std::memory_order_acquire))return false;
     return surface_worker->drawable_ready() && host_presentation::boundary.ready();
 }
 
@@ -362,7 +354,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         fixed ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
         {},scene_time,fixed ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual,
         fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera,
-        !exact_time && !fixed && visual_state::animation_transitions_enabled());
+        !exact_time && !fixed);
     const auto encode_begin=PresentationClock::now();
     const VisualCpuTimer recording;
     auto image_encoder=drawable.begin(g_device,draw_trace::release);

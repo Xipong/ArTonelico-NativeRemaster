@@ -1201,7 +1201,7 @@ class VisualSkeletonTimeline final : public scene_source::WorldAnimation,
             return timeline.sample_cached(cache,time,joint,world,normal);
         }
     };
-    static Leaf seal(VisualSkeletonPose pose,const VisualSkeletonTimeline *prior,bool accent) {
+    static Leaf seal(VisualSkeletonPose pose,const VisualSkeletonTimeline *prior) {
         pose.hard_cut=pose.discrete;
         if(prior) {
             const auto history=prior->view();
@@ -1218,7 +1218,7 @@ class VisualSkeletonTimeline final : public scene_source::WorldAnimation,
             }
             pose.discrete|=last.clock.clip!=pose.clock.clip || last.clock.start_ns!=pose.clock.start_ns;
             const auto distinct=history.size()-std::size_t(coalesced);
-            if(accent && !pose.hard_cut && distinct) {
+            if(!pose.hard_cut && distinct) {
                 const auto &left=*history[distinct-1];
                 if(visual_state::ordered(left.end,pose.end) && left.topology==pose.topology) {
                     if(left.clock.clip!=pose.clock.clip)pose.transition=pose.transition_from(left);
@@ -1266,9 +1266,8 @@ class VisualSkeletonTimeline final : public scene_source::WorldAnimation,
         cache.accented=accent;
     }
 public:
-    explicit VisualSkeletonTimeline(VisualSkeletonPose pose,const VisualSkeletonTimeline *previous=nullptr,
-                                    bool accent=visual_state::animation_transitions_enabled())
-        :CoefficientHistory(seal(std::move(pose),previous,accent),previous) {}
+    explicit VisualSkeletonTimeline(VisualSkeletonPose pose,const VisualSkeletonTimeline *previous=nullptr)
+        :CoefficientHistory(seal(std::move(pose),previous),previous) {}
     bool visual_adjusted_at(std::int64_t time) const noexcept override {
         const auto &pose=*view()[selection(segment_index(time),time)];
         return pose.transition && pose.transition->active_at(time);

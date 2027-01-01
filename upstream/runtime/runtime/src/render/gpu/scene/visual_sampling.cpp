@@ -185,11 +185,9 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
         const auto inputs=value.sample().model();
         const auto *program=inputs.program;
         // A sampled camera does not change model constants shared by
-        // parts of the same rigid model. Compare the resolved normal rather
-        // than restricting reuse to exact authored-time pictures.
-        const bool compare_normal=scene.authored_frame_ns || inputs.camera;
+        // parts of the same rigid model. Compare the resolved normal too.
         const bool shared=!program->uv && !program->skin && !inputs.skin &&
-            (compare_normal || (!program->joint && !inputs.normal));
+            (inputs.camera || (!program->joint && !inputs.normal));
         const bool transient=&value==&work.transient;
         const auto *last=work.last_model;
         // A retained observation must never borrow the overwriteable suffix.
@@ -349,15 +347,6 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
 #ifdef _WIN32
     if(at1_input_response::enabled())return {};
 #endif
-    // A repeat at the exact authored endpoint has no live memberships,
-    // cameras or resource history to re-evaluate. paint_for proved the
-    // tape's write generation; reusable excludes external draw operands.
-    if(!physical && this==old && authored_frame_ns==time && paint->time==time && geometry_current && !source_raster) {
-        if(scene_trace::observing())
-            scene_trace::graphics(scene_trace::Stage::reuse,
-                {scene_trace::ns(time),scene_trace::ns(paint->time),picture,old->picture,target.generation(),paint->sample.content});
-        return paint->sample;
-    }
     // Compare the ordered action stream. For raw draws the previous scene
     // lease keeps the vertex/setup bytes and decoded texture generation live.
     const bool shared_geometry=geometry_current && old->geometry_current && geometry && geometry==old->geometry;

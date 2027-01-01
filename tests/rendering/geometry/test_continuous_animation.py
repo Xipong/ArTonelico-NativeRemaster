@@ -13,8 +13,5 @@ ANIMATION = NativeProgram(
 
 def test_authored_animation_at_arbitrary_output_rates(tmp_path):
     binary = ANIMATION.build(tmp_path / 'native-case')
-    # The presentation policy is latched once per process.
-    setting = 'AT1_ACCENTED_ANIMATION'
-    for environment, expected in (({}, 'on'), ({setting: '0'}, 'off'), ({setting: '1'}, 'on')):
-        run_native(binary, environment=environment, drop_prefixes=(setting,),
-                   expect=(f'animation transitions {expected}',), timeout=60)
+    # One publication must serve both smooth display and exact source reads.
+    run_native(binary, expect=('authored fractional animation checks passed',), timeout=60)

@@ -939,7 +939,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
-    events_published=false; fixed_lifetimes=true; authored_frame_ns.reset(); fixed_publication.reset();
+    events_published=false; fixed_lifetimes=true; fixed_publication.reset();
     paint_owner.lifetime=source.paint_owner.lifetime;
     paint_owner.submitted_output.reset();
 }

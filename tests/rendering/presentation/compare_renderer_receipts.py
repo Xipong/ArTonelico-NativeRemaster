@@ -52,7 +52,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AT1_', 'PS2_'))}
-    env.update(AT1_TEST_SOFTWARE_ADAPTER='1', LP_NUM_THREADS='4', PS2_TILE_THREAD='0')
+    env.update(AT1_TEST_SOFTWARE_ADAPTER='1', LP_NUM_THREADS='4')
     report = dict(scope='Source publication through Vulkan completion on llvmpipe; no game simulation or WSI.',
                   cpu_affinity=sorted(os.sched_getaffinity(0)), lp_num_threads=4,
                   clocks=dict(rigid_process_cpu='CLOCK_PROCESS_CPUTIME_ID through fence; includes driver workers; excludes initialization, pixel checks and warmup',

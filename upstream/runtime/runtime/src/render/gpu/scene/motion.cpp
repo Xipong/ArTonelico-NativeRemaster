@@ -129,7 +129,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->source_depth_initialized=false;native->authored_depth_actions=false;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
-    native->authored_frame_ns.reset();native->roster_revision=0;
+    native->roster_revision=0;
     native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;

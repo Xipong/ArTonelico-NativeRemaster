@@ -1,10 +1,7 @@
 #include "state.hpp"
 #include "scene_raster.hpp"
-#include "at1_world_map_timing.hpp"
 
 namespace ps2::renderer::gpu::detail {
-
-bool authored_map_selection{};
 
 static std::uint32_t g_scene_logical_w{};
 
@@ -28,8 +25,7 @@ void stage_visual_publication() {
     if (!prepared_source || !prepared_source->layout) return;
     auto &source=*prepared_source;
     source.visual=hw::take_visual_scene(source.picture.frame,std::exchange(source.layout,0),
-                                       source.picture.publication.time_ns,
-                                       source.authored_only && !world_map_timing::interpolate_camera(world_map_timing::native_fields));
+                                       source.picture.publication.time_ns);
 }
 
 bool scene_audit_includes(std::uint64_t frame) {
@@ -152,7 +148,6 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
 void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
                     int aspect_override,::at1::camera::AspectRatio next_scene_aspect,
                     const visual_state::CameraFrame &cameras) {
-    next.authored_only=src.authored_only;
     auto &picture=next.picture;
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
@@ -236,7 +231,6 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
         g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
         retire_pending_picture(publication.token);
     }
-    authored_map_selection=next.authored_only;
     g_picture=std::move(next.picture);
     if(scene_trace::observing())
         scene_trace::graphics(scene_trace::Stage::source_scene,
