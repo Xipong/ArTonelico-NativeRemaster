@@ -10,7 +10,12 @@ namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {
     if(n==0xf040)return U' ';
     if(n>=0xf100 && n<0xf160)return U'Ѐ'+(n-0xf100);
     return n==0x8260 ? U'A' : 0;
-} }
+}
+std::uint16_t translated_glyph_cp932(char32_t c) {
+    if(c>=U'Ѐ' && c<U'Ѡ')return std::uint16_t(0xf100+(c-U'Ѐ'));
+    return c==U'A' ? 0x8260 : c==U' ' ? 0xf040 : c==U'…' ? 0xf0a0 : 0;
+}
+}
 }
 using namespace ps2;
 namespace labels=ps2::at1_ui_text;

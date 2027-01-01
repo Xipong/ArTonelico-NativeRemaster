@@ -1,10 +1,11 @@
 """Real native dialogue painter with controlled RAM/font/output boundaries."""
 import unittest
-from ui_component import NO_LEAKS, NativeTestCase, native_case, painter
+from ui_component import NO_LEAKS, ROOT, NativeTestCase, native_case, text_program, ui_text_sources
 
 
 class NativeDialogueInk(NativeTestCase):
-    program = painter('native_dialogue_ink', debug=True)
+    program = text_program('ui/native_dialogue_ink_cpu', *ui_text_sources(ROOT),
+                           'native/at1_story_controls.cpp', debug=True)
     environment = NO_LEAKS
 
     test_centered_card_compensates_fixed_count_once = native_case('centered-widget')

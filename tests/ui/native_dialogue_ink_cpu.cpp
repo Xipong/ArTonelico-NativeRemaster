@@ -12,6 +12,9 @@ namespace ps2 {
 namespace at1_text {
 bool layout_live=true;
 char32_t translated_glyph_scalar(std::uint16_t pair) { return pair==0x8446 ? U'Ё' : 0; }
+std::uint16_t translated_glyph_cp932(char32_t c) {
+    return c==U'Ё' ? 0x8446 : c==U'…' ? 0xf0a0 : 0;
+}
 bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return layout_live && slot==0xc3fb98 && ptr==0x1740000; }
 }
 }

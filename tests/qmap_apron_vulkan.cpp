@@ -1396,9 +1396,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             }
         }
         if (claimed) {
-            // A fresh control already has the independently posed joint matrices.
-            // Sampling the live animation at its later token would clamp to the end.
-            if(skin && !control_owner) {
+            if(skin) {
                 constexpr Matrix inverse_bind{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
                 auto binding=std::make_shared<WorldSkin>(*program->skin);
                 for(unsigned joint=0;joint<4;++joint)
@@ -1602,22 +1600,25 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     // The independently projected source uses integer blend arithmetic;
     // fixed-function Vulkan blending quantizes the RGB result differently.
     // Permit one RGB code only for Screen source-alpha blends.
-    const auto screen_matches=[affine,tolerance=(source_prim&0x40u) ? 1 : 0](unsigned a,unsigned b) {
+    const auto screen_matches=[tolerance=(source_prim&0x40u) ? 1 : 0](unsigned a,unsigned b) {
         if ((a>>24)!=(b>>24)) return false;
-        // Eight overlapping tints accumulate rounding in the affine case.
-        // Its exact RGB oracle is the fresh World draw, not the Screen blend.
-        if (affine) return true;
         for (unsigned shift:{0u,8u,16u})
             if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
         return true;
     };
+    // Screen truncates corner Z in fixed_corner. A sloped affine field instead
+    // keeps fractional Z until the fragment, and its eight tints round per layer.
+    // Only a fresh World publication is an exact reference for that case.
+    // For perspective surfaces and particles we can check both. Keep the
+    // independent projected vertices for logical point/line cells and HiP:
+    // a single-key model cannot reproduce the sampled joints or UV producer
+    // history, and reprojecting a rounded transform can move a coverage edge.
+    const bool dual_reference=!affine && !modeled && !discrete;
     auto control_token=right_token+1;
     const auto verify_source=[&](double phase,const auto &rgba,const auto &depth) {
         auto q=source(phase);
-        // A single-key World owner cannot sample the live camera or object history.
-        // Screen projects the same source independently, including the near blocker.
-        ApronWorldOwner control;
-        for(bool world:{true,false}) {
+        const auto compare=[&](bool world) {
+            ApronWorldOwner control;
             q.camera.sample=control_token;
             const auto [reference,unused,expected_z]=frame(control_token++,q,world,phase,world ? &control : nullptr);
             const auto expected_rgba=read_color(reference.color);
@@ -1636,7 +1637,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                          <<" differences rgba="<<changes<<" outside tolerance="<<bad<<" depth="<<z_changes<<'\n';
             need(!bad && !z_changes,world ? "Qmap differs from a fresh World draw"
                                          : "Qmap differs from independent Screen geometry");
-        }
+        };
+        if(dual_reference) compare(true);
+        compare(affine);
     };
     std::vector<unsigned> midpoint_color,midpoint_depth;
     for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
@@ -1754,7 +1757,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     at1VkTextureRelease(z);at1VkTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
-             <<": source endpoints and four poses (exact World RGBA/Z, independent Screen Z/alpha), projection "
+             <<": source endpoints and four poses ("
+             <<(dual_reference ? "exact World RGBA/Z, independent Screen Z/alpha" :
+                affine ? "exact World RGBA/Z" : "independent Screen Z/alpha, RGB within blend precision")
+             <<"), projection "
              <<x_scale<<'\n';
 }
 
