@@ -174,7 +174,9 @@ void field_pickup(unsigned item,unsigned count,bool full,bool russian,
 
 void rewards() {
     const auto row=owner+96,name=row+12;
-    for (const auto enemy:{0u,95u}) for (int variant=-1;variant<=3;++variant) {
+    // The first 146 retail enemy rows have localized names. Exercise the
+    // full A–D suffix set even on the widest one, plus the single-enemy form.
+    for (unsigned enemy=0;enemy<146;++enemy) for (int variant=-1;variant<=3;++variant) {
         const auto source=ld32(0x6f2620+enemy*64);
         const auto &entry=ui::state.targets.at(ui::find_source(source));
         auto original=entry.original, translated=entry.target;
@@ -701,6 +703,7 @@ void item_categories(bool russian) {
                     (russian?" RU":" JP")+" drift "+std::to_string(drift));
             check(ui::equal(source,jp) && ld32(detail+112)==widgets &&
                   ld32(heading+24)==source && ld32(sp+656)==source && ld16(sp+656+22)==18*16 &&
+                  ld16(sp+656+24)==18*16 && ld32(sp+656+12)==(1824+40+112)*16 &&
                   c.r[29].w[0]==sp+2288 && ui::state.scopes.empty(),"item category failed to unwind");
         }
     }
@@ -951,7 +954,7 @@ void magic_results() {
 
 void song_descriptions() {
     constexpr unsigned list=0x41be30,first=list+6*48,second=first+48;
-    unsigned normal=0,smallest=0;
+    unsigned normal=0;
     for(unsigned song=0;song<78;++song) {
         const auto src=ld32(0x70b118+144*song+132);
         const auto &entry=ui::state.targets.at(ui::find_source(src));
@@ -973,22 +976,23 @@ void song_descriptions() {
             recording=true;run(c,0x1163b0,0x31d164);recording=false;
             song_geometry=false;
             if(russian) {
-                check(song_rows==2 && !song_text[0].empty(),"song description did not restore both rows");
+                check(song_rows==2 && !song_text[0].empty() && !song_text[1].empty(),
+                      "song description did not use and restore both rows");
+                std::u32string first_line;
+                for(auto pair:glyphs(song_text[0]))first_line+=translated_glyph_scalar(pair);
+                check(first_line.size()>1 && first_line.back()==U' ',"song description split a word");
+                first_line.pop_back();
+                check(std::ranges::count(first_line,U'«')==std::ranges::count(first_line,U'»'),
+                      "song description split a quoted name");
+                if(song==22)check(first_line==U"Никогда не знаешь,","song description ignored a clause boundary");
+                const auto tail=first_line.substr(first_line.rfind(U' ')+1);
+                for(auto link:{U"а",U"и",U"в",U"во",U"к",U"ко",U"о",U"с",U"со",U"у",U"за",U"из",U"на",U"от",U"по",
+                               U"не",U"об",U"до",U"ни",U"но",U"для",U"без",U"при",U"под",U"над",U"или"})
+                    check(tail!=link,"song description left a dangling link");
                 auto joined=song_text[0];joined.pop_back();
-                if(!song_text[1].empty()) {
-                    std::u32string first_line;
-                    for(auto pair:glyphs(song_text[0]))first_line+=translated_glyph_scalar(pair);
-                    check(first_line.size()>1 && first_line.back()==U' ',"song description split a word");
-                    first_line.pop_back();
-                    const auto tail=first_line.substr(first_line.rfind(U' ')+1);
-                    for(auto link:{U"а",U"и",U"в",U"во",U"к",U"ко",U"о",U"с",U"со",U"у",U"за",U"из",U"на",U"от",U"по",
-                                   U"не",U"об",U"до",U"ни",U"но",U"для",U"без",U"при",U"под",U"над",U"или"})
-                        check(tail!=link,"song description left a dangling link");
-                    joined.insert(joined.end(),song_text[1].begin(),song_text[1].end());
-                } else joined.push_back(0);
+                joined.insert(joined.end(),song_text[1].begin(),song_text[1].end());
                 check(joined==entry.target,"song description lost bytes at the row boundary");
                 if(song_cell==16*16)++normal;
-                if(song_cell<14*16)++smallest;
             }
             auto desired=glyphs(expected);std::erase(desired,translated_glyph_cp932(U' '));
             std::erase(drawn,translated_glyph_cp932(U' '));
@@ -999,9 +1003,9 @@ void song_descriptions() {
                   "song description changed original buffers or scope");
         }
     }
-    // At 10/24 (blank 5/24), 66 of the 78 descriptions fit at 16px,
-    // five more at 14px. Do not send every exception to the smallest tier.
-    check(normal>=66 && smallest<=7,"song outliers reduced the common size");
+    // At 10/24 advance (5/24 blank) all authored descriptions must fit the
+    // same style. A new outlier needs an editorial or layout fix, not scaling.
+    check(normal==78,"song outliers reduced the common size");
     ui::state.mode=Mode::present;
 }
 
@@ -1021,17 +1025,29 @@ void record_glyph(Cpu &c) {
         const auto current=ld32(c.r[16].w[0]+36);
         if(magic_limit) {
             const auto o=c.r[17].w[0],pen=ld32(c.r[16].w[0]+16);
-            check(ld16(o+24)>=12*16 && pen+ld16(o+22)<=magic_limit,"magic result overlaps remaining uses");
+            check(ld16(o+24)==ld16(o+22) && ld16(o+24)>=12*16 && pen+ld16(o+22)<=magic_limit,
+                  "magic result distorted or overlapping remaining uses");
+        }
+        if(!song_geometry && !ui::state.composed_saved.empty()) {
+            const auto o=c.r[17].w[0],pen=ld32(c.r[16].w[0]+16);
+            const unsigned cell=ld16(o+22);
+            const bool category=ld8(o+4)==17;
+            const unsigned left=category?60+99-80:60+26;
+            const unsigned middle=category?40+112+9:78+10+10;
+            check(cell==ld16(o+24) && cell>=12*16 && cell<=16*16 &&
+                  ld32(o+12)+cell/2==(1824+middle)*16,"composed heading distorted or off its row");
+            check(pen>=(1728+left)*16 && pen+cell<=(1728+left+(category?160:202))*16,
+                  "composed heading escaped its plate");
         }
         if(song_geometry) {
             const auto o=c.r[17].w[0],x=ld32(o+8),y=ld32(o+12),pen=ld32(c.r[16].w[0]+16);
             const unsigned cell=ld16(o+22);
             if(!song_cell)song_cell=cell;
-            check(song_rows<2 && song_cell==cell && ld16(o+24)==16*16 &&
-                  cell>=12*16 && cell<=16*16,"song width or common height changed");
+            check(song_rows<2 && song_cell==cell && ld16(o+24)==cell &&
+                  (cell==16*16 || cell==14*16 || cell==12*16),"song rows lost their shared square style");
             if(song_text[song_rows].empty())song_text[song_rows]=ui::state.composed_draw.target;
             const auto y0=(1824+60+55+24*song_rows)*16u;
-            check(x==(1728+40+12)*16 && y==y0+16 && pen>=x && pen-x+cell<=(song_rows?282u:190u)*16,
+            check(x==(1728+40+12)*16 && y+cell/2==y0+9*16 && pen>=x && pen-x+cell<=(song_rows?282u:190u)*16,
                   "song description crossed TOTAL or the right panel inset");
         }
         drawn.push_back(256u*ld8(current)+ld8(current+1));

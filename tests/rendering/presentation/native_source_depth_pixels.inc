@@ -654,6 +654,39 @@ void demand() {
         }
     }
 
+    // The superseded World color needs only private D32. Measure its replay
+    // separately from the newer shared Z producer and the exact readback.
+    initialize(PSMCT32,width,height,PSMZ24);
+    Layer layer;layer.x=8;layer.y=4;layer.w=18;layer.h=15;layer.z=123;
+    auto item=pc_material_test::recipe(layer,PSMCT32,0x7d2000u,PSMZ24);
+    item.source.source.kind=scene_source::actor_strip;
+    auto native=raw_depth_test::scene();
+    native->actions.emplace_back(OwnedScene::World{queue(item)});
+    hw::scene_prepare();
+    encoder=at1VkBeginEncoding(g_device);
+    need(hw::scene_encode(encoder,~0u),"prepare native late-color geometry");
+    submit(encoder);fence();
+    auto native_old=make_gen(width,height,width,height),native_latest=make_gen(width,height,width,height,false);
+    native_latest->depth_owner=native_old->depth_owner;native_latest->depth=native_old->depth;
+    native_old->defer_visual(native);
+    native_latest->defer_visual(recipe(1,width,height));
+    encoder=at1VkBeginEncoding(g_device);
+    materialize_shared_depth(encoder,*native_latest->depth_owner);
+    raw_depth_test::Work native_work;
+    {
+        raw_depth_test::Measure measure(native_work);
+        materialize_visual_surface(encoder,*native_old,true);
+    }
+    raw_depth_test::report("private-native-color",native_work);
+    const auto native_result=read_exact_planes(encoder,*native_old,width,height);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto at=y*width+x,z=raw(1,x,y,width,height);
+        need(native_result.color[at]==reference_pixel(std::span(&layer,1),PSMCT32,x+.5f,y+.5f).color &&
+             native_result.exact[at]==z && native_result.depth[at]==z*depth_unit,
+             "private World replay changed the original color or the newer shared depth");
+    }
+    need(!native_work.allocations && !native_work.raw.attachment_passes,
+         "private World replay allocated or attached an unconsumed raw plane");
     std::puts("PASS independent source color/depth: last consumer, late colors and cancelled initialization preserve RGBA8/R32/D32");
 }
 } // namespace source_depth_test

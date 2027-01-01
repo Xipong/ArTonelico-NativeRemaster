@@ -16,12 +16,12 @@ from shutil import copyfileobj
 from tempfile import TemporaryFile
 
 from compile_native_text_overlay import (
-    BINDING, MAX_PACKAGE, RUSSIAN, VIRTUAL_PAIRS, story_control,
+    BINDING, MAX_PACKAGE, RUSSIAN, DIALOGUE_QUOTES, VIRTUAL_PAIRS, story_control,
 )
 from export_native_text_edits import EDITABLE, story_records
 
 
-OWNED = VIRTUAL_PAIRS | frozenset(scalar.encode('cp932') for scalar in RUSSIAN)
+OWNED = VIRTUAL_PAIRS | frozenset(DIALOGUE_QUOTES.values()) | frozenset(scalar.encode('cp932') for scalar in RUSSIAN)
 
 
 def decoded_target(raw: bytes) -> dict:

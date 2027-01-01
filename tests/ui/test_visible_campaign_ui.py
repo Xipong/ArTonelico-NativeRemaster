@@ -731,9 +731,10 @@ def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored,
                 descriptions += 1
     assert descriptions == 78 and 0x8bade8 in members
     rows, _ = compiled_rows(authored, data, members)
-    # The longest all-element description must retain both effects and timing.
+    # The compact panel uses the same «Пение:» timing prefix as the other
+    # elemental rows. Require both the resistance and all-element attack.
     assert rows[0x8bd238][1] == ui.lower(
-        'Во время пения повышает устойчивость ко всем стихиям и добавляет к ударам урон от каждой из них.',
+        'Пение: защита от стихий и атаки всеми стихиями.',
         ui.font_pairs(data))
 
 

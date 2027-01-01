@@ -239,8 +239,8 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         unsigned probe_color=0;
         for (unsigned shift:{0u,8u,16u})
             probe_color|=((((probe.color>>shift)&255u)+((expected_color>>shift)&255u))/2u)<<shift;
-        need((actual[3*w*h+i]&0xffffffu)==(probe_hits ? probe_color : expected_color),
-            "native exact comparison observed the wrong authored depth");
+        const auto expected_probe=(actual[i]&0xff000000u) | (probe_hits ? probe_color : expected_color);
+        need(actual[3*w*h+i]==expected_probe,"read-only depth probe changed the blend or stored CT24 alpha");
         need(actual[4*w*h+i]==raw && actual[5*w*h+i]==float_bits,"read-only consumer changed depth planes");
         need((actual[6*w*h+i]&0xffffffu)==replacement_color && actual[7*w*h+i]==replacement_z &&
              actual[8*w*h+i]==std::bit_cast<unsigned>(float(replacement_z)/16777216.f),

@@ -84,7 +84,7 @@ bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
         ld16(text-64)!=0xffff && !ld8(text-64+19);
 }
 char32_t dialogue_scalar(std::uint16_t pair,std::span<const MenuCodepoint> pairs) {
-    if(auto ch=at1_text::translated_glyph_scalar(pair)) return ch;
+    if(auto ch=at1_text::dialogue_glyph_scalar(pair)) return ch;
     const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
         [](const auto &v,std::uint16_t code){return v.pair<code;});
     return row!=pairs.end()&&row->pair==pair ? row->scalar : 0;
@@ -103,7 +103,7 @@ std::size_t dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const 
                 i+=2;
                 continue;
             }
-            const auto owned=at1_text::translated_glyph_scalar(pair);
+            const auto owned=at1_text::dialogue_glyph_scalar(pair);
             // A selected Cyrillic face owns only injected glyph codes. Mixed
             // stock/owned runs use the existing tile writer, not a substitute
             // face for the original Japanese glyphs.

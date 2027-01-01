@@ -143,7 +143,7 @@ int main(int argc,char **argv){try{
         check(retail_story_fixture::configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
         std::ofstream tiles(std::filesystem::u8path(argv[5])/"ascii-95.tiles",std::ios::binary);
         std::ofstream owned(std::filesystem::u8path(argv[5])/"owned.tiles",std::ios::binary);
-        for(auto &tile:config.tiles)owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
+        for(auto &tile:std::span(config.tiles).first(config.glyph_count))owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
         std::cout<<"{\"glyphs\":[";
         for(unsigned i=0;i<95;++i){
             Tile tile;NativeGlyphMetrics metric;const auto ch=char32_t(32+i);
@@ -300,6 +300,21 @@ class NativeOverlayTests(unittest.TestCase):
         path.write_bytes(self.source.read(entry))
         result = command([self.lexe, 'record-remap', self.source.executable, path])
         self.assertIn('runtime EVD actor/portrait remap PASS', result.stdout)
+
+    def test_nested_quotes_retail_control_boundaries(self):
+        from compile_campaign_targets import story_overlay
+        authored = comp.load_json(PROJECT / 'localization/ru-campaign/story.targets.json')
+        keys = ('Event/511.evd:dialogue/3', 'Event/508.evd:dialogue/1')
+        authored['targets'] = {key: authored['targets'][key] for key in keys}
+        source = copy.copy(self.source)
+        source.entries = [e for e in source.entries if e.name in ('Event/511.evd', 'Event/508.evd')]
+        catalog = source.catalog()
+        overlay = story_overlay(catalog, authored)
+        package = comp.compile_package(source, catalog, overlay, preserve_nested_quotes=True)
+        exported = editor.export_edits(package)
+        for key in keys:
+            parts = [line.split('\t', 2)[2] for line in exported.splitlines() if line.startswith(key + '\t')]
+            self.assertEqual(parts, list(authored['targets'][key]['parts'].values()))
 
     def test_installed_editable_story_roundtrip_and_runtime_publication(self):
         story = PROJECT / 'localization/ru-opening/opening.at1ru'

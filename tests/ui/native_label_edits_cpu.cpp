@@ -6,7 +6,16 @@
 #include "../fixtures/ee_ram_only.hpp"
 #include "../input/selector_inputs.hpp"
 namespace ps2 {
-namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {return n==0x8260 ? U'A' : 0;} }
+namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {
+    if(n==0xf040)return U' ';
+    if(n>=0xf100 && n<0xf160)return U'Ѐ'+(n-0xf100);
+    return n==0x8260 ? U'A' : 0;
+}
+std::uint16_t translated_glyph_cp932(char32_t c) {
+    if(c>=U'Ѐ' && c<U'Ѡ')return std::uint16_t(0xf100+(c-U'Ѐ'));
+    return c==U'A' ? 0x8260 : c==U' ' ? 0xf040 : c==U'…' ? 0xf0a0 : 0;
+}
+}
 }
 using namespace ps2;
 namespace labels=ps2::at1_ui_text;
@@ -19,11 +28,13 @@ template<class F> void owned_failure(F &&draw,const char *message) {
 }
 unsigned submitted{};
 ui::Canvas captured;
+std::shared_ptr<const ui::InkGeometry> submitted_ink;
 std::u32string drawn;
 bool reject_submit=false, allocation_font=false, allocation_submit=false;
 bool submit(ui::Canvas canvas){
     ++submitted;
     if(allocation_submit)throw std::bad_alloc();
+    submitted_ink=canvas.ink;
     captured=ink_reference::raster(canvas);return !reject_submit && ui::valid(canvas);
 }
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
@@ -300,6 +311,53 @@ int main() {try {
             inventory(-1);check(submitted==before+2,"name crossed the stock quantity ink boundary");
             st16(quantity+4,250);
         }
+        // The three decimal slots and the gutter belong to the whole list,
+        // even while this item has only one digit. Use the same retained
+        // row at both ends of the amount range and inspect its submitted ink.
+        st32(0x132af0,0x27bdf780);st32(0x13233c,0x27bdf790);
+        st32(0x58de80,0x644ef0);st8(0x644ef0,42);
+        labels::state.configured=true;labels::state.mode=at1_text::Mode::present;labels::state.font={42};
+        labels::state.static_sources={{source,0}};
+        check(labels::label_renderer.bind(+[](char32_t ch,ui::HighGlyph &tile,int &advance){
+            advance=ch==U' '?24:46;
+            if(ch!=U' ')for(int row=12;row<76;++row)std::fill_n(tile.begin()+row*48+2,18,0xff);
+            return true;
+        },76),"bind inventory test face");
+        labels::label_font=labels::bundled_label_glyph;
+        const auto translated=[&](std::u32string_view text,unsigned split) {
+            labels::Target t;t.source=source;t.original={0x81,0x40,0};
+            for(auto ch:text) {
+                const auto pair=ch==U' '?0xf040:0xf100+(ch-U'Ѐ');
+                t.ordinary.push_back(t.target.size());
+                t.target.insert(t.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+            }
+            t.target.push_back(0);labels::state.targets={t};
+            std::shared_ptr<const ui::InkGeometry> first;
+            for(auto amount:{1,127}) {
+                st32(command+12,amount);st32(quantity+16,amount);
+                const auto count=submitted;
+                inventory(2);
+                check(submitted==count+1 && submitted_ink && (!first || first==submitted_ink) &&
+                      captured.x>=63 && captured.x+int(captured.width)<=250-36-4 &&
+                      captured.y>=16 && captured.y+int(captured.height)<=40 &&
+                      ld32(quantity+16)==unsigned(amount) && ld16(quantity+4)==250,
+                      "inventory name displaced, crossed or refitted to the live quantity");
+                first=submitted_ink;
+                const auto &glyphs=first->glyphs;
+                check(glyphs.size()==text.size()-std::count(text.begin(),text.end(),U' '),"lost inventory glyph");
+                for(unsigned i=0;i<glyphs.size();++i) {
+                    const auto &g=glyphs[i];
+                    check(g.cell_x==(split?12:16)*16 && g.cell_y==g.cell_x &&
+                          g.y==glyphs.front().y+(split && i>=split?12*96*16:0) &&
+                          (!split || i!=split || g.x==glyphs.front().x),
+                          "inventory shrank, split a word or lost its aligned second line");
+                }
+            }
+        };
+        translated(U"Апгрейд",0);
+        translated(U"Подкормка для каменных деревьев",9);
+        translated(U"Трёхполюсный резонансный культиватор",12);
+        labels::state.configured=false;labels::label_font=glyph;
         st64(sp+2216,0x1163f4);
         st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);st16(o+22,0);st16(o+24,0);
     }
@@ -328,9 +386,18 @@ int main() {try {
     std::filesystem::remove("native-labels.at1text");
     write("AT1-NATIVE-LABELS-1\nfield.4=A\n");
     std::filesystem::rename("native-labels.at1text","source.at1text");
-    std::filesystem::create_symlink("source.at1text","native-labels.at1text");
-    labels::prepare_label_font();run();
-    check(drawn==U"試","profile label loader followed symlink");
+    std::error_code link_error;
+    std::filesystem::create_symlink("source.at1text","native-labels.at1text",link_error);
+#ifdef _WIN32
+    if(link_error.value()==1314) // ERROR_PRIVILEGE_NOT_HELD without Developer Mode
+        std::cerr<<"SKIP label symlink rejection: no symlink privilege\n";
+    else
+#endif
+    {
+        if(link_error)throw std::system_error(link_error);
+        labels::prepare_label_font();run();
+        check(drawn==U"試","profile label loader followed symlink");
+    }
     {
         // Feed the generated label dispatcher the localized action route it
         // takes before the generic menu-label painter.
@@ -490,12 +557,16 @@ int main() {try {
             labels::state.crafting_heading=witness;
             st32(plate+16,284);
             check(labels::begin_crafting_heading(c,object),"authenticated crafting heading refused");
-            // Retail begins at anchor-3*cell/2; native measures 2*cell
-            // because the first two advances are half a cell each.
-            check(ld32(object+8)==anchor+cell/2,"composed heading lost the stock center when glyph advances narrowed");
+            // Retail subtracts half of three fitted cells. Two half-cell
+            // advances and the last quad occupy exactly two fitted cells.
+            constexpr unsigned face=16*16;
+            check(ld16(object+22)==face && ld16(object+24)==face,
+                  "crafting heading did not use the square panel face");
+            const auto left=ld32(object+8)-3*face/2;
+            check(left+face==anchor,"composed heading lost the stock center when glyph advances narrowed");
             c.r[16].d[0]=object;c.r[29].d[0]=sp-2160;
             labels::end(c,0x1324fc);
-            check(ld32(object+8)==anchor && ld16(object+22)==cell && ld32(object)==source &&
+            check(ld32(object+8)==anchor && ld16(object+22)==cell && ld16(object+24)==cell && ld32(object)==source &&
                   labels::equal(source,jp) && labels::state.composed_saved.empty(),
                   "composed heading did not restore the authored center, cell and source");
         }

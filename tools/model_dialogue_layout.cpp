@@ -74,7 +74,7 @@ void model_metrics(const std::filesystem::path &path, int em, int baseline) {
                 advance>0 && advance<=24,"portable glyph exceeds 24px tile");
         return {advance,x+int(g.width)};
     };
-    for(int i=0;i<kGlyphCount;++i) config.metrics[i]=measure(glyph_scalar(i),config.virtual_ascii?1:0);
+    for(int i=0;i<config.glyph_count;++i) config.metrics[i]=measure(glyph_scalar(i),config.virtual_ascii?1:0);
     config.blank=measure(U' ',0);
 }
 // Exact quantized advance for plain rows. Stateful markup, native inline

@@ -2,6 +2,7 @@
 // Native glyph ownership and rasterization. Callers supply decoded characters
 // or placed glyphs; neither guest memory nor source continuation lives here.
 #include "at1_native_ui.hpp"
+#include <functional>
 #include <map>
 #include <new>
 
@@ -50,12 +51,20 @@ public:
     }
 };
 
+// A two-line column retains one label and one set of measured outlines.
+// The caller owns the word boundaries; the renderer owns the shared pen.
+struct LabelColumn {
+    int cell, line_cell;
+    std::function<std::size_t(std::span<const native_ui::LabelLayout::Placed>,int,int)> second_line;
+};
+
 // The caller owns the slot and style; planning computes visible ink before
 // allocating a pixel buffer. The painter below has no role/anchor decisions.
 inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, int x16, int y16,
                          ui_coordinates::source::Rect clip, native_ui::LabelRaster raster,
                          native_ui::LabelLayout &out, int fixed_cell16=0,
-                         bool *speaker_width_exceeded=nullptr, bool fit_speaker=false) {
+                         bool *speaker_width_exceeded=nullptr, bool fit_speaker=false,
+                         const LabelColumn *column=nullptr) {
     namespace source=ui_coordinates::source;
     using Role=native_ui::LabelRole;
     constexpr int unit=native_ui::label_font_units;
@@ -71,7 +80,8 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
     native_ui::LabelLayout next;
     for(std::size_t i=0;i<text.size();++i) {
         auto &g=next.glyphs[i].glyph;
-        if(!raster(text[i],g) || !g.tile || g.advance<1 || g.advance>unit ||
+        const auto scalar=column && text[i]==U'\u00a0'?U' ':text[i];
+        if(!raster(scalar,g) || !g.tile || g.advance<1 || g.advance>unit ||
            g.baseline<0 || g.baseline>unit)return false;
         const auto &b=g.ink;
         if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit))return false;
@@ -81,18 +91,26 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
     const bool choice=role==Role::centered_choice && !fixed_cell16;
     const int margin=speaker ? 1 : 0;
     const int requested=x16*(unit/16);
-    const int cell=fixed_cell16 ? fixed_cell16/16 : style.cell;
+    if(column && (!inventory || !column->second_line || column->cell>unit ||
+                  column->line_cell<1 || column->line_cell>=column->cell))return false;
+    const int cell=column ? column->cell : fixed_cell16 ? fixed_cell16/16 : style.cell;
     const int minimum=inventory || choice || (speaker && fit_speaker) ? 1 : cell;
     for(int em=cell;em>=minimum;--em) {
+        if(column && em<cell && em>column->line_cell)continue;
+        const auto split=column && em<=column->line_cell ?
+            column->second_line(std::span(next.glyphs).first(text.size()),em,clip.right*unit-requested) : text.size();
+        if(split<text.size() && em*2>clip.bottom-clip.top)continue;
         int pen=0,left=unit*source::width,top=unit*source::height,right=0,bottom=0;
         for(std::size_t i=0;i<text.size();++i) {
             auto &p=next.glyphs[i];
+            if(i==split)pen=0;
             p.x=pen;
             pen+=fixed_cell16 ? em*unit : std::max(unit,p.glyph.advance*em);
             const auto &b=p.glyph.ink;
             if(b.x0>=b.x1 || b.y0>=b.y1)continue;
             p.y=y16*(unit/16)+(role==Role::speaker_name ? (cell-em)*unit/2
                 : style.baseline*unit-p.glyph.baseline*em);
+            if(split<text.size())p.y=(clip.top+(i<split?0:em))*unit;
             left=std::min(left,p.x+b.x0*em);
             right=std::max(right,p.x+b.x1*em);
             top=std::min(top,p.y+b.y0*em);
@@ -138,11 +156,12 @@ inline std::shared_ptr<const native_ui::HighGlyph> owned_outline(const native_ui
 }
 inline bool make_label_ink(std::u32string_view text,native_ui::LabelRole role,int x16,int y16,
     ui_coordinates::source::Rect clip,std::uint32_t rgb,native_ui::LabelRaster raster,
-    native_ui::Canvas &out,int fixed_cell16,bool immutable,bool *speaker_width_exceeded=nullptr,bool fit_speaker=false) {
+    native_ui::Canvas &out,int fixed_cell16,bool immutable,bool *speaker_width_exceeded=nullptr,bool fit_speaker=false,
+    const LabelColumn *column=nullptr) {
     namespace ui=native_ui;
     namespace source=ui_coordinates::source;
     ui::LabelLayout layout;
-    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,speaker_width_exceeded,fit_speaker))return false;
+    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,speaker_width_exceeded,fit_speaker,column))return false;
     if(!layout.count){out={};return true;}
     auto b=layout.bounds;
     const bool speaker=role==ui::LabelRole::speaker_name;

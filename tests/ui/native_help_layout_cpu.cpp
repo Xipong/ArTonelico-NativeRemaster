@@ -106,7 +106,8 @@ int main(int argc,char **argv) {try {
                 st64(sp+2216,caller);st64(sp+2232,detail);
                 const bool direct=painter==0x31dce0 || painter==0x31d164;
                 st64(sp+2256,list?0:direct?painter:0x11907c);
-                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac || painter==0x2c6368?0x11e4e8:painter);
+                const bool card=painter==0x2f10ac;
+                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac || painter==0x2c6368 || card?0x11e4e8:painter);
                 if(painter==0x2cbb08)st64(sp+2224,detail);
                 if(painter==0x2c6368){st64(sp+2224,detail);st64(sp+2440,0x2c4988);}
                 st64(sp+2288,detail);
@@ -125,7 +126,11 @@ int main(int argc,char **argv) {try {
                       ld32(w+48+16)==peer && ui::state.scopes.empty() &&
                       ld32(o+8)==x+ld16(w+4)*16u && ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
                       ld8(o+30)==100 && ui::stats.draws==before+unsigned(!jp),"item label ownership or restore");
-                unsigned glyphs=0;
+                const bool ingredient=w>=0x422010 && w<=0x422250;
+                const bool level=source==0x9b5a38 && !list;
+                const unsigned pitch=list?24:ingredient?22:painter==0x319f04?20:level?32:card?22:stock_cell/16;
+                const unsigned centre=y+ld16(w+6)*16+stock_cell/2;
+                unsigned glyphs=0,top=~0u,bottom=0;
                 for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
                     const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
                     const auto cell=(b&65535)-(a&65535),pos=cached.ordinary.at(glyphs++);
@@ -138,23 +143,34 @@ int main(int argc,char **argv) {try {
                     const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
                     const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
                     const auto height=(b>>16)-(a>>16);
-                    const bool fixed_face=!jp && (list || centered || painter==0x319f04 || (w>=0x422010 && w<=0x422250));
+                    check(cell==height,"distorted title, list row or counter caption");
+                    top=std::min(top,a>>16);bottom=std::max(bottom,b>>16);
+                    const bool fixed_face=!jp && (list || centered || painter==0x319f04 || ingredient || level);
                     if(fixed_face) {
-                        check(height==16*16 && cell>=9*16 && cell<=height && (a>>16)==y+ld16(w+6)*16+16,
-                              "caption height or baseline changed between rows");
+                        check(cell>=10*16 && cell<=16*16 && ((a>>16)==top || (a>>16)==top+height),
+                              "caption style or line spacing drift");
                         if(glyphs==1 && list)check((a&65535)==x+ld16(w+4)*16,"list indent drift");
                     }
-                    if(!jp && (painter==0x2c6dd4 || painter==0x2c65ac)) {
-                        const unsigned left=w==0x436b90?186:ld16(w+4);
-                        check((a&65535)>=x+left*16 && (b&65535)<=x+limit*16 &&
-                              height==(list?16*16:stock_cell) && cell>=9*16 && cell<=stock_cell,
+                    if(!jp && !centered && (painter==0x2c6dd4 || painter==0x2c65ac)) {
+                        const unsigned left=w==0x436b90?178:ld16(w+4);
+                        check((a&65535)>=x+left*16 && (!ink || (b&65535)<=x+limit*16) &&
+                              (list?cell>=12*16:height==16*16),
                               "collection title or naming field escaped its column");
                     } else if(!fixed_face)check(cell==height && cell<=stock_cell && cell>=9*16,"item label square cell");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
-                    if(!jp && centered)check((a&65535)>=x+19*16 && (b&65535)<=x+limit*16,
-                        "synthesis heading escaped its plate");
-                    if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>y+ld16(w+6)*16u+stock_cell))
+                    if(!jp && centered && ink) {
+                        const unsigned left=2*ld16(w+4)-limit;
+                        if((a&65535)<x+left*16 || (b&65535)>x+limit*16)
+                            throw std::runtime_error("heading escaped its plate: source="+std::to_string(source)+
+                                " glyph="+std::to_string(glyphs)+" left16="+std::to_string((a&65535)-x)+
+                                " right16="+std::to_string((b&65535)-x)+" expected="+std::to_string(limit*16));
+                    }
+                    if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>centre+pitch*8 || (a>>16)<centre-pitch*8))
                         throw std::runtime_error("item label overlaps neighbour source="+std::to_string(source));
+                }
+                if(!jp && glyphs) {
+                    check(top+bottom<=2*centre && top+bottom+1>=2*centre,"caption block off centre");
+                    if(source==0x9c3a50 && list)check(bottom-top==2*rendered_cell,"long recipe must wrap");
                 }
                 check(glyphs==cached.ordinary.size(),"item label glyph loss");
                 ++complete;
@@ -178,11 +194,18 @@ int main(int argc,char **argv) {try {
             const auto w=0x41fe20+(i%10)*192;
             st32(w+24,ld32(0x6eab24+16*i));st32(w+48+16,i+1);
             for(bool front:{false,true})label(w,249,true,front,0x2c6dd4);
+            // The preview reuses the list source on the 165px artwork.
+            st32(0x436530+24,ld32(w+24));
+            label(0x436530,161,false,false,0x2f10ac);
         }
         st32(detail,0x436a70);st32(detail+96,1);
+        for(unsigned source:{0x9c3e58u,0x9c3a50u,0x9c3a60u}) {
+            st32(0x436b30+24,source);
+            label(0x436b30,254,false,false,0x2c65ac);
+        }
         for(unsigned i=0;i<8;++i) {
             st32(0x436b90+24,ld32(0x6f2028+4*i));
-            label(0x436b60,182,false,false,0x2c65ac);
+            label(0x436b60,174,false,false,0x2c65ac);
             label(0x436b90,250,false,false,0x2c65ac);
         }
         // The flat selected slot (11:47, area 20) shares its descriptors
@@ -416,7 +439,7 @@ int main(int argc,char **argv) {try {
     }
     if(descriptions) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==3,"description fixture package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==6,"description fixture package");
         constexpr unsigned items=0x1900000, detail=items+25484, items_widgets=0x421920;
         constexpr unsigned item_body=0x421ec0, skill_body=0x436110;
         st32(0xc265dc,128);
@@ -471,7 +494,8 @@ int main(int argc,char **argv) {try {
             return std::pair{rect,rows.size()};
         };
         Cpu c{};
-        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u}}) {
+        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u},
+                std::pair{38u,0x9c2578u},std::pair{118u,0x9c41c8u},std::pair{214u,0x9c1650u}}) {
             baseline(c);st16(detail+100,id);c.r[21].w[0]=detail;c.r[16].w[0]=items_widgets;
             call_native(c,0x2c5d60); // real item class/table resolver and descriptor store
             check(ld32(item_body+24)==source && ld32(item_body+16)==0x040d,"retail Items descriptor producer drift");
@@ -504,7 +528,7 @@ int main(int argc,char **argv) {try {
         check(ld32(skill_body+24)==skill.source,"retail Skill descriptor producer drift");
         render(c,skill,skill_body,false,false);
         check(ui::skill_card_draw(help_entry,help_entry.r[5].w[0]),"real Skill constructor did not match card aperture");
-        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=2 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
+        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=5 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
         return 0;
     }
     check(ui::state.targets.size()==201,"complete source-bound Help package");

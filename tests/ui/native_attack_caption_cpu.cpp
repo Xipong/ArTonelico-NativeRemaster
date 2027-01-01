@@ -20,19 +20,25 @@ constexpr unsigned source=0x9a2550, translated=0x1500000, plate=0x1600000;
 constexpr unsigned sp=0x1700000, object=sp+656, ctx=0x1800000;
 constexpr unsigned template_addr=0x4a3b28, width=214, cell=320;
 
+void add_metric(char32_t ch) {
+    const int advance=ch==U' '?6:ch==U'й'?10:ch==U'Ш'?24:13;
+    ui::state.metrics.emplace_back(at1_text::translated_glyph_cp932(ch),at1_text::NativeGlyphMetrics{advance,advance});
+}
+void sort_metrics() {
+    std::stable_sort(ui::state.metrics.begin(),ui::state.metrics.end(),
+                     [](const auto &a,const auto &b){return a.first<b.first;});
+}
 void target(std::u32string_view text) {
     auto &t=ui::state.targets.front(); t.target.clear();t.ordinary.clear();ui::state.metrics.clear();
     for(auto ch:text) {
         const auto pair=at1_text::translated_glyph_cp932(ch);
         check(pair!=0,"fixture glyph encoding");
         t.ordinary.push_back(unsigned(t.target.size()));t.target.push_back(pair>>8);t.target.push_back(pair&255);
-        const int advance=ch==U' '?6:ch==U'й'?10:ch==U'Ш'?24:13;
-        ui::state.metrics.emplace_back(pair,at1_text::NativeGlyphMetrics{advance,advance});
+        add_metric(ch);
     }
     // This controlled font boundary supplies the prepared metric table that
     // normal font configuration publishes, independent of text glyph order.
-    std::stable_sort(ui::state.metrics.begin(),ui::state.metrics.end(),
-                     [](const auto &a,const auto &b){return a.first<b.first;});
+    sort_metrics();
     t.target.push_back(0);std::copy(t.target.begin(),t.target.end(),g_ram+translated);
 }
 
@@ -81,6 +87,13 @@ static std::vector<PublishedAttackPass> chain_passes;
 static bool chain_capture=false;
 
 namespace gen {
+void center(Cpu &measure,unsigned o,unsigned depth) {
+    // The original 1325d0/1326a0 centering instructions consume the live object.
+    measure.r[4].w[0]=o;measure.r[5].w[0]=ctx+88;measure.r[6].w[0]=ctx+92;
+    measure.r[31].w[0]=0x132458;
+    unit_000C(measure,200,depth+1);
+    check(measure.pc==0x132458,"caption centering did not return");
+}
 void chrome_sink(Cpu &c) {
     check(c.r[21].w[0]==template_addr,"unexpected plate raster");
     const auto shape=c.r[5].w[0];
@@ -100,6 +113,12 @@ void caption_sink(Cpu &c,unsigned depth) {
     if(chain_capture) {
         const auto stock=ld32(o);
         ui::observe(c,0x13233c);
+        const auto &title=ui::state.targets.at(ui::find_source(stock));
+        auto measure=c;
+        center(measure,o,depth);
+        check(ld16(o+22)==cell && ld16(o+24)==cell &&
+              ld32(ctx+88)+title.ordinary.size()*cell/2==anchor,
+              "campaign title moved off center or changed aspect ratio");
         chain_passes.push_back({stock,ld32(o),c.r[21].w[0],anchor,ld8(o+19)});
         c.r[29].w[0]=p-2160;c.r[16].w[0]=o;
         ui::observe(c,0x1324fc);
@@ -117,12 +136,9 @@ void caption_sink(Cpu &c,unsigned depth) {
     ui::observe(c,0x13233c);
     const bool ru=ld32(o)==translated;
     const unsigned size=ld16(o+22);
-    // The original 1325d0/1326a0 centering instructions consume the live object.
+    check(size==cell && ld16(o+24)==cell,"attack title must keep its 20x20 glyph cell");
     Cpu measure=c;
-    measure.r[4].w[0]=o;measure.r[5].w[0]=ctx+88;measure.r[6].w[0]=ctx+92;
-    measure.r[31].w[0]=0x132458;
-    unit_000C(measure,200,depth+1);
-    check(measure.pc==0x132458,"caption centering did not return");
+    center(measure,o,depth);
     const auto left=ld32(ctx+88), y=ld32(ctx+92);
     unsigned right=left+size;
     if(ru) {
@@ -179,6 +195,8 @@ void prove_action_catalog(const std::filesystem::path &catalog,std::span<const s
     std::string error;
     const auto configured=ui::configure(catalog,elf,at1_text::Mode::observe_only,{},error);
     check(configured,error.c_str());
+    for(auto ch:ui::state.glyphs)add_metric(ch);
+    sort_metrics();
     constexpr unsigned end=309, exit_pc=0x1fff000;
     unsigned named=0, new_titles=0;
     for(unsigned index=0;index<=end;++index) {
@@ -202,14 +220,21 @@ void prove_action_catalog(const std::filesystem::path &catalog,std::span<const s
         const auto target_index=ui::find_source(title);
         if(target_index==ui::state.targets.size())
             throw std::runtime_error("untranslated retail action slot "+std::to_string(index));
-        if(index<232 || index>263)continue;
-        ++new_titles;
+        if(index>=232 && index<=263)++new_titles;
         const auto &target=ui::state.targets[target_index];
         const auto layout=ui::attack_caption_layout(target);
-        // No font metrics are supplied, so every glyph consumes the entire
-        // stock cell. The real proportional run can only get narrower.
-        check(target.target!=target.original && layout.cell==cell &&
-              layout.ink_width && layout.plate_width<=640,"new action lettering outside the stock banner envelope");
+        // Check the full-cell bound separately, even for long alternate titles
+        // that only fit with proportional advances. Never shrink a glyph quad.
+        const auto full=target.ordinary.size()*20+58;
+        if(target.target==target.original || (full<=640 ? layout.cell!=cell ||
+           layout.ink_width!=target.ordinary.size()*cell || layout.plate_width!=full : layout.plate_width!=0))
+            throw std::runtime_error("invalid full-cell campaign banner at slot "+std::to_string(index));
+        ui::state.proportional=true;
+        const auto proportional=ui::attack_caption_layout(target);
+        ui::state.proportional=false;
+        if(proportional.cell!=cell || !proportional.ink_width || proportional.plate_width>640 ||
+           proportional.plate_width*16<proportional.ink_width+58*16)
+            throw std::runtime_error("invalid proportional campaign banner at slot "+std::to_string(index));
     }
     check(named==298 && new_titles==32,"retail nonempty action selector coverage drift");
 
@@ -222,6 +247,7 @@ void prove_action_catalog(const std::filesystem::path &catalog,std::span<const s
     st8(plate+47,128);
     constexpr struct {unsigned index, source;} actions[]{
         {181,0x9a1d30},{300,0x9a2e90},{264,0x9a2550},{181,0x9a1d30},
+        {215,0x9a2158}, // empty alternate-font run before the title
     };
     for(const auto &[index,source]:actions) {
         Cpu c{};
@@ -278,10 +304,7 @@ void prove_generic_centering() {
     ui::observe(c,0x13233c);
     check(ld32(object)==translated,"generic proportional title was not published");
     auto measure=c;
-    measure.r[4].w[0]=object;measure.r[5].w[0]=ctx+88;measure.r[6].w[0]=ctx+92;
-    measure.r[31].w[0]=0x132458;
-    gen::unit_000C(measure,200,0);
-    check(measure.pc==0x132458,"generic title centering did not return");
+    gen::center(measure,object,0);
     const auto left=ld32(ctx+88);unsigned right=left+cell;
     for(std::size_t i=0;i+1<ui::state.targets.front().ordinary.size();++i) {
         st32(ctx+36,translated+unsigned(2*i));st16(ctx+60,100);
@@ -303,7 +326,7 @@ void prove_original_chain() {
     std::copy_n(g_ram+template_addr,stock_template.size(),stock_template.begin());
     const auto stock=authored_route(at1_text::Mode::observe_only);
     check(stock.width==214,"JP plate width changed");
-    const auto run=[&](std::u32string_view text,bool rendered,bool reduced) {
+    const auto run=[&](std::u32string_view text,bool rendered) {
         target(text);
         std::copy(stock_template.begin(),stock_template.end(),g_ram+template_addr);
         const auto candidate=authored_route(at1_text::Mode::present);
@@ -314,7 +337,7 @@ void prove_original_chain() {
             const auto [left,extent]=candidate.chrome[i/2];
             check(extent==candidate.width*16 && left+extent/2==(1728+320)*16,"plate lost its original anchor");
             check(jp.source==source && ru.source==(rendered?translated:source),"wrong caption source");
-            check(ru.y==jp.y && ru.alpha==jp.alpha && ru.cell>=240 && (reduced?ru.cell<jp.cell:ru.cell==jp.cell),
+            check(ru.y==jp.y && ru.alpha==jp.alpha && ru.cell==jp.cell,
                   "retail action baseline, scale or modulation changed");
             if(rendered) {
                 check(ru.left>=left+27*16 && ru.right<=left+extent-27*16,"retail caption escaped the plate");
@@ -324,12 +347,15 @@ void prove_original_chain() {
         }
         return candidate.width;
     };
-    const auto shot=run(U"Рубящий выпад",true,false);
-    const auto short_name=run(U"Щит уз",true,false);
-    const auto long_name=run(U"Сокрушающий клинок",true,false);
+    const auto shot=run(U"Рубящий выпад",true);
+    const auto short_name=run(U"Щит уз",true);
+    const auto long_name=run(U"Сокрушающий клинок",true);
     check(short_name<shot && shot<long_name && long_name>stock.width,"plate width did not follow varying RU names");
-    check(run(std::u32string(32,U'Ш'),false,false)==stock.width,"viewport-long caption must not squeeze its font independently");
-    check(run(std::u32string(60,U'Ш'),false,false)==stock.width,"pathological caption should preserve original plate");
+    // 27 full advances, two 173/16 px advances and one final full quad.
+    const auto edge=std::u32string(27,U'Ш')+U"ааб";
+    check(run(edge,true)==640,"last fitting shadow should reach the right inset");
+    check(run(edge+U"а",false)==stock.width,"viewport-long caption must not squeeze its font independently");
+    check(run(std::u32string(60,U'Ш'),false)==stock.width,"pathological caption should preserve original plate");
     std::cout<<"PASS retail AOT plate widths "<<short_name<<'/'<<shot<<'/'<<long_name<<" vs. JP "<<stock.width
              <<", 640 px cap and "<<stock.chrome.size()<<" original visible animation ticks\n";
 }
@@ -362,6 +388,10 @@ int main(int argc,char **argv) try {
     auto c=pass(1,87);const auto x=ld32(object+8);
     ui::observe(c,0x13233c);
     check(ld32(object)==source && ld32(object+8)==x && ui::state.scopes.empty(),"mismatched chrome must refuse RU caption");
+    c=pass(1,87,true,ui::attack_caption_layout(ui::state.targets.front()).plate_width);
+    st16(object+176,80);
+    ui::observe(c,0x13233c);
+    check(ld32(object)==source && ld32(object+8)==x && ui::state.scopes.empty(),"nonuniform global scale must refuse RU caption");
     ui::state.mode=at1_text::Mode::observe_only;
     target(U"Рубящий выпад");
     c=pass(1,128);ui::observe(c,0x13233c);
