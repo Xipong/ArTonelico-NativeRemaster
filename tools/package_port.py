@@ -508,10 +508,12 @@ def caption_rasterizer_notice(header: bytes) -> bytes:
 
 
 CORE_AUDIO_CMAKE = 'core/cmake/PS2NativeRuntime.cmake'
+CORE_SCENE_CMAKE = 'core/engine/native_scene.cmake'
+ADAPTER_SCENE_CMAKE = 'engine/CMakeLists.txt'
 FLAC_NOTICE = 'licenses/runtime/dr_flac-LICENSE.txt'
 
 
-def runtime_cpp_attached(name: str, cmake: str, core_cmake: str) -> bool:
+def runtime_cpp_attached(name: str, cmake: str, core_cmake: str, scene_cmake='', adapter_scene='') -> bool:
     # Core sources are attached by reviewed CMake functions, not duplicated in
     # the adapter's source list. Never execute archive-supplied CMake.
     consumer = re.sub(r'(?m)#.*$', '', cmake)
@@ -520,13 +522,25 @@ def runtime_cpp_attached(name: str, cmake: str, core_cmake: str) -> bool:
     audio = name in ('core/runtime/src/iop/native_adx.cpp',
                      'core/runtime/src/iop/native_lossless_music.cpp')
     owner = 'ps2_attach_audio_sources' if audio else 'ps2_attach_runtime'
-    if not re.search(r'(?m)^\s*' + owner + r'\(ps2runtime\)', consumer):
+    target = 'ps2runtime'
+    if name.startswith('core/engine/'):
+        core_cmake = scene_cmake
+        owner = 'ps2_attach_effect_renderer'
+        if name in ('core/engine/hse_geometry.cpp', 'core/engine/effect_wave.cpp'):
+            if not (re.search(r'(?m)^\s*add_subdirectory\(engine\b', consumer) and
+                    re.search(r'add_library\(ps2runtime\s+STATIC\s+\$<TARGET_OBJECTS:at1_engine_objects>', consumer)):
+                return False
+            owner, target = 'ps2_attach_sprite_geometry', 'at1_engine_objects'
+            consumer = re.sub(r'(?m)#.*$', '', adapter_scene)
+    if not re.search(r'(?m)^\s*' + owner + r'\(' + target + r'\)', consumer):
         return False
     shared = re.sub(r'(?m)#.*$', '', core_cmake)
     body = re.search(r'(?ms)^function\(' + owner + r' target\)\s*(.*?)^endfunction\(\)', shared)
     if body is None:
         return False
-    expected = ('"${PS2_RUNTIME_ROOT}/' + name.removeprefix('core/') + '"' if audio
+    expected = ('"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/' + name.removeprefix('core/engine/') + '"'
+                if name.startswith('core/engine/') else
+                '"${PS2_RUNTIME_ROOT}/' + name.removeprefix('core/') + '"' if audio
                 else '"${src}/' + name.removeprefix('core/runtime/src/') + '"')
     target_sources = re.search(r'(?s)target_sources\(\$\{target\}\s+PRIVATE\s+(.*?)\)', body[1])
     return bool(target_sources and expected in target_sources[1])
@@ -536,13 +550,14 @@ def validate_native_sources(args, bound: dict) -> dict:
     builder = build_helper()
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
     core_cmake = contained(args.runtime_source, CORE_AUDIO_CMAKE).read_text()
+    scene = tuple(contained(args.runtime_source, path).read_text() for path in (CORE_SCENE_CMAKE, ADAPTER_SCENE_CMAKE))
     result = builder.bind_native_sources(args.project, args.runtime_source)
     for name in (*_NATIVE_SOURCES.RUNTIME_MODULES,
                  *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
-        if name.endswith('.cpp') and not runtime_cpp_attached(name, cmake, core_cmake):
+        if name.endswith('.cpp') and not runtime_cpp_attached(name, cmake, core_cmake, *scene):
             fail('native source absent from runtime CMake consumer: ' + name)
     for name in COMPONENT_CONSUMERS:
         if digest(contained(args.runtime_source, name)) != bound.get(name):
@@ -1354,7 +1369,11 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake):
             if core_member not in names:
                 fail('archive native Core CMake consumer missing')
             core_cmake = archive.read(core_member).decode()
-            if any(not runtime_cpp_attached(name, cmake.decode(), core_cmake)
+            scene_members = ['upstream/runtime/' + path for path in (CORE_SCENE_CMAKE, ADAPTER_SCENE_CMAKE)]
+            if not set(scene_members) <= names:
+                fail('archive native scene CMake consumer missing')
+            scene = tuple(archive.read(path).decode() for path in scene_members)
+            if any(not runtime_cpp_attached(name, cmake.decode(), core_cmake, *scene)
                    for name in _NATIVE_SOURCES.RUNTIME_MODULES if name.endswith('.cpp')):
                 fail('archive native CMake consumer missing')
         required.update(native_compiler_tools())

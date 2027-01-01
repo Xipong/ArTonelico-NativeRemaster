@@ -75,7 +75,12 @@ def install(test, port, project, put, json_put):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
-    put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
+    for member in (port.CORE_SCENE_CMAKE, port.ADAPTER_SCENE_CMAKE):
+        put(test.runtime, member, (runtime / member).read_bytes())
+    put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n'
+        'add_subdirectory(engine EXCLUDE_FROM_ALL)\n'
+        'add_library(ps2runtime STATIC $<TARGET_OBJECTS:at1_engine_objects>)\n'
+        'ps2_attach_effect_renderer(ps2runtime)\n' +
         '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
                           if n.endswith('.cpp') and not n.startswith('core/')}
                          | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\nps2_attach_runtime(ps2runtime)\nps2_attach_audio_sources(ps2runtime)\n')

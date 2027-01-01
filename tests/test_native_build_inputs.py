@@ -125,6 +125,23 @@ def source_export(tmp_path, monkeypatch):
         test.doCleanups()
 
 
+def test_core_scene_sources_require_their_linked_targets():
+    runtime = ROOT / 'upstream/runtime'
+    root, core, scene, adapter = ((runtime / name).read_text(encoding='utf-8') for name in (
+        'CMakeLists.txt', port.CORE_AUDIO_CMAKE, port.CORE_SCENE_CMAKE, port.ADAPTER_SCENE_CMAKE))
+    renderer = 'core/engine/scene_renderer.cpp'
+    geometry = 'core/engine/hse_geometry.cpp'
+    for member in (renderer, geometry):
+        assert port.runtime_cpp_attached(member, root, core, scene, adapter)
+        removed = scene.replace(Path(member).name, 'other.cpp')
+        assert not port.runtime_cpp_attached(member, root, core, removed, adapter)
+    detached = root.replace('$<TARGET_OBJECTS:at1_engine_objects>', '')
+    assert not port.runtime_cpp_attached(geometry, detached, core, scene, adapter)
+    assert port.runtime_cpp_attached(renderer, detached, core, scene, adapter)
+    assert not port.runtime_cpp_attached(renderer, root.replace('ps2_attach_effect_renderer(',
+                                                               '# ps2_attach_effect_renderer('), core, scene, adapter)
+
+
 def test_source_export_preserves_build_guide_and_refreshes_distribution_notices(source_export):
     test = source_export
     guide = '# Current build guide\n\n## Toolchain\n\nMaintained commands and anchors.\n'.encode()
