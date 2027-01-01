@@ -170,12 +170,11 @@ struct ActorState {
     }
     void begin_pose(unsigned stack,const SpriteTransform &transform,
                     const std::shared_ptr<const at1_hse_timeline::Group> &group,scene_source::VisualTime time,
-                    unsigned sprite,bool smooth=visual_state::animation_transitions_enabled()) {
+                    unsigned sprite) {
         if(edit.stack==stack)return;
         const bool cut=common_transform && *common_transform!=transform &&
             (!compatible_transform(*common_transform,transform) || common_group!=group);
         edit={stack,time,transform,group,cut};
-        if(!smooth)return;
         // Witness adjacency from the normalized authored timeline, not
         // similarity of texture pixels or the current actor RAM address.
         const auto table=ld32(sprite+8),animation=unsigned(ld16(sprite+124)),frame=unsigned(ld16(sprite+126));

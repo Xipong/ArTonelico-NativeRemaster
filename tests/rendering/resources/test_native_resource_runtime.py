@@ -26,7 +26,7 @@ def native_runtime(tmp_path_factory):
 
 def check_pixels(binary, folder, scale, case, *args):
     env = linux_run_env(folder / 'runtime', folder / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
-    env.update(PS2_SCALE=str(scale), PS2_TILE_THREAD='0')
+    env['PS2_SCALE'] = str(scale)
     result = subprocess.run([binary, case, *args], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log

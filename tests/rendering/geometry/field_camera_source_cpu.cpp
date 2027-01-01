@@ -178,7 +178,7 @@ void battle_camera() {
 }
 
 void map_model_camera() {
-    check(os::set_env("AT1_EXPERIMENTAL_MAP_INTERPOLATION","1"),"enable map presentation in test");
+    write(world_map_timing::graphics+world_map_timing::requested_fields,2u);
     constexpr unsigned global=0xc26870;
     const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
     const auto publish=[&](float x,bool right_origin=true) {

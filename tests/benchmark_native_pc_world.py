@@ -170,8 +170,7 @@ def main():
         texture_inputs = extract_battle_materials(args.effect_data, path)
         image = str(path)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'VK_'))}
-    env.update(CXX=args.cxx,
-               PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
+    env.update(CXX=args.cxx, PS2_RENDER_PERCENT='100')
     if args.vulkan_icd:
         env['VK_DRIVER_FILES'] = args.vulkan_icd
     if args.software_vulkan:

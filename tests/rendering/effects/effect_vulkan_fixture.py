@@ -53,5 +53,4 @@ def run_family(tmp_path, sdk, *, plain):
         tmp_path / f'{name}-family-vulkan', sdk, 'effect_recipe_cpu.cpp',
         defines=('AT1_RECIPE_RETAIL', *defines), includes=(ROOT / 'native',))
     env = linux_run_env(tmp_path / 'runtime', tmp_path / 'cache')
-    env.pop('AT1_EFFECT_VERTEX_STREAM', None)
     subprocess.run([binary, elf], check=True, timeout=120 if plain else 90, env=env)

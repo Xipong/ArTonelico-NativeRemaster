@@ -722,7 +722,7 @@ void accent_clip_transitions() {
         auto shared=std::make_shared<const std::vector<LocalJoint>>(std::move(local));
         auto joints=std::make_shared<const ExactClipPose>(std::vector<JointTransform>{exact});
         publication=std::make_shared<const VisualSkeletonTimeline>(VisualSkeletonPose{
-            topology,shared,joints,{},shared,previous,time,motion,clock,0,cut},publication.get(),true);
+            topology,shared,joints,{},shared,previous,time,motion,clock,0,cut},publication.get());
         previous=time;
     };
     const auto sample=[&](std::int64_t time,bool smooth,
@@ -746,7 +746,7 @@ void accent_clip_transitions() {
     const auto start=2*tick;
     const auto retained=publication;
     const auto raw=sample(start,false);
-    near(raw.model[3][0],5,"disabled accent mode changed authored pose");
+    near(raw.model[3][0],5,"exact sample changed authored pose");
     near(sample(start,true,ps2::visual_state::SceneHistory::authored).model[3][0],5,
          "authored scope applied an accent bridge");
     const auto begin=sample(start,true);
@@ -1054,7 +1054,6 @@ void same_time_publications() {
 }
 }
 int main() {
-    std::cout<<"animation transitions "<<(ps2::visual_state::animation_transitions_enabled() ? "on" : "off")<<'\n';
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
     arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();procedural_reader_edits();procedural_axis_and_held_child();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";

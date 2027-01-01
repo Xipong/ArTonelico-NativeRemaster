@@ -46,7 +46,6 @@ struct DisplaySource {
     std::uint32_t width{},height{};
     bool movie_observed=false;
     bool projected_scene=false;
-    bool authored_only{};
     at1::hud_source::FieldMarker marker{};
     BattleReceipt battle{};
 };

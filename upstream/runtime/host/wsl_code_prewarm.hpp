@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <string_view>
@@ -135,7 +134,6 @@ class DuringShaderInit {
 
 public:
     DuringShaderInit() noexcept {
-        if (const auto *flag = std::getenv("AT1_WSL_CODE_PREWARM"); flag && std::strcmp(flag, "0") == 0) return;
         const auto image = GetModuleHandleW(nullptr);
         wchar_t path[1024];
         const DWORD n = image ? GetModuleFileNameW(image, path, static_cast<DWORD>(std::size(path))) : 0;

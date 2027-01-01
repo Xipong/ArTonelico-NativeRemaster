@@ -803,7 +803,7 @@ void exercise_map_picture() {
     const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
     scene_source::world_epoch.fetch_add(1);
     st32(owner_slot,owner);
-    st32(graphics+requested_fields,stock_fields);
+    st32(graphics+requested_fields,2);
     Cpu c{};set32(c.r[16],global);set32(c.r[29],stack);
     st64(stack+24,0x151a60u);st64(stack+32,0x2cf968u);
     const auto publish=[&](float x) {
@@ -874,7 +874,7 @@ void exercise_map_picture() {
     assert(field_camera::publication_serial==serial);
     assert(!field_camera::find_matrices(again->camera->endpoint().view,projection));
     st32(global+192,original);
-    st32(graphics+requested_fields,native_fields);
+    st32(graphics+requested_fields,1); // legacy checkpoint, no two-field interval
     field_camera::publish_map_model_camera(c);
     assert(field_camera::publication_serial==serial);
     st32(owner_slot,0);

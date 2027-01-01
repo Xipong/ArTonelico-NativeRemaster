@@ -139,7 +139,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
         for name in (order if pair % 2 == 0 else order[::-1]):
             work = args.work / name
             planes = work / "capture.bin"
-            env = os.environ | {"LP_NUM_THREADS": str(args.threads), "PS2_TILE_THREAD": "0",
+            env = os.environ | {"LP_NUM_THREADS": str(args.threads),
                                 "XDG_RUNTIME_DIR": str(work), "XDG_CACHE_HOME": str(work / "cache")}
             # Timestamp instrumentation adds command buffers. Never mix
             # its samples with the uninstrumented acceptance measurement.

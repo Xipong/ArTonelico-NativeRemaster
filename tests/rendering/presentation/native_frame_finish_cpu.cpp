@@ -237,33 +237,50 @@ void guards_case() {
 
 void world_map_case() {
     using namespace at1_game_cadence;
-    using namespace world_map_timing;
+    using namespace world_map_timing::checkpoint;
+    using world_map_timing::owner_slot;
+    using world_map_timing::graphics;
+    using world_map_timing::requested_fields;
     reset();
     st32(owner_slot,game);
-    st32(graphics+requested_fields,stock_fields);
-    check(picture_period(false)==2 && picture_period(true)==1 && camera_steps()==20 && gradient_steps(19)==19,
-          "old map checkpoint must retain its authored 30 Hz steps");
-    st32(graphics+requested_fields,picture_period(true));
-    check(active() && camera_steps()==40,"fresh map did not convert its camera duration");
+    Cpu c{};
+    set32(c.r[4],graphics);set32(c.r[28],gp);
+    check(ld32(0x2cef04)==0x24050002,"retail map quota changed");
+    set32(c.r[5],ld32(0x2cef04)&0xffffu);
+    quota(c);
+    const Finish map{{stack,0x13cd58u,1},graphics};
+    st32(gp-17088,0);
+    set32(c.r[4],game);
+    st32(game+28,0xc1000000u);
+    c.f[0]=0x3f800000u;
+    c.vu0.vf[5].w[0]=c.vu0.vf[5].w[1]=c.vu0.vf[5].w[2]=c.vu0.vf[5].w[3]=0x3f800000u;
+    minimap_step(c);zoom_step(c);exit_fade_step(c);
+    publish(0);account_campaign_picture(c,map);
+    check(ld32(graphics+requested_fields)==2 && camera_steps()==20 && gradient_steps(19)==19 &&
+          c.f[0]==0x3f800000u && c.vu0.vf[5].w[2]==0x3f800000u && ld32(game+28)==0xc1000000u &&
+          ld32(gp-17088)==1,"two-field map changed retail motion or campaign time");
+
+    // Snapshot after an odd edge inside a legacy move. The next picture
+    // must finish the pair, not begin another one after loading.
+    st32(graphics+requested_fields,1);
+    st32(gp-17088,0);
+    at1_game_cadence::clock.finishes.push_back(map);
+    checkpoint(c);
+    check(one_field() && camera_steps()==40,"restored map lost its movement units");
     check(gradient_steps(39)==19 && gradient_steps(38)==0 &&
           gradient_steps(37)==18 && gradient_steps(1)==0 && gradient_steps(0xffffffffu)==0xffffffffu,
           "packed gradient state must advance exactly once per two new frames");
-    Cpu c{};
-    c.f[0]=0x3f800000u;
     minimap_step(c);
     check(c.f[0]==0x3f000000u,"map minimap step was not halved");
-    c.vu0.vf[5].w[0]=c.vu0.vf[5].w[1]=c.vu0.vf[5].w[2]=c.vu0.vf[5].w[3]=0x3f800000u;
     zoom_step(c);
     check(c.vu0.vf[5].w[2]==0x3f000000u && c.vu0.vf[5].w[3]==0x3f800000u,
           "zoom must scale displacement but preserve homogeneous W");
-    set32(c.r[4],game);
-    st32(game+28,0xc1000000u);
     exit_fade_step(c);
     check(ld32(game+28)==0xc0800000u,"map fade must keep its duration");
-    set32(c.r[28],gp);
-    st32(gp-17088,0);
-    const Finish map{{stack,0x13cd58u,1},graphics};
-    for(unsigned n=0;n<40;++n) {publish(0);account_campaign_picture(c,map);}
+    for(unsigned n=1;n<40;++n) {
+        publish(0);account_campaign_picture(c,at1_game_cadence::clock.finishes.at(0));
+        check(ld32(gp-17088)==(n+1)/2,"restored map lost campaign tick parity");
+    }
     check(ld32(gp-17088)==20,"map made the campaign clock run faster");
     st32(owner_slot,0);
     publish(0);

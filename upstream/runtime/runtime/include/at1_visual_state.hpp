@@ -8,7 +8,6 @@
 #include "ps2/visual_camera.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
-#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -687,14 +686,7 @@ public:
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
 
-// Read once for publication and presentation. Exact samples opt out separately.
-inline bool animation_transitions_enabled() noexcept {
-    static const bool enabled=[] {
-        const auto *value=std::getenv("AT1_ACCENTED_ANIMATION");
-        return !(value && value[0]=='0' && value[1]=='\0');
-    }();
-    return enabled;
-}
+// Transitions belong to the display sample, never the physical source.
 inline bool smooth_animation_transitions() noexcept {
     return active_scene_sampler && active_scene_sampler->smooth_transitions();
 }

@@ -2,8 +2,6 @@
 
 #include "world_commands.hpp"
 #include "native_parameter_cache.hpp"
-#include <cstdlib>
-#include <string_view>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -21,10 +19,6 @@ public:
         return basis ? projection_.sample(camera.projection,*basis) : nullptr;
     }
 };
-inline bool chart_enabled(const char *variable) {
-    const auto *value=std::getenv(variable);
-    return !value || std::string_view(value)!="0";
-}
 // CPU rows are immutable recipes, independently retained by pending draws.
 // GPU residency belongs to an ordered compatible run, not an individual mesh:
 // a changed roster therefore still paints one contiguous range per bucket.
@@ -362,7 +356,8 @@ struct VisualWorldUploads {
     WorldUvSamples uv_samples;
     RigidTriangleChart triangle_chart;
     FieldProjectionChart field_chart;
-    bool precompose_field,precompose_camera;
+    // The pixel fixture also records a reference with raw matrices.
+    bool precompose_field=true,precompose_camera=true;
 
     PreparedVertexCache &prepared=prepared_world_vertices();
 
@@ -378,12 +373,7 @@ struct VisualWorldUploads {
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
           vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages.writable,"prepared World vertices",LV.world_vertex_pages.publications),
-          time_ns(game_time_ns) {
-        static const bool field=chart_enabled("AT1_VK_FIELD_CHART");
-        static const bool camera=chart_enabled("AT1_VK_CAMERA_CHART");
-        precompose_field=field;
-        precompose_camera=camera;
-    }
+          time_ns(game_time_ns) {}
     VisualWorldUploads(const VisualWorldUploads &)=delete;
     ~VisualWorldUploads() { if (last_vertex_group) at1VkDescriptorSetRelease(last_vertex_group); }
 
