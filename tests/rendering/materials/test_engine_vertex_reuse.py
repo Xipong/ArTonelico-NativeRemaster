@@ -11,7 +11,7 @@ ENGINE = ROOT / 'upstream/runtime/engine'
 def test_native_effect_vertex_residency(tmp_path, linux_vulkan_sdk):
     binary = build_linux_fixture(
         tmp_path / 'vertex-reuse', linux_vulkan_sdk,
-        [Path(__file__).with_name('engine_vertex_reuse_vulkan.cpp'), ENGINE / 'effect_wave.cpp',
+        [Path(__file__).with_name('engine_vertex_reuse_vulkan.cpp'), ENGINE.parent / 'core/engine/effect_wave.cpp',
          *engine_sources()],
         includes=(ENGINE / 'include',), flags=('-UNDEBUG', '-Wall', '-Wextra', '-Werror'),
         wraps=('at1VkBufferFlush', 'at1VkDeviceCreateBuffer'))

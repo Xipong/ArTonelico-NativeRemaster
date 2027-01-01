@@ -23,8 +23,8 @@ def recipe_objects(tmp_path_factory):
     # The AT1_RECIPE_* defines and generated AOT includes belong to the
     # harness translation unit. Every variant links these same native owners.
     output = tmp_path_factory.mktemp('recipe-objects')
-    sources = (ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
-               ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
+    sources = (ENGINE/'effect_projection.cpp', ENGINE.parent / 'core/engine/effect_wave.cpp',
+               ENGINE.parent / 'core/engine/hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
 
     compiler, *flags = recipe_compile_flags()
     return compile_objects(sources, [compiler], [*flags, *WARNINGS], output, jobs=2, compile_timeout=90)

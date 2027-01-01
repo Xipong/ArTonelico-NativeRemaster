@@ -27,7 +27,7 @@ TEXA и CLAMP сохраняют формат, alpha expansion и выборку
 
 ## Цвет и глубина
 
-[`at1_display_resources.hpp`](../../../native/at1_display_resources.hpp)
+[`at1_display_resources.hpp`](../../../upstream/runtime/core/runtime/include/at1_display_resources.hpp)
 создаёт две ColorId и общую DepthId на display lifetime. Повторная
 инициализация создаёт новые ID. Размер и формат принадлежат поверхности;
 адрес FRAME не подменяет идентичность.

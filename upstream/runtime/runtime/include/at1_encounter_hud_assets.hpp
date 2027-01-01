@@ -2,7 +2,7 @@
 
 #include "at1_authored_hud.hpp"
 #include "at1_game_data_layout.hpp"
-#include "at1_native_lzr.hpp"
+#include "ps2/lzr.hpp"
 #include "at1_sha256.hpp"
 
 namespace at1::encounter_hud_assets {
@@ -32,7 +32,7 @@ public:
             std::array<std::uint8_t,member_bytes> member{};
             layout.read_resource_range("fpack/map.fp", map_member_offset, member);
             if (sha256(member) != compressed_sha) return {};
-            return from_tim2(ps2::at1_native_lzr::decode(member, tim2_bytes));
+            return from_tim2(ps2::lzr::decode(member, tim2_bytes));
         } catch (...) { return {}; }
     }
 

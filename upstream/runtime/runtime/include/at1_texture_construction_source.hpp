@@ -53,21 +53,21 @@ inline void image(Cpu &c,unsigned address) {
 inline void palette(Cpu &c,unsigned address,unsigned colors,unsigned banks) {
     address=descriptor(address);
     const auto format=unsigned(ld16(address+10));
-    const auto bits=at1_tim2_transfer::transfer_bits(format);
     const auto available=unsigned(ld16(address+16));
     if((colors!=16 && colors!=256) || !banks || banks>available ||
-       (format!=0 && format!=1 && format!=2 && format!=0x0a))
+       !gs::color_format(format))
         throw std::runtime_error("Invalid source constructor palette");
     const auto pixels=ram_address::offset(ld32(address+100));
-    const auto bytes=std::size_t(colors)*bits/8;
+    const auto extent=gs::csm1_extent(colors==256 ? gs::PSMT8 : gs::PSMT4);
+    const auto bytes=gs::image_bytes(extent.width,extent.height,format);
     if(!at1_texture_manager::span(pixels,std::uint64_t(bytes)*banks))
         throw std::runtime_error("Source constructor palette exceeds RAM");
     // The CT16 eager author uploads every converted bank. The borrowed
     // CT32/CT24 author uploads bank zero; later selection owns each new bank.
     // Use source color count here: its image policy is committed afterwards.
     for(unsigned bank=0;bank<banks;++bank) {
-        const at1_tim2_transfer::RamUpload value{{{address,1,bank},colors==256?16u:8u,
-            colors==256?16u:2u,format,{}},pixels+unsigned(bank*bytes),bytes};
+        const at1_tim2_transfer::RamUpload value{{{address,1,bank},extent.width,
+            extent.height,format,{}},pixels+unsigned(bank*bytes),bytes};
         publish(c,value);
     }
 }

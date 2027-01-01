@@ -257,7 +257,7 @@ unsigned compare_2d(const recipe::Actor &actor,const hse::Pose &pose) {
     assert(c.pc==returned && c.r[29].w[0]==stack && gen::packets.size()==pose.parts.size());
 
     const geom::Transform transform{
-        actor.flags&16 ? geom::Origin{actor.x,actor.y} : geom::origin_2d(actor.x,actor.y),
+        actor.flags&16 ? geom::Origin{actor.x,actor.y} : geom::origin_2d(actor.x,actor.y,{1728*16,1824*16}),
         actor.sx,actor.sy,actor.rotation,bool(actor.flags&2),bool(actor.flags&4)};
     std::vector<geom::Quad> quads(pose.parts.size());
     assert(geom::build(pose,transform,quads,at1::effect_trig::source));

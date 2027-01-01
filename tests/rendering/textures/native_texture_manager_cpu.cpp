@@ -73,7 +73,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
         const auto buf=ld64(c.r[4].w[0]+16),rect=ld64(c.r[4].w[0]+48);
         const auto width=unsigned(rect&0xfff),height=unsigned((rect>>32)&0xfff),format=unsigned(buf>>56);
         const bool palette=c.r[4].w[0]==descriptor+208;
-        const auto count=(std::uint64_t(width)*height*at1_tim2_transfer::transfer_bits(format)+7)/8;
+        const auto count=(std::uint64_t(width)*height*gs::transfer_bits(format)+7)/8;
         images.push_back({{descriptor,unsigned(palette),palette ? unsigned(ld16(descriptor+304)) : 0u},
             width,height,format,
             {PS2_RAM+c.r[5].w[0],PS2_RAM+c.r[5].w[0]+count}});

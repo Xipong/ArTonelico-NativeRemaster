@@ -27,10 +27,10 @@ DESKTOP_SOURCES = native(
         'coordinator.hpp', 'action_helpers.hpp', 'actions.cpp', 'battle.cpp', 'extras.cpp',
         'field.cpp', 'inventory.cpp', 'lifecycle.cpp', 'menus.cpp', 'presentation.cpp',
     )),
-    'at1_presentation_exchange.hpp', 'at1_presented_history.hpp', 'at1_presented_geometry.hpp',
+    'at1_presented_geometry.hpp',
     'at1_source_ui.hpp', 'at1_ui_owner.hpp', 'at1_source_menu_registry.hpp', 'at1_menu_keyboard_sites.inc',
     'at1_source_title_session.hpp', 'at1_title_source.hpp', 'at1_interaction_environment.hpp',
-    'at1_source_ram_view.hpp', 'at1_guest_source_ram.hpp',
+    'at1_guest_source_ram.hpp',
     'at1_source_item_list.hpp', 'at1_list_pointer.hpp', 'at1_list_records.hpp',
     'at1_extra_source.hpp', 'at1_source_media.hpp', 'at1_field_pointer.hpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_floor_picker.hpp',
@@ -103,6 +103,7 @@ HD_RUNTIME = (
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
 _TEXTURE_LABEL_RUNTIME = (
     'core/runtime/include/ps2/font_raster.hpp',
+    'core/runtime/include/ps2/gs_image_transfer.hpp', 'core/runtime/include/ps2/texture_atlas.hpp',
     'core/runtime/include/ps2/utf8.hpp', 'core/runtime/include/ps2/gs_types.hpp',
     'core/runtime/include/at1_image_data.hpp', 'core/runtime/include/ps2/image_source.hpp',
     'core/runtime/include/at1_sha256.hpp', 'core/runtime/include/ps2/camera_projection.hpp',
@@ -114,7 +115,20 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
                     'core/host/input/analog.hpp', 'core/host/native_input_coordinates.hpp',
                     'core/host/controller_motion.hpp', 'core/host/wsl_code_prewarm.hpp',
-                    'core/runtime/src/ee/program_memory.hpp',
+                    'core/runtime/src/ee/program_memory.hpp', 'core/runtime/src/at1_io_tail.hpp',
+                    'core/host/at1_ee_cpu_trace.hpp', 'core/host/input/pointer_queue.hpp',
+                    'core/host/input/scene_publication.hpp', 'core/runtime/include/native_input_geometry.hpp',
+                    'core/runtime/include/at1_source_ram_view.hpp', 'core/runtime/include/at1_display_resources.hpp',
+                    'core/runtime/include/at1_surface_resources.hpp',
+                    *('core/engine/' + name for name in (
+                        'scene_renderer.cpp', 'vulkan_effect.cpp', 'effect_wave.cpp', 'hse_geometry.cpp')),
+                    *('core/engine/include/at1/' + name for name in (
+                        'effect_author.hpp', 'effect_visual_state.hpp', 'effect_wave.hpp', 'hse_geometry.hpp',
+                        'hse_source.hpp', 'scene_renderer.hpp', 'scene_transport.hpp', 'textured_effect_source.hpp',
+                        'vulkan_effect.hpp', 'vulkan_hse.hpp', 'vulkan_wave.hpp')),
+                    *('core/runtime/include/ps2/' + name for name in (
+                        'lzr.hpp', 'tim2.hpp', 'presentation_exchange.hpp', 'presented_history.hpp',
+                        'pointer_command.hpp', 'latest_value.hpp', 'scene_journal.inl', 'scene_journal_impl.inl')),
                     *('core/runtime/include/ps2/' + name for name in (
                         'archive_lookahead.hpp', 'archive_residency.hpp', 'installed_file_source.hpp',
                         'ordered_admission.hpp', 'relative_file_win32.hpp', 'deferred_order.hpp',
@@ -214,7 +228,7 @@ SLICE_NATIVE_SOURCES = native(
     'at1_archive_io.hpp', 'at1_archive_io.cpp',
     'at1_resource_identity.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_surface_resources.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
+    'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
     'at1_hse_timeline.hpp', 'at1_actor_projection.hpp',
     'at1_field_interaction.hpp',
     'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',

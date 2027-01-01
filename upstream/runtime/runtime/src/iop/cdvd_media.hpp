@@ -2,7 +2,7 @@
 
 #include "iop/cdvd_installed.hpp"
 #include "at1_movie_read_source.hpp"
-#include "../at1_io_tail.hpp"
+#include "at1_io_tail.hpp"
 #include "load_stats.hpp"
 #include "ps2/at1_hitch_history.hpp"
 

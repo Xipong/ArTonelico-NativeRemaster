@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../engine/include/at1/hse_source.hpp"
+#include "at1/hse_source.hpp"
 #include "ps2/cpu.hpp"
 
 #include <cstdint>

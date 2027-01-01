@@ -24,7 +24,7 @@ def build_retail_effect(binary, sdk, *sources, defines, includes=(), effect_wave
                         cxx=None, timeout=120):
     production = [ENGINE / 'effect_projection.cpp']
     if effect_wave:
-        production += [ENGINE / 'effect_wave.cpp', RUNTIME / 'src/at1_native_effect_assets.cpp']
+        production += [ENGINE.parent / 'core/engine/effect_wave.cpp', RUNTIME / 'src/at1_native_effect_assets.cpp']
     return build_effect(
         binary, sdk, *sources, 'effect_test_device.cpp',
         flags=('-O1', '-UNDEBUG', '-ffp-contract=off', *('-D' + name for name in defines)),

@@ -79,6 +79,30 @@ void verify_display_publication_during_retirement() {
     assert(bridge.displayed_source()==1);
 }
 
+void verify_coalesced_display_loss() {
+    PointerBridge bridge;
+    bridge.publish_environment({true,true,false,1,640,480,640,480});
+    const auto image=picture(5,55);
+    bridge.shown_scene(0,5,{},image);
+    bridge.publish(menu(77,5),image);
+    const int x=int(image->bounds[0].left+1),y=int(image->bounds[0].top+1);
+    bridge.click(5,x,y,false);
+    PointerDispatch delayed;
+    bridge.set_event_sink([&](const PointerDispatch &event) {delayed=event;});
+    bridge.click(5,x,y,false);
+    assert(delayed.command.generation==77);
+    // Both graphics notifications precede the next input read. Restoring
+    // identical pixels cannot restore a queued or in-flight click.
+    bridge.forget_scene();
+    bridge.shown_scene(0,5,{},image);
+    bridge.publish(menu(77,5),image);
+    PointerCommand command;
+    assert(!bridge.take(5,77,command));
+    assert(!bridge.submit(delayed,5));
+    bridge.set_event_sink({});
+    expect_click(bridge,5,77,5,image);
+}
+
 void verify_source_environment_during_input_dispatch() {
     PointerBridge bridge;
     const HostEnvironment context{true,true,false,99,640,480,1280,960};
@@ -133,6 +157,7 @@ void verify_action_replacement(float scale) {
 
 int main() {
     verify_display_publication_during_retirement();
+    verify_coalesced_display_loss();
     verify_source_environment_during_input_dispatch();
     for (float scale : {1.f, .8333333f, .75f, .5714286f}) {
         verify_action_replacement(scale);

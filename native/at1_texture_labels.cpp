@@ -1447,7 +1447,7 @@ std::span<const std::uint8_t> localize_battle_ring_image(const at1_tim2_transfer
     // Keep the transfer's format and authenticate the complete plane below.
     if (layout.source!=scene_source::ImageSource{descriptor,0,0} || !state.ready ||
         layout.width!=size || layout.height!=size || payload.bytes!=size*size/2 ||
-        at1_tim2_transfer::transfer_bits(layout.format)!=4) return {};
+        !gs::is_four(layout.format)) return {};
     if(!battle_annotations_enabled())return {};
     const auto source=payload.observe();
     if(at1::identity::sha256(source.pixels)!=original) return {};
@@ -1520,7 +1520,7 @@ std::span<const std::uint8_t> localize_resistance_image(const at1_tim2_transfer:
     const auto &layout=payload.value;
     if(layout.source!=scene_source::ImageSource{at1_texture_manager::battle_effect_descriptor,0,0} ||
        !state.ready || layout.width!=size || layout.height!=size || payload.bytes!=size*size/2 ||
-       at1_tim2_transfer::transfer_bits(layout.format)!=4 || !battle_annotations_enabled())return {};
+       !gs::is_four(layout.format) || !battle_annotations_enabled())return {};
     const auto source=payload.observe();
     if(at1::identity::sha256(source.pixels)!=original)return {};
     // The per-bank antialias entries mix the gradient with the light (up)

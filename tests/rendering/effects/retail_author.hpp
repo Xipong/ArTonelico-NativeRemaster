@@ -113,7 +113,7 @@ struct Capture {
         const auto flags=read<std::uint32_t>(actor+148);
         const auto x=read<std::int16_t>(actor+12), y=read<std::int16_t>(actor+14);
         const auto origin=(flags&16) || projection ? ::at1::hse_geometry::Origin{x,y}
-                                                    : ::at1::hse_geometry::origin_2d(x,y);
+                                                    : ::at1::hse_geometry::origin_2d(x,y,{1728*16,1824*16});
         const bool offscreen=paint_actor==actor;
         if (offscreen && !current_surface) { failed=true; return; }
         model::HseDraw pass{offscreen ? current_surface : 0,std::make_shared<const hse::Pose>(std::move(*source)),

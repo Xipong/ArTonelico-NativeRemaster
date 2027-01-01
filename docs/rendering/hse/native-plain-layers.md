@@ -19,7 +19,7 @@
 | Выбор текстуры | `runtime/include/at1_surface_source.hpp` |
 | Аутентификация AOT и постановка hooks | `tools/instrument_authored_effect_units.py` |
 
-Пути таблицы относятся к upstream/runtime, кроме tools/. Color/depth IDs и аренды задаёт native/at1_surface_resources.hpp. Исходные setup/update и callbacks исполняются один раз и в исходном порядке.
+Пути таблицы относятся к upstream/runtime, кроме tools/. Color/depth IDs и аренды задаёт upstream/runtime/core/runtime/include/at1_surface_resources.hpp. Исходные setup/update и callbacks исполняются один раз и в исходном порядке.
 
 ## Допуск и материалы
 

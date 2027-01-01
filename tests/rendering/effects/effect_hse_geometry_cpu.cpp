@@ -78,7 +78,7 @@ static void axis_and_rejection() {
     check(quad[0].vertices[1], 2040, -1542, 4096, 175);
     check(quad[0].vertices[2], 2104, -1386, 3825, 0);
     check(quad[0].vertices[3], 2040, -1386, 4096, 0);
-    assert(geom::origin_2d(320, 224).x16 == 32768 && geom::origin_2d(320, 224).y16 == 32768);
+    assert(geom::origin_2d(320, 224,{1728*16,1824*16}).x16 == 32768 && geom::origin_2d(320, 224,{1728*16,1824*16}).y16 == 32768);
     assert(!geom::build(pose, placement, {}));
     auto invalid = placement;
     invalid.y_scale = 0;
@@ -204,7 +204,7 @@ unsigned compare(const Bytes &bytes, unsigned cel, const std::array<std::int16_t
     gen::draw(c, 146, 0);
     assert(c.pc == returned && c.r[29].w[0] == stack && gen::draws.size() == pose->parts.size());
 
-    const geom::Transform transform{direct ? geom::Origin{x,y} : geom::origin_2d(x,y), sx, sy, turn, flip_x, flip_y};
+    const geom::Transform transform{direct ? geom::Origin{x,y} : geom::origin_2d(x,y,{1728*16,1824*16}), sx, sy, turn, flip_x, flip_y};
     std::vector<geom::Quad> quads(pose->parts.size());
     assert(geom::build(*pose, transform, quads, {nullptr, trig_sample}));
     unsigned rotated = 0;

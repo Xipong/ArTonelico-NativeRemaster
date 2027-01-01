@@ -1,6 +1,6 @@
 #pragma once
 
-#include "hse_geometry.hpp"
+#include "at1/hse_geometry.hpp"
 #include "ps2/fpu.hpp"
 
 #include <bit>

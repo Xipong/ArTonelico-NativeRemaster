@@ -1,6 +1,6 @@
 #pragma once
 
-#include "effect_author.hpp"
+#include "at1/effect_author.hpp"
 #include "effect_projection.hpp"
 #include "effect_modes.hpp"
 #include "ps2/fpu.hpp" // pure EE arithmetic; no guest state

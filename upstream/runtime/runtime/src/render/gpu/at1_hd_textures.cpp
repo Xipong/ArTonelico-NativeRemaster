@@ -214,7 +214,7 @@ struct Consumer::Intake : stream::DdsResult<Image> {
     // base level or guessing identity from the filename/header. The file
     // reader has already validated the complete DDS extent, including mips.
     static BlockPayload share_blocks(dds::File &input, const PayloadIndex &payloads) {
-        return stream::match_blocks(input,payloads);
+        return stream::match_resident_blocks(input,payloads);
     }
     template<class Load>
     static Intake read_with(const OverrideSource &source, const Load &load, bool bank_batch=false) {
