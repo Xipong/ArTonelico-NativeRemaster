@@ -1,5 +1,5 @@
 #include "at1_archive_io.hpp"
-#include "at1_archive_lookahead.hpp"
+#include "ps2/archive_lookahead.hpp"
 #include "at1_battle_materials.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/disc.hpp"
@@ -10,14 +10,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <future>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -88,75 +85,11 @@ void execute(std::function<void()> &hint) {
     try { hint(); } catch (...) {} // Demand reports any actual read failure.
 }
 
-// Each lane owns its own thread. A replacement supersedes queued work only;
-// the running job retains its original mount and never writes guest memory.
-template<class Job, std::size_t Slots>
-class Worker {
-public:
-    using Plan = std::array<Job, Slots>;
-
-    ~Worker() {
-        if (!thread_.joinable()) return;
-        {
-            const std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        ready_.notify_one();
-        thread_.join();
-    }
-
-    void submit(Plan plan, bool only_if_empty = false) {
-        const bool available = first_job(plan) != plan.end();
-        {
-            const std::lock_guard lock(mutex_);
-            if (only_if_empty && first_job(next_) != next_.end()) return;
-            if (available && !thread_.joinable()) thread_ = std::thread([this] { run(); });
-            next_.swap(plan);
-        }
-        // A displaced job may release a whole mount. Retire it outside the lock.
-        if (available) ready_.notify_one();
-    }
-
-    // A semantic scene hint never displaces a plan from an actual demand.
-    void offer(Job hint) {
-        if (hint) submit({std::move(hint)}, true);
-    }
-
-    void cancel_queued() { submit({}); }
-
-private:
-    static auto first_job(Plan &plan) {
-        return std::find_if(plan.begin(), plan.end(), [](const Job &job) { return bool(job); });
-    }
-
-    void run() {
-        for (;;) {
-            Job job;
-            {
-                std::unique_lock lock(mutex_);
-                auto slot = next_.end();
-                ready_.wait(lock, [&] {
-                    slot = first_job(next_);
-                    return stopping_ || slot != next_.end();
-                });
-                if (stopping_) return;
-                job.swap(*slot);
-            }
-            execute(job);
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable ready_;
-    Plan next_{};
-    std::thread thread_;
-    bool stopping_{};
-};
-
-Worker<std::function<void()>, 3> warm_worker;
-at1::archive_lookahead::History warm_history;
+constexpr std::size_t lookahead_depth = 2;
+archive_lookahead::Worker<std::function<void()>, 1 + lookahead_depth, execute> warm_worker;
+archive_lookahead::History<2048, 2, lookahead_depth> warm_history;
 std::uint64_t warm_mount{};
-at1::archive_lookahead::Root warm_current;
+archive_lookahead::Root warm_current;
 
 // Keep only the handoff the cache owner observes. CRI admits the request
 // through DVCI; a direct request has already been admitted at 0x102B50.
@@ -167,7 +100,7 @@ struct Pending {
     bool awaiting_service;
     std::future<Lease> result;
 };
-Worker<std::optional<Demand>, 1> worker;
+archive_lookahead::Worker<std::optional<Demand>, 1, execute> worker;
 std::optional<Pending> pending;
 
 void start(CacheTarget target, disc::ArchiveRead source, bool awaiting_service) {
@@ -260,7 +193,7 @@ ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logi
 void warm_source(std::uint32_t root_name) noexcept {
     try {
         const auto member = disc::archive_member(guest_name(root_name));
-        using at1::archive_lookahead::Root;
+        using archive_lookahead::Root;
         const auto current=member && member->ordinal<archive_count ? Root{member->ordinal,member->bytes} : Root{};
         const auto mount=disc::mount_revision();
         // Packed children share their root's queued or executing preparation.

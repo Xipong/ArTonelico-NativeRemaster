@@ -94,7 +94,7 @@ HD_RUNTIME = (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
         'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
         'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp',
-        'texture_region.hpp', 'replacement_residency.hpp',
+        'texture_region.hpp', 'replacement_intake.hpp', 'replacement_residency.hpp',
         'native_image_binding.hpp', 'native_image_resources.hpp')),
     'core/runtime/src/render/at1_asset_input.hpp',
     *('core/engine/vulkan/shaders/' + name for name in (
@@ -112,6 +112,16 @@ TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + nam
 RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BANK_TOOL.removeprefix(RUNTIME_PREFIX),
                     MEDIA_TOOL.removeprefix(RUNTIME_PREFIX), DISPATCH_TOOL.removeprefix(RUNTIME_PREFIX),
                     'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
+                    'core/host/input/analog.hpp', 'core/host/native_input_coordinates.hpp',
+                    'core/host/controller_motion.hpp', 'core/host/wsl_code_prewarm.hpp',
+                    'core/runtime/src/ee/program_memory.hpp',
+                    *('core/runtime/include/ps2/' + name for name in (
+                        'archive_lookahead.hpp', 'archive_residency.hpp', 'installed_file_source.hpp',
+                        'ordered_admission.hpp', 'relative_file_win32.hpp', 'deferred_order.hpp',
+                        'world_vertex_view.hpp', 'world_normal_prefix.hpp', 'world_geometry.hpp', 'independent_uv.hpp')),
+                    *('core/runtime/src/render/gpu/' + name for name in (
+                        'capture_completion.hpp', 'present_capture.hpp', 'texture_coverage.hpp', 'scene_bank_copy.hpp',
+                        'sprite_texture_bounds.hpp', 'additive_ribbon.hpp', 'world_mesh_packing.hpp')),
                     'core/runtime/src/async_raster_spool.hpp', 'core/runtime/src/render/ordered_pages.hpp',
                     'core/runtime/include/ps2/text_flow.hpp', 'core/runtime/include/ps2/text_flow_ru.hpp',
                     'core/runtime/include/ps2/font_gdi.hpp',
@@ -245,10 +255,10 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
                           'runtime/src/iop/at1_ezmidi_bytes.hpp',
                           'runtime/src/iop/at1_ezmidi_sequence.hpp', 'runtime/src/iop/at1_sequence_catalog.hpp',
-                          'runtime/src/iop/at1_sequence_assets.hpp', 'runtime/src/iop/at1_sequence_gain.hpp',
-                          'runtime/src/iop/at1_sequence_pitch.hpp', 'runtime/src/iop/at1_sequence_playback.hpp',
+                          'runtime/src/iop/at1_sequence_assets.hpp', 'core/runtime/include/ps2/audio_sequence.hpp',
+                          'runtime/src/iop/at1_sequence_playback.hpp',
                           'runtime/src/iop/at1_sequence_player.cpp', 'runtime/src/iop/at1_sequence_player.hpp',
-                          'runtime/src/iop/at1_sequence_ramp.hpp', 'runtime/src/iop/at1_sequence_source.cpp',
+                          'runtime/src/iop/at1_sequence_source.cpp',
                           'runtime/src/iop/at1_sequence_time.hpp', 'core/runtime/src/iop/native_sample_voice.hpp',
                           'runtime/src/iop/at1_sequence_voices.hpp',
                           'runtime/include/at1_sound_control.hpp', 'runtime/src/iop/at1_sound_control.cpp',
@@ -273,7 +283,7 @@ ADX_SOURCES = ('core/cmake/PS2NativeRuntime.cmake', 'core/licenses/runtime/dr_fl
                'core/runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = native(
     'at1_program_image.hpp',
-    'at1_installed_rpk.hpp', 'at1_installed_file_source.hpp', 'at1_relative_file_win32.hpp',
+    'at1_installed_rpk.hpp',
     'at1_installed_stream.hpp', 'at1_game_data_layout.hpp', 'at1_game_data_layout.cpp',
 )
 

@@ -105,7 +105,7 @@ def source_export(tmp_path, monkeypatch):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in port.ADX_SOURCES:
             ep.put(test.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
-        ep.put(test.runtime, 'host/music_capture_file.hpp', (ROOT/'upstream/runtime/host/music_capture_file.hpp').read_bytes())
+        ep.put(test.runtime, 'core/host/music_capture_file.hpp', (ROOT/'upstream/runtime/core/host/music_capture_file.hpp').read_bytes())
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')

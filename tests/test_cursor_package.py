@@ -25,7 +25,7 @@ def case():
     value = fixture.ExportTests('runTest')
     value.setUp()
     try:
-        for name in ('host/at1_cursor.hpp', 'host/controller_motion.hpp', 'cmake/embed-cursors.cmake'):
+        for name in ('host/at1_cursor.hpp', 'core/host/controller_motion.hpp', 'cmake/embed-cursors.cmake'):
             fixture.put(value.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
         for name in (*port.CURSOR_FILES, 'assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
             fixture.put(value.project, name, (ROOT / name).read_bytes())

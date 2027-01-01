@@ -1870,7 +1870,7 @@ class _ArchiveVerifier:
                     *selected,
                     *('upstream/runtime/' + n for n in ADX_SOURCES),
                     'upstream/runtime/host/main.cpp',
-                    'upstream/runtime/host/music_capture_file.hpp',
+                    'upstream/runtime/core/host/music_capture_file.hpp',
                     'upstream/runtime/runtime/src/system.cpp',
                 )
             )

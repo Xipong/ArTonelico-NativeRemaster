@@ -14,7 +14,7 @@
 | Видимость комнаты | Построение маски при неизменных численных границах камеры | [`RoomVisibility::sample`](../../../upstream/runtime/runtime/include/at1_room_visibility.hpp) конкретного неизменяемого room roster |
 | Объявления Vulkan | Создание одинаковых живых shader/layout объектов; подготовленный допуск новых descriptor sets | [`LiveDeclarations`](../../../upstream/runtime/core/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/core/engine/vulkan/src/pipeline/bindings.rs) |
 | Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/core/engine/vulkan/src/commands/state.rs) конкретного command buffer |
-| Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../native/at1_installed_file_source.hpp) и Windows opener закреплённого корня |
+| Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../upstream/runtime/core/runtime/include/ps2/installed_file_source.hpp) и Windows opener закреплённого корня |
 
 ## Точные зависимости и отзыв
 

@@ -71,7 +71,7 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
                  *build._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
-                 'host/main.cpp', 'host/music_capture_file.hpp'):
+                 'host/main.cpp', 'core/host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')

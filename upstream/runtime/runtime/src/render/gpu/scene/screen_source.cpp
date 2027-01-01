@@ -1,7 +1,7 @@
 // Screen primitive admission, projection and ordered source batches.
 #include "source.hpp"
 #include "screen_bounds.hpp"
-#include "../texture_coverage.hpp"
+#include "texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {

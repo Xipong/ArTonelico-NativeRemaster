@@ -17,7 +17,9 @@
 
 ## Работа с кодом
 
-В CI проверку границы выполняет TurboKurwaTwinEngine. Версия проверки закреплена в `.github/actions/checkout-runtime/action.yml` независимо от версии рантайма. Локально из корня игры запустите `check_core.py` из каталога `tools` этой ревизии TurboKurwaTwinEngine с аргументами `--gitlink upstream/runtime/core --adapter-root upstream/runtime`. Исправляйте ложное срабатывание с регрессионным тестом в TurboKurwaTwinEngine.
+До добавления функции в адаптер проверьте таблицу Integration в `upstream/runtime/core/README.md` и аналогичный путь GT4. Если для описания операции достаточно формата, состояния устройства и бюджета, реализуйте её в TKTE. Например, выбор слоя и профиля остаётся в AT, а чтение DDS и повтор запроса принадлежат `replacement_intake.hpp` и `replacement_residency.hpp`.
+
+До сборки из корня игры запустите `python -I -B upstream/runtime/core/tools/check_core.py --gitlink upstream/runtime/core --adapter-root upstream/runtime`. Версия проверки закреплена в `.github/actions/checkout-runtime/action.yml` независимо от рантайма. Если SHA различаются, берите скрипт `check_core.py` из каталога `tools` той ревизии TKTE, которую использует CI. Проверяются и новые файлы до `git add`. При совпадении тела функции используйте указанный исходник движка, не переименовывайте копию. Ложное срабатывание исправляйте с регрессионным тестом в TKTE.
 
 - Исправляйте причину у канонического владельца, не частный кадр или адрес. Сохраняйте наблюдаемое поведение, а не текущую реализацию. Не оставляйте параллельные реализации и старый внутренний API без реального потребителя. Перед удалением проверяйте потребителей в CMake, CI, генераторах, реестрах, CLI и SOURCE/PLAYER: отсутствие прямого импорта не доказывает ненужность.
 - Ошибку перевода инструкции EE исправляйте в `recomp/` TurboKurwaTwinEngine. Игровые преобразования AT меняйте в `tools/` по порядку [NATIVE_STAGES](tools/aot_stage.py). Общий вход сборки — [native_compilation.py](tools/native_compilation.py). Не редактируйте сгенерированный C++.

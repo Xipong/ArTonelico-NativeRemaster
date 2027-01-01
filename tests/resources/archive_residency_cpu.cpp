@@ -1,5 +1,5 @@
-#include "at1_archive_residency.hpp"
-#include "at1_archive_lookahead.hpp"
+#include "ps2/archive_residency.hpp"
+#include "ps2/archive_lookahead.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -9,7 +9,7 @@
 #include <thread>
 
 namespace {
-using namespace ps2::at1::archive_residency;
+using namespace ps2::archive_residency;
 void check(bool value, const char *why) { if (!value) throw std::runtime_error(why); }
 template<class Fn> void rejects(Fn fn) {
     try { fn(); } catch (const std::runtime_error &) { return; }
@@ -19,8 +19,8 @@ template<class Fn> void rejects(Fn fn) {
 
 int main() try {
     {
-        using namespace ps2::at1::archive_lookahead;
-        History history;
+        using namespace ps2::archive_lookahead;
+        History<2048, 2, 2> history;
         constexpr Root a{1,8},b{2,8},c{3,8},d{4,8},other{7,8};
         for(unsigned pass=0;pass<2;++pass) {
             history.interrupt();

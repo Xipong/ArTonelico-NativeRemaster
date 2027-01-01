@@ -4,9 +4,9 @@
 #include "at1_sha256.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
-#include "at1_archive_residency.hpp"
-#include "at1_ordered_admission.hpp"
-#include "at1_relative_file_win32.hpp"
+#include "ps2/archive_residency.hpp"
+#include "ps2/ordered_admission.hpp"
+#include "ps2/relative_file_win32.hpp"
 #include "ps2/positioned_file.hpp"
 
 #include <chrono>
@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -60,170 +59,8 @@ using positioned_file::invalid_handle;
 using positioned_file::Handle;
 
 #ifdef _WIN32
-BY_HANDLE_FILE_INFORMATION checked_file_info(const Handle &handle, bool directory, bool either_kind = false) {
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!GetFileInformationByHandle(handle.get(), &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-        (!either_kind && bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory))
-        fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
-    return info;
-}
-
-Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr,
-                      BY_HANDLE_FILE_INFORMATION *observed = nullptr) {
-    // Open the final object itself, not the target of a junction/symlink.
-    // No delete sharing: a validated directory cannot be swapped out while
-    // opening a descendant by name. Keep these handles until admission ends.
-    // FILE_LIST_DIRECTORY makes the directory handle participate in Win32
-    // sharing checks; FILE_READ_ATTRIBUTES alone does not pin its name.
-    const DWORD access = directory ? FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES : GENERIC_READ;
-    const DWORD sharing = directory ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
-    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS |
-                        (directory ? 0 : FILE_FLAG_OVERLAPPED);
-    Handle handle(CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING, flags, nullptr));
-    if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK)
-        fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
-    const auto info = checked_file_info(handle, directory, either_kind != nullptr);
-    if (either_kind) *either_kind = bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
-    if (observed) *observed = info;
-    return handle;
-}
-
-class SafeRoot {
-public:
-    class Admission {
-        friend class SafeRoot;
-    public:
-        enum class Source { layout, retail_catalog };
-        explicit Admission(Source source = Source::layout) : source_(source) {}
-    private:
-        // The authenticated resource catalog bounds its own set of distinct parents.
-        // A caller-supplied layout can name many more and keeps its transient cap.
-        bool can_pin() const { return source_ == Source::retail_catalog || directories.size() < 32; }
-        // A pinned parent needs only the directory/reparse attributes, not
-        // a second file-ID/size/timestamp query. Some UNC providers do not
-        // implement the narrow query; remember that and use the exact
-        // existing full metadata check instead.
-        void check_directory(const Handle &pinned) {
-            if (attribute_query.load(std::memory_order_relaxed)) {
-                FILE_ATTRIBUTE_TAG_INFO info{};
-                if (GetFileInformationByHandleEx(pinned.get(),FileAttributeTagInfo,&info,sizeof info)) {
-                    if (!(info.FileAttributes&FILE_ATTRIBUTE_DIRECTORY) ||
-                        (info.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
-                        fail("missing, unsafe or unreadable directory");
-                    return;
-                }
-                const auto error=GetLastError();
-                if (error==ERROR_INVALID_FUNCTION || error==ERROR_NOT_SUPPORTED ||
-                    error==ERROR_INVALID_PARAMETER || error==ERROR_CALL_NOT_IMPLEMENTED)
-                    attribute_query.store(false,std::memory_order_relaxed);
-            }
-            checked_file_info(pinned,true);
-        }
-        const Source source_;
-        std::atomic<bool> attribute_query{true};
-        std::mutex mutex;
-        std::map<fs::path, Handle> directories;
-    };
-
-    explicit SafeRoot(const fs::path &root) {
-        const auto name = fs::absolute(root).lexically_normal().make_preferred().native();
-        std::size_t end;
-        // A drive or UNC share is the trusted volume boundary, not a normal
-        // directory. Walk and pin every descendant from there. The extended
-        // path spelling avoids Win32 aliasing of trailing dots/spaces.
-        if (name.size() >= 3 && name[1] == L':' && name[2] == L'\\') {
-            end = 3;
-            path_ = L"\\\\?\\" + name.substr(0, end);
-        } else if (name.starts_with(L"\\\\")) {
-            const auto server = name.find(L'\\', 2);
-            if (server == std::wstring::npos || server == 2 || name[2] == L'.' || name[2] == L'?')
-                fail("invalid UNC layout path");
-            end = name.find(L'\\', server + 1);
-            if (end == std::wstring::npos) end = name.size();
-            if (end == server + 1) fail("missing UNC share");
-            path_ = L"\\\\?\\UNC\\" + name.substr(2, end - 2) + L"\\";
-        } else {
-            fail("layout path has no drive or UNC share");
-        }
-        for (const auto &part : fs::path(name.substr(end)).relative_path()) {
-            if (part.empty()) continue;
-            path_ /= part;
-            held_.push_back(checked_handle(path_, true));
-        }
-        if (!held_.empty()) relative_allowed_ = RelativeFileOpen::admit_root(held_.back().get(), name);
-    }
-
-    bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
-    RelativeFileOpen::Stats relative_stats() const { return relative_.stats(); }
-
-    // The catalog compiles the UTF-16 relative spelling once. The native
-    // opener performs one confined lookup from the admitted root, removing
-    // repeated parent-path construction and per-parent attribute RPCs. The
-    // existing absolute traversal remains mandatory for UNC, remote/mapped
-    // drives and unrecognized volumes, and for unsupported local providers.
-    Handle catalog_file(const fs::path &name, Admission &admission,
-                        BY_HANDLE_FILE_INFORMATION &observed) const {
-        if (!held_.empty()) {
-            if (const auto raw = relative_.open(held_.back().get(), name.native(), relative_allowed_)) {
-                Handle file(*raw);
-                if (GetFileType(file.get()) != FILE_TYPE_DISK)
-                    fail("missing, unsafe or unreadable regular file");
-                observed = checked_file_info(file, false);
-                return file;
-            }
-        }
-        return file(name, nullptr, &admission, &observed);
-    }
-
-    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr,
-                BY_HANDLE_FILE_INFORMATION *observed = nullptr) const {
-        std::vector<Handle> directories;
-        auto path = path_;
-        for (const auto &part : name.parent_path()) {
-            path /= part;
-            if (admission) {
-                const Handle *pinned = nullptr;
-                bool room;
-                {
-                    const std::lock_guard lock(admission->mutex);
-                    const auto found = admission->directories.find(path);
-                    if (found != admission->directories.end()) pinned = &found->second;
-                    room = admission->can_pin();
-                }
-                if (pinned) {
-                    // Never erased during the owner's lifetime. The handle pins
-                    // the name; every traversal still checks its attributes.
-                    admission->check_directory(*pinned);
-                    continue;
-                }
-                if (room) {
-                    // Opening a parent on a network share may block. Keep the
-                    // map lock out of that I/O, including simultaneous misses.
-                    auto opened = checked_handle(path, true);
-                    {
-                        const std::lock_guard lock(admission->mutex);
-                        if (admission->can_pin()) {
-                            admission->directories.try_emplace(path, std::move(opened));
-                            continue;
-                        }
-                    }
-                    directories.push_back(std::move(opened));
-                    continue;
-                }
-            }
-            directories.push_back(checked_handle(path, true));
-        }
-        return checked_handle(path / name.filename(), false, either_kind, observed);
-    }
-private:
-    fs::path path_;
-    std::vector<Handle> held_;
-    bool relative_allowed_{};
-    RelativeFileOpen relative_;
-};
-
-
+using SafeRoot = installed_file::PinnedRoot;
+using installed_file::checked_file_info;
 #else
 Handle directory_at(NativeHandle parent, const fs::path &name) {
     Handle directory(openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -492,7 +329,7 @@ struct Layout::State {
 #ifdef _WIN32
     std::shared_ptr<const SafeRoot> resource_root;
 #endif
-    mutable archive_residency::Cache archive{installed_rpk::member_count};
+    mutable archive_residency::Cache archive{installed_rpk::member_count, 64u << 20};
     std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member, bool speculative = false) const {
@@ -579,7 +416,11 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         }
 
         candidate->files.reserve(rows.size());
+#ifdef _WIN32
+        SafeRoot::Admission admission{32};
+#else
         SafeRoot::Admission admission;
+#endif
         const auto start_at = [&](std::size_t i) { return i ? rows[i - 1].end : 0; };
         const auto is_rpk = [&](std::size_t i) {
             const auto &row = rows[i];
@@ -633,7 +474,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     // The retail catalog encounters Event and fpack after its first 32
                     // parents. Keep one pin for each distinct authenticated parent.
                     auto directories = std::make_shared<SafeRoot::Admission>(
-                        SafeRoot::Admission::Source::retail_catalog);
+                        std::numeric_limits<std::size_t>::max());
                     auto prepare = [pinned, directories](const char *name) {
                         // Admission retains every parent pin for the legacy
                         // fallback and its existing Windows lifetime contract.

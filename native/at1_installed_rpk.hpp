@@ -1,8 +1,8 @@
 #pragma once
 
 #include "at1_sha256.hpp"
-#include "at1_ordered_admission.hpp"
-#include "at1_installed_file_source.hpp"
+#include "ps2/ordered_admission.hpp"
+#include "ps2/installed_file_source.hpp"
 
 #include <algorithm>
 #include <array>
@@ -88,7 +88,7 @@ public:
         const auto catalog_owner = std::move(storage);
         const auto fallback = std::make_shared<const OpenFile>(std::move(open));
         const auto *names = reinterpret_cast<const char *>(catalog.data() + records_size);
-        members_ = ordered_admission(member_count, admission_lanes, [&](std::size_t i) {
+        members_ = ordered_admission(member_count, std::min<std::size_t>(admission_lanes, 8), [&](std::size_t i) {
             const auto *record = catalog.data() + i * 12;
             const auto *path = names + (word(record) - 0x8fc408u);
             typename Source::Open admission = [fallback, path](FileInfo &info) {

@@ -64,7 +64,7 @@ def test_boot_catalog_selects_installed_resource(tmp_path):
 
 def check_windows_relative_open(tmp_path, compiler):
     exe = tmp_path / 'relative-open.exe'
-    subprocess.run([compiler, '-static', '-std=c++20', '-O2', '-I', PROJECT/'native',
+    subprocess.run([compiler, '-static', '-std=c++20', '-O2', '-I', runtime_core()/'runtime/include',
                     PROJECT/'tests/resources/relative_file_win32.cpp', '-o', exe], check=True)
     subprocess.run([exe, tmp_path / 'relative-files'], check=True, timeout=30)
 

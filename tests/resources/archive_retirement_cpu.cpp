@@ -1,6 +1,6 @@
 // Pause only deallocation of one exact retired payload; use the real
 // allocator, future, eviction and independent resident lookup otherwise.
-#include "at1_archive_residency.hpp"
+#include "ps2/archive_residency.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -30,7 +30,7 @@ extern "C" void __wrap__ZdlPvm(void *address, std::size_t size) {
 }
 
 int main() {
-    using namespace ps2::at1::archive_residency;
+    using namespace ps2::archive_residency;
     for (unsigned admission_bytes : {8, 16, 0}) {
         Cache cache(3, 16);
         auto get = [&](unsigned ordinal, unsigned bytes = 8) {

@@ -1,6 +1,6 @@
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
-#include "at1_dds_file.hpp"
+#include "replacement_intake.hpp"
 #include "at1_resource_selection.hpp"
 #include "at1_sha256.hpp"
 #include "replacement_digest.hpp"
@@ -200,43 +200,29 @@ std::vector<const OverrideSource *> OverrideResolver::localization_sources() con
     return result;
 }
 
-struct Consumer::Intake {
-    std::shared_ptr<Image> image;
-    std::exception_ptr error;
-    std::size_t bytes = 0;
-    std::uint64_t read_bytes = 0, digest = 0;
+struct Consumer::Intake : stream::DdsResult<Image> {
+    std::uint64_t digest{};
 
     template<class Admit>
     static Intake read(const OverrideSource &source, const Admit &admit) {
         return read_with(source, [&](dds::File &input) {
-            return admit(input.layout().bytes) ? read_blocks(input) : BlockPayload{};
+            return admit(input.layout().bytes) ? stream::read_blocks(input) : BlockPayload{};
         });
-    }
-    static BlockPayload read_blocks(dds::File &input) {
-        const auto count=input.layout().bytes / 4;
-        auto words=std::make_shared_for_overwrite<std::uint32_t[]>(count);
-        input.read_base({words.get(),count});
-        return BlockPayload(words,count);
     }
     // A full cache can still admit another name for resident bytes. Compare
     // same-size candidates in one bounded read, without allocating a second
     // base level or guessing identity from the filename/header. The file
     // reader has already validated the complete DDS extent, including mips.
     static BlockPayload share_blocks(dds::File &input, const PayloadIndex &payloads) {
-        return payloads.match_stream(input.layout().bytes,[&](auto chunk) { return input.visit_base(chunk); });
+        return stream::match_blocks(input,payloads);
     }
     template<class Load>
     static Intake read_with(const OverrideSource &source, const Load &load, bool bank_batch=false) {
-        Intake result;
-        try {
-            if (source.bank && !bank_batch && source.bank->extent()!=source.bank_bytes)
-                throw std::runtime_error("installed texture bank extent changed since admission");
-            dds::File input(source.path, result.read_bytes, source.bank, source.offset, source.bytes,
-                            bank_batch ? source.bank_bytes : 0);
-            const auto &layout = input.layout();
-            result.bytes = layout.bytes;
-            auto blocks = load(input);
-            if (blocks.empty()) return result;
+        auto result=stream::read_dds<Intake>(source.path,[&](dds::File &input,std::size_t &bytes) {
+            const auto &layout=input.layout();
+            bytes=layout.bytes;
+            auto blocks=load(input);
+            if (blocks.empty()) return std::shared_ptr<Image>{};
             auto image = std::make_shared<Image>();
             image->key = source.key;
             image->width = layout.width;
@@ -245,13 +231,10 @@ struct Consumer::Intake {
             image->blocks = std::move(blocks);
             image->source = source;
             image->art_profile = read_art_profile(source, *image);
-            // Keep the full payload scan with intake, off the publication
-            // thread for streamed HD. Exact comparisons still decide sharing.
-            result.digest = XXH3_64bits(image->blocks.data(),result.bytes);
-            result.image = std::move(image);
-        } catch (...) {
-            result.error = std::current_exception();
-        }
+            return image;
+        },source.bank,source.offset,source.bytes,source.bank_bytes,bank_batch);
+        // Hash on the intake thread. Exact byte equality still decides sharing.
+        if (result.image) result.digest=XXH3_64bits(result.image->blocks.data(),result.bytes);
         return result;
     }
 };
@@ -334,7 +317,7 @@ void Consumer::prepare_localization() {
         for (const auto *source : sources) {
             auto intake = Intake::read_with(*source, [&](dds::File &input) -> BlockPayload {
                 const auto n = input.layout().bytes;
-                return n<=cap-bytes ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads);
+                return n<=cap-bytes ? stream::read_blocks(input) : Intake::share_blocks(input,payloads);
             }, installed);
             reads += intake.read_bytes;
             if (installed && intake.error) std::rethrow_exception(intake.error);
@@ -383,7 +366,6 @@ void Consumer::publish_ready(std::uint64_t intervals) {
         const bool charged = worker_->drain_ready([&](const OverrideSource &source, Intake &&intake) {
             const auto it = cache_.find(&source);
             auto &entry = it->second; // a pending entry is retained until its job completes
-            entry.pending = false;
             if (!finish_intake(entry, source, std::move(intake)))
                 cache_.erase(it);
             else if (entry.image) {
@@ -760,7 +742,7 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
             return entry.image;
         }
         if (!inserted) {
-            if (entry.pending || entry.retry_frame>publication_) {
+            if (entry.request.waiting(publication_)) {
                 if (refused && background) *refused=false;
                 return {};
             }
@@ -770,32 +752,26 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
                     !eviction_plan(entry.waiting_for_bytes,used_through)) {
                     if (background) {
                         if (refused) *refused=false;
-                        entry.retry_frame=publication_+1;
+                        entry.request.defer(publication_);
                     }
                     ++stats_.cache_pressure;
                     ++stats_.reject;
                     return {};
                 }
                 entry.waiting_for_bytes=0;
-            } else if (!entry.retry_frame) return {}; // permanent format or budget refusal
+            } else if (entry.request.refused()) return {};
         }
         entry.source=&file;
-        entry.retry_frame=0;
         if (background) {
             if (refused) *refused=false;
-            if (worker_->enqueue(file)) entry.pending=true;
-            else {
-                // Only publish_ready() can pop a job. Avoid a cache-node
-                // allocation and a queue lock on every draw of this image.
-                entry.retry_frame=publication_+1;
+            if (entry.request.enqueue(publication_,[&] { return worker_->enqueue(file); })==stream::Submission::full)
                 ++stats_.queue_full;
-            }
             return {};
         }
         auto intake=Intake::read_with(file,[this](dds::File &input) {
             const auto bytes=input.layout().bytes;
             if (bytes>budget_) return BlockPayload{};
-            return eviction_plan(bytes) ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads_);
+            return eviction_plan(bytes) ? stream::read_blocks(input) : Intake::share_blocks(input,payloads_);
         });
         if (!finish_intake(entry,file,std::move(intake))) {
             cache_.erase(it);
@@ -817,35 +793,24 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
 
 bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake intake) {
     stats_.dds_read_bytes += intake.read_bytes;
-    if (intake.error) {
-        try {
-            std::rethrow_exception(intake.error);
-        } catch (const std::bad_alloc &) {
-            // A transient allocation failure must never poison the key.
-            ++stats_.cache_pressure; ++stats_.reject;
-            return false;
-        } catch (const std::system_error &e) {
-            // A missing file during an atomic pack update or a sharing
-            // violation says nothing about the selected DDS contents. Retry
-            // only on demand, with bounded backoff across source frames.
-            entry.retry_delay=stream::retry_delay(entry.retry_delay);
-            entry.retry_frame=publication_+entry.retry_delay;
-            ++stats_.io_errors;
-            ++stats_.reject;
-            if (stats_.io_errors<=8)
-                std::fprintf(stderr,"[native-hd] retry key=%s layer=%s: %s\n",source.key.c_str(),override_layer_name(source.layer),e.what());
-            return true;
-        } catch (const std::exception &e) {
-            ++stats_.bad_dds; ++stats_.reject;
-            if (stats_.bad_dds<=8)
-                std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",source.key.c_str(),override_layer_name(source.layer),e.what());
-            return true;
-        }
+    const auto failure=entry.request.complete(publication_,intake.error,[&](stream::Failure kind,const char *message) {
+        const bool retry=kind==stream::Failure::io;
+        auto &count=retry ? stats_.io_errors : stats_.bad_dds;
+        if (++count<=8)
+            std::fprintf(stderr,"[native-hd] %s key=%s layer=%s: %s\n",retry ? "retry" : "reject",
+                         source.key.c_str(),override_layer_name(source.layer),message);
+    });
+    if (failure!=stream::Failure::none) {
+        ++stats_.reject;
+        if (failure!=stream::Failure::allocation) return true;
+        ++stats_.cache_pressure;
+        return false; // Evict the failed entry so an immediate lookup can retry.
     }
     const auto n = intake.bytes;
     const auto used_through=worker_ && source.layer==OverrideLayer::user_hd ?
         (frame_requested_ ? frame_clock_ : previous_frame_clock_) : ~std::uint64_t{};
     if (n > budget_) {
+        entry.request.refuse();
         ++stats_.over_budget; ++stats_.reject;
         if (stats_.over_budget<=8)
             std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",source.key.c_str(),n,budget_);

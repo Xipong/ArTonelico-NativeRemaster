@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -300,8 +299,8 @@ using MusicStream = audio::stream::StereoStream<MusicInput, stream_frames, strea
 
 enum class Phase : std::uint8_t { inactive, queued, playing, ended };
 struct Slot {
-    std::uint32_t bank{}, member{}, output_frame{}, sample_step{};
-    std::size_t output_limit{};
+    std::uint32_t bank{}, member{};
+    audio::MonoCursor cursor;
     std::uint64_t start_tick{};
     Phase phase{};
     std::int16_t attenuation{};
@@ -514,13 +513,7 @@ bool ready(Slot &slot) {
         }
         slot.clip = std::move(slot.request->clip);
     }
-    // CRI_ADXI +0x98a8 computes a Q15 source step. The 2x path
-    // (+0xa3bc) emits its last carried sample after the last midpoint.
-    const auto rate = slot.clip->sample_rate;
-    slot.sample_step = rate * audio::phase_one_q15 / mixer_rate;
-    const auto source_extent = std::uint64_t(slot.clip->pcm.size()) * audio::phase_one_q15;
-    slot.output_limit = (source_extent + slot.sample_step - 1) / slot.sample_step + (rate == mixer_rate / 2);
-    if (slot.output_frame >= slot.output_limit) {
+    if (!slot.cursor.configure(slot.clip->pcm.size(), slot.clip->sample_rate, mixer_rate)) {
         silence(slot);
         return false;
     }
@@ -581,29 +574,16 @@ bool mix(std::int32_t (*bus)[2], std::size_t frames) {
     for (auto &slot : slots) {
         if (slot.phase == Phase::queued) ready(slot);
         if (slot.phase != Phase::playing || slot.paused) continue;
-        // Both retail paths start with a carried zero. The fractional-rate
-        // path (+0xaca8) advances the source only when the phase crosses 1.
-        const auto count = std::min(frames, slot.output_limit - slot.output_frame);
-        audio::mix_mono_linear({bus, count}, slot.clip->pcm, slot.output_frame, slot.sample_step,
-                               static_cast<std::int16_t>(slot.gain));
-        slot.output_frame += count;
+        const auto count = slot.cursor.mix({bus, frames}, slot.clip->pcm, static_cast<std::int16_t>(slot.gain));
         produced |= count != 0;
-        if (slot.output_frame == slot.output_limit) silence(slot);
+        if (slot.cursor.finished()) silence(slot);
     }
     return produced;
 }
 
-std::int32_t stream_gain(std::int16_t attenuation) {
-    const auto db = std::clamp<std::int32_t>(attenuation, -999, 0);
-    // The retail EE lookup at 0x8EF350 truncates its 256-scaled amplitude.
-    // CRI_ADXI clamps that value to 255 before rounding the center pan gain.
-    const auto volume = static_cast<std::int32_t>(256.0 * std::pow(10.0, db / 200.0));
-    return std::min(volume, 255);
-}
-
 void set_gain(Slot &slot, std::int16_t attenuation) {
     slot.attenuation = attenuation;
-    slot.gain = (stream_gain(attenuation) * 180 + 127) / 255;
+    slot.gain = audio::cri_center_gain(attenuation);
 }
 
 bool returned(Cpu &cpu) {
@@ -687,7 +667,7 @@ bool start(Cpu &cpu) {
     slot.bank = bank;
     slot.member = member;
     slot.start_tick = game_tick;
-    slot.output_frame = 0;
+    slot.cursor = {};
     slot.paused = false;
     slot.phase = Phase::queued;
     fetch(index);
@@ -724,7 +704,7 @@ bool volume(Cpu &cpu) {
     const auto filter = cpu.r[5].w[0];
     const auto attenuation = static_cast<std::int16_t>(cpu.r[6].w[0]);
     if (!cpu.r[4].w[0]) {
-        const auto gain = stream_gain(attenuation);
+        const auto gain = audio::cri_gain(attenuation);
         for (auto &slot : music)
             if (filter == UINT32_MAX || slot.member == filter) {
                 slot.attenuation = attenuation;
@@ -802,7 +782,7 @@ void source_state(state::Stream &s) {
     s.pod(game_tick);
     for (unsigned index = 0; index < slots.size(); ++index) {
         auto &slot = slots[index];
-        s.fields(slot.phase, slot.bank, slot.member, slot.output_frame, slot.start_tick);
+        s.fields(slot.phase, slot.bank, slot.member, slot.cursor.frame, slot.start_tick);
         s.fields(slot.attenuation, slot.paused);
         if (s.saving()) continue;
         set_gain(slot, slot.attenuation);
@@ -817,7 +797,7 @@ void source_state(state::Stream &s) {
         live = bool(slot.stream);
         s.fields(live, slot.member, slot.played, slot.source, slot.attenuation, slot.paused);
         if (s.saving()) continue;
-        slot.gain = stream_gain(slot.attenuation);
+        slot.gain = audio::cri_gain(slot.attenuation);
         if (!live) continue;
         if (!active || slot.member >= at1::installed_stream::member_count || slot.source > MusicSource::lossless)
             throw std::runtime_error("invalid music cue state");

@@ -1,7 +1,7 @@
 // World coverage, material proofs and sampled draw parameters.
 #include "world_material.hpp"
 #include "source.hpp"
-#include "../texture_coverage.hpp"
+#include "texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {

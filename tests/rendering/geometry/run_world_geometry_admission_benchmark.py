@@ -13,7 +13,8 @@ import statistics
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
-PACKING = "upstream/runtime/runtime/src/render/gpu/world_mesh_packing.hpp"
+CORE = "upstream/runtime/core"
+PACKING = "runtime/src/render/gpu/world_mesh_packing.hpp"
 
 
 def main():
@@ -24,8 +25,13 @@ def main():
     output = args.out.resolve()
     work = output.parent / (output.stem + "-work")
     work.mkdir(parents=True, exist_ok=True)
-    baseline = subprocess.check_output(["git", "show", f"{args.base_ref}:{PACKING}"], cwd=ROOT)
-    candidate = (ROOT / PACKING).read_bytes()
+    legacy = f"upstream/runtime/{PACKING}"
+    if subprocess.check_output(["git", "ls-tree", args.base_ref, "--", legacy], cwd=ROOT):
+        baseline = subprocess.check_output(["git", "show", f"{args.base_ref}:{legacy}"], cwd=ROOT)
+    else:
+        pin = subprocess.check_output(["git", "rev-parse", f"{args.base_ref}:{CORE}"], cwd=ROOT, text=True).strip()
+        baseline = subprocess.check_output(["git", "show", f"{pin}:{PACKING}"], cwd=ROOT / CORE)
+    candidate = (ROOT / CORE / PACKING).read_bytes()
     (work / "baseline.hpp").write_bytes(baseline)
     (work / "candidate.hpp").write_bytes(candidate)
     compiler = shlex.split(os.environ.get("CXX", "c++"))

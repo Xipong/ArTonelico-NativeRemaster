@@ -25,7 +25,7 @@
 #include "../../runtime/src/render/gpu/overlay.hpp"
 #ifdef _WIN32
 #include <windows.h>
-#include "../wsl_code_prewarm.hpp"
+#include "wsl_code_prewarm.hpp"
 #ifdef PS2_PROFILE
 #include "../at1_profile.hpp"
 #endif
@@ -86,7 +86,7 @@ struct WindowDisplay : ScheduledDisplay {
     static bool attach() {
         ps2::at1_scene_capture::configure(ps2::frames_run);
 #ifdef _WIN32
-        at1::wsl_code_prewarm::DuringShaderInit code_prewarm;
+        ps2::host::wsl_code_prewarm::DuringShaderInit code_prewarm;
 #endif
         g_gpu_present = attach_gpu();
         if (!g_gpu_present) {

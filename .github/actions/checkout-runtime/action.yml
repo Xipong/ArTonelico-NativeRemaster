@@ -13,7 +13,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: Xipong/TurboKurwaTwinEngine/.github/actions/checkout-runtime@3e488e324a0147444ab2b01a1a38d754e20b8f9a
+    - uses: Xipong/TurboKurwaTwinEngine/.github/actions/checkout-runtime@531d4674ff4ec55f17dd515767fcae7b83dfc1a3
       with:
         checkout-root: ${{ inputs.checkout-root }}
         gitlink: ${{ inputs.gitlink }}

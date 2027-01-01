@@ -1,6 +1,6 @@
 // Native world draw recording, batching and depth authority.
 #include "world_material.hpp"
-#include "../texture_coverage.hpp"
+#include "texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {

@@ -1,6 +1,6 @@
 // Resident world resources and ordered source geometry intake.
 #include "source.hpp"
-#include "../texture_coverage.hpp"
+#include "texture_coverage.hpp"
 #include "ps2/vu_matrix.hpp"
 #include <cmath>
 

@@ -58,7 +58,7 @@
 #include "ps2/crc32.hpp"
 #include "ps2/system.hpp"
 #include "ee/events.hpp"
-#include "ee/boot_image.hpp"
+#include "ee/program_memory.hpp"
 #include "quick_files.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
@@ -494,35 +494,24 @@ void checkpoint_prefix(state::Reader &s, const MachineCheckpoint &layout, bool r
 
 namespace {
 struct Boot {
-    bool replacing{};
-
-    bool admit_image() const {
-        if (replacing) return true;
+    static bool admit_overlay() {
         if (const auto *error = timeline_admission_error(TimelineOperation::elf)) {
             std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
             return false;
         }
         return true;
     }
-    void prepare_image(std::span<const ee::Region> segments) const {
+    static void before_image() {
         reset_native_input();
         at1_scene_capture::retire_for_guest_reset();
         at1_desktop_pointer::session().cancel();
         if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
             at1_fastboot::session().cancel();
-        // The validated overlay owns these bytes. Only the surviving ranges
-        // can require a capture from the retiring graphics timeline.
-        if (replacing) ram_overwrite(0, kRamSize);
-        else for (const auto &segment : segments)
-            if (!segment.scratch) ram_overwrite(segment.at, segment.extent());
-        retire_native_timeline(true);
-        if (replacing) {
-            fill_ram(0, 0, kRamSize);
-            std::memset(g_spr, 0, kScratchpadSize);
-        }
     }
+    static void retire_image() { retire_native_timeline(true); }
     static void retire_heap() { at1_text::retire_replaced_heap(); }
-    void prepare() const {
+    static void prepare(ee::ImageMode mode) {
+        const bool replacing = mode == ee::ImageMode::replace;
         // The native host already mounted and checked its layout before loading
         // the ELF. Keep those exact component handles through guest boot.
         if (!g_options.game_data_dir.empty() && !disc::is_open())
@@ -541,8 +530,8 @@ struct Boot {
         boot_started = true;
         at1_native_resources::session().reset();
     }
-    void before_kernel() const {
-        if (replacing) kernel::retire_replaced_heap();
+    static void before_kernel(ee::ImageMode mode) {
+        if (mode == ee::ImageMode::replace) kernel::retire_replaced_heap();
     }
     static void started() {
         installed_restart.show_help(true);
@@ -608,7 +597,7 @@ static void restart_installed_machine() {
     if (installed_restart.entry->mount != disc::mount_revision() ||
         installed_restart.image != disc::program_image())
         throw std::runtime_error("installed restart lost its authenticated source");
-    replace_process(installed_restart.initial.program(), {installed_restart.program}, Boot{true});
+    replace_process(installed_restart.initial.program(), {installed_restart.program}, Boot{});
 }
 
 namespace {

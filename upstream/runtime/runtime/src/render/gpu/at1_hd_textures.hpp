@@ -196,11 +196,7 @@ private:
         std::shared_ptr<Payload> payload;
         std::size_t user_index{}; // position in payload->users while attached
         const OverrideSource *source{};
-        bool pending = false;
-        // Only OS failures retry on a later publication. Invalid DDS and
-        // profiles remain refused until the directory is reconfigured.
-        unsigned retry_delay{};
-        std::uint64_t retry_frame{};
+        ps2::renderer::gpu::replacement::RequestState request;
         // Pin pressure is retried when residency permits admission.
         std::size_t waiting_for_bytes = 0;
         std::uint64_t waiting_payload_revision = 0;
