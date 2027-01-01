@@ -1,6 +1,6 @@
 # Нативные поверхности основного дисплея
 
-[`Owner`](../../../native/at1_display_resources.hpp) создаёт две ColorId и
+[`Owner`](../../../upstream/runtime/core/runtime/include/at1_display_resources.hpp) создаёт две ColorId и
 общую DepthId на display lifetime. Размер и формат приходят от владельца.
 Новая инициализация получает новые IDs, а уже опубликованные кадры удерживают
 прежний `DisplayResources` lease. Совпадение прежних GS-адресов не связывает

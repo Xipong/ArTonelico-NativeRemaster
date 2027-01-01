@@ -5,8 +5,8 @@
 #include <functional>
 #include "ps2/at1_hitch_history.hpp"
 #include "at1_scene_epoch.hpp"
-#include "../../../engine/include/at1/scene_transport.hpp"
-#include "../../../engine/include/at1/effect_author.hpp"
+#include "at1/scene_transport.hpp"
+#include "at1/effect_author.hpp"
 
 namespace ps2::renderer::authored_scene {
 namespace transport = ::at1::scene_transport;

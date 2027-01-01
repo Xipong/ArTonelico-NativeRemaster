@@ -86,7 +86,7 @@ inline bool append_hse(model::Group &group,const Actor &actor,const Source &sour
     if (replacing && std::ranges::any_of(pose->parts,
         [](const auto &part){ return ((part.flags&1023)>>3)!=0; })) return false;
     const auto origin=bit(actor.flags,4) ? hse_geometry::Origin{actor.x,actor.y} :
-        hse_geometry::origin_2d(actor.x,actor.y);
+        hse_geometry::origin_2d(actor.x,actor.y,{1728*16,1824*16});
     const hse_geometry::Transform transform{origin,actor.sx,actor.sy,actor.rotation,
         bit(actor.flags,1),bit(actor.flags,2)};
     for (const auto &part:pose->parts)

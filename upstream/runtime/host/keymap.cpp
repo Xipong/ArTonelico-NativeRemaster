@@ -1,8 +1,6 @@
 #include "keymap.hpp"
 
 #include <algorithm>
-#include <iterator>
-#include <utility>
 
 namespace keymap {
 namespace {
@@ -63,8 +61,7 @@ int recover_menu_binding(Config &config) {
     auto &menu=config.inputs[Triangle];
     if(!std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
     const auto free=[&](int input) {
-        return !is_reserved(input) && std::none_of(std::begin(config.inputs),std::end(config.inputs),
-            [input](const auto &keys){return std::find(keys.begin(),keys.end(),input)!=keys.end();});
+        return !is_reserved(input) && !config.uses(input);
     };
     for(int key:{SDL_SCANCODE_TAB,SDL_SCANCODE_T,SDL_SCANCODE_F10,SDL_SCANCODE_F12}) {
         if(free(key)) {menu.insert(menu.begin(),key);return key;}
@@ -110,21 +107,7 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
     if (action < 0 || action >= kChangeableCount || is_reserved(input)) return false;
     // The native pointer owns these buttons before mapped gameplay.
     if (action == Triangle && pointer_button(input)) return false;
-    const auto &current = config.inputs[action];
-    if (current.size() == 1 && current.front() == input) return true;
-
-    auto moved = std::exchange(config.inputs[action], std::vector{input});
-    std::erase(moved, input);
-    changed.push_back(action);
-    for (int other = 0; other < ActionCount; ++other) {
-        if (other == action) continue;
-        auto &keys = config.inputs[other];
-        if (!std::erase(keys, input)) continue;
-        if (other < kChangeableCount)  // Help only loses the key.
-            for (int k : moved)
-                if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
-        changed.push_back(other);
-    }
+    changed = config.swap_input(action, input, kChangeableCount);
     // Swapping with an unbound action can take the last menu key. Only
     // repair a displaced menu; its row is already part of this save.
     if (std::find(changed.begin(), changed.end(), Triangle) != changed.end())

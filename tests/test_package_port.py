@@ -463,19 +463,24 @@ class ExportTests(unittest.TestCase):
     def test_complete_slice_profile_refuses_source_or_receipt_downgrade(self):
         # The former dependency selector was test-only. Exercise the actual
         # SOURCE/PLAYER admission, including self-consistently removed hints.
-        owners = {'at1_adx_decoder.cpp': 'audio', 'at1_surface_resources.hpp': 'resource',
+        owners = {'at1_adx_decoder.cpp': 'audio', 'upstream/runtime/core/runtime/include/at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
                   'at1_resource_file.cpp': 'resource'}
         for source in (False, True):
             self.call(source=source)
             for name, mode in owners.items():
-                public = 'native/' + name
-                changes = {public: None} if source else {}
+                public = name if name.startswith('upstream/') else 'native/' + name
+                runtime_member = public.startswith('upstream/runtime/')
+                changes = {public: None} if source and not runtime_member else {}
                 with self.subTest(source=source, member=public):
                     if source:
                         # Honest membership omission with the canonical pin retained.
-                        self.reject_rewritten({public: None}, 'required archive inventory missing')
+                        reason = ('archive complete runtime source inventory mismatch' if runtime_member
+                                  else 'required archive inventory missing')
+                        self.assertIn(public, self.reject_rewritten({public: None}, reason))
 
+                    # Core membership is checked before the canonical pin. Keep
+                    # its bytes here so the second mutation reaches that gate.
                     def erase_evidence(manifest):
                         p = manifest['provenance']
                         p['canonical_native_sources'].pop(public)
@@ -656,6 +661,10 @@ class ExportTests(unittest.TestCase):
             for name, contents in expected.items():
                 self.assertEqual(archive.read(name), contents)
             self.assertFalse(set(excluded) & set(archive.namelist()))
+            self.assertEqual(archive.read(port.FLAC_NOTICE),
+                             (self.runtime / 'core' / port.FLAC_NOTICE).read_bytes())
+            self.assertEqual(archive.read('upstream/runtime/core/' + port.FLAC_NOTICE),
+                             archive.read(port.FLAC_NOTICE))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
 

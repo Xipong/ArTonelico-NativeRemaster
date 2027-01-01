@@ -2,7 +2,7 @@
 // admission endpoint is controlled: this checks selected paths, not retail data.
 #include "at1_resource_selection.hpp"
 #include "at1_hd_textures.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_text_source.hpp"
 #include "at1_ui_text.hpp"
@@ -99,7 +99,7 @@ int main(int argc,char **argv) {
     const auto image=at1::hd::parse_dds(bytes);assert(image.width==4 && image.height==4 && image.format==3);
     assert((at1::hd::decode_texel(image,0,0)&0xffffff)==0x0000ff);
     ps2::iop::native_music::LosslessMusicCatalog music;
-    assert(music.load_manifest(pack.source(selection::Slot::music).path));
+    assert(music.load_manifest(pack.source(selection::Slot::music).path, "AT1_LOSSLESS_MUSIC_V3"));
     std::array<std::int16_t,8> left{},right{};assert(music.replace({0,17},3,left,right));
     const int frames[]{3,4,2,3,4,2,3,4};
     for(std::size_t i=0;i<left.size();++i){assert(left[i]==frames[i]*100 && right[i]==-frames[i]*100);}
@@ -112,6 +112,6 @@ int main(int argc,char **argv) {
     // select a neighbouring pack. Music parser keeps its independent V3 check.
     bool corrupt=false;try{(void)at1::hd::parse_dds(std::span(bytes).first(100));}catch(...){corrupt=true;}assert(corrupt);
     {std::ofstream manifest(root/"music/manifest.txt");manifest<<"broken format\n";}
-    assert(!music.load_manifest(pack.source(selection::Slot::music).path));
+    assert(!music.load_manifest(pack.source(selection::Slot::music).path, "AT1_LOSSLESS_MUSIC_V3"));
     std::cout<<"resource pack consumers PASS: text path/edits, real DDS pixels, real PCM loop, original selection\n";
 }

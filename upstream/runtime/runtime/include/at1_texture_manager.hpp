@@ -131,10 +131,10 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     auto pixels=std::uint64_t(base);
     if(palette) {
         const auto indexed=ld16(address+8);
-        const bool eight=gs::is_eight(indexed);
-        if(!gs::is_indexed(indexed))throw std::runtime_error("Invalid source palette image format");
-        upload.width=eight ? 16 : 8;
-        upload.height=eight ? 16 : 2;
+        const auto extent=gs::csm1_extent(indexed);
+        if(!extent.width)throw std::runtime_error("Invalid source palette image format");
+        upload.width=extent.width;
+        upload.height=extent.height;
         // 10CAA8 normalizes a multi-palette CT16 descriptor through 10A720:
         // CSM2 addresses its complete 16-wide source, rather than one CSM1 bank.
         if(upload.format==2 && ld16(address+16)>=2 && (ld64(address+32)&(1ull<<55))) {
@@ -145,7 +145,7 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     } else {
         upload.width=ld16(address+22);upload.height=ld16(address+24);
     }
-    const auto bytes=(std::uint64_t(upload.width)*upload.height*transfer_bits(upload.format)+7u)/8u;
+    const auto bytes=gs::image_bytes(upload.width,upload.height,upload.format);
     // The pinned source SDK truncates incomplete quadwords. Such a partial
     // upload is not an immutable whole image and cannot acquire this owner.
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");

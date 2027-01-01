@@ -1,9 +1,8 @@
 #pragma once
 
 #include "at1_sequence_assets.hpp"
-#include "at1_sequence_gain.hpp"
-#include "at1_sequence_ramp.hpp"
-#include "at1_sequence_voice.hpp"
+#include "ps2/audio_sequence.hpp"
+#include "native_sample_voice.hpp"
 #include "iop/spu2.hpp"
 #include "ps2/state.hpp"
 
@@ -16,6 +15,9 @@
 
 namespace ps2::iop::at1_ezmidi {
 
+using audio::sample_voice::Voice;
+using audio::sample_voice::VoiceParameters;
+
 enum class VoiceSource : std::uint8_t { midi, effect, immediate };
 
 struct NoteVoice {
@@ -27,12 +29,10 @@ struct NoteVoice {
     std::uint32_t bank{}, wave{};
     std::uint32_t serial{};
     std::uint32_t raw_gain{};
-    std::int32_t direct_gain_q16{};
-    std::int32_t direct_pan_q12{};
-    NoteRamp direct_gain_ramp, direct_pan_ramp;
+    audio::sequence::Modulation modulation;
     std::uint16_t bend_down{}, bend_up{}, priority{};
     std::int16_t semitones{}, detune{}, authored_pan{};
-    Pan pan;
+    audio::sequence::Pan pan;
     VoiceSource source{};
     std::uint8_t port{}, channel{}, program{}, note{}, handle{}, group{}, core{};
     bool held{};
@@ -43,9 +43,8 @@ struct NoteVoice {
 
     void state(ps2::state::Stream &stream) {
         sound.state(stream);
-        stream.fields(bank, wave, serial, raw_gain, direct_gain_q16, direct_pan_q12);
-        direct_gain_ramp.state(stream);
-        direct_pan_ramp.state(stream);
+        stream.fields(bank, wave, serial, raw_gain);
+        modulation.state(stream);
         stream.fields(bend_down, bend_up, priority, semitones, detune, authored_pan);
         stream.fields(pan.offset, pan.negative_phase, source, port, channel, program, note);
         stream.fields(handle, group, core, held, slot_state, absolute_pan);
@@ -71,7 +70,7 @@ public:
         if (group_limit && std::ranges::count_if(entries_, in_group) >= group_limit) {
             auto victim = candidate(in_group, note.priority, true);
             if (victim == entries_.end()) return false;
-            victim->sound.prepare_fast_release();
+            victim->sound.prepare_release(0xc021);
             release(*victim);
             victim->slot_state = NoteVoice::detached_from_group;
         }
@@ -106,7 +105,7 @@ public:
             // A returned slot remains in the free FIFO while its old DSP voice
             // fades. Track its position only while a tail occupies that slot.
             voice.slot_state = NoteVoice::first_free_slot + free_on(voice.core);
-            voice.sound.prepare_fast_release();
+            voice.sound.prepare_release(0xc021);
         });
     }
 

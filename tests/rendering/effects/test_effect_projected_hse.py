@@ -109,7 +109,7 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) {
 def test_projected_hse_retail(tmp_path):
     elf = prepare_projected_hse_retail(tmp_path)
     binary = author_program(
-        'effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp', ENGINE / 'hse_geometry.cpp',
+        'effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp', ENGINE.parent / 'core/engine/hse_geometry.cpp',
         includes=(ENGINE / 'include', RUNTIME, ENGINE.parent / 'host', ROOT / 'tests', tmp_path),
         flags=('-UNDEBUG', '-ffp-contract=off'),
     ).build(tmp_path / 'projected-hse')

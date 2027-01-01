@@ -33,7 +33,7 @@ def main():
     report['mode']='current_sources'
     report['runtime_root']=str(runtime)
     sources=[P/'tests/native_cursor_resource_win32.cpp',Path(__file__),runtime/'host/at1_cursor.hpp',
-             runtime/'host/controller_motion.hpp',runtime/'cmake/embed-cursors.cmake',sdk/'bin/SDL2.dll']
+             runtime/'core/host/controller_motion.hpp',runtime/'cmake/embed-cursors.cmake',sdk/'bin/SDL2.dll']
     report['source_hashes']={str(p):sha(p.read_bytes()) for p in sources}
     status=1
     try:
@@ -45,7 +45,7 @@ def main():
                         runtime/'cmake/embed-cursors.cmake'], check=True)
         shutil.copy2(sdk/'bin/SDL2.dll',obj/'SDL2.dll')
         exe=obj/'cursor-resource.exe';env=windows_env(obj)
-        command=[str(compiler),'-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-I'+win(runtime/'host'),'-I'+win(obj),'-I'+win(runtime/'runtime/include'),'-I'+win(sdk/'include/SDL2'),win(P/'tests/native_cursor_resource_win32.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lgdi32','-o',win(exe)]
+        command=[str(compiler),'-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-I'+win(runtime/'host'),'-I'+win(runtime/'core/host'),'-I'+win(obj),'-I'+win(runtime/'runtime/include'),'-I'+win(sdk/'include/SDL2'),win(P/'tests/native_cursor_resource_win32.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lgdi32','-o',win(exe)]
         q=subprocess.run(command,env=env,capture_output=True,text=True,timeout=180);(out/'compile.log').write_text(q.stdout+q.stderr);assert q.returncode==0,'native compiler failed; see compile.log'
         exe.chmod(0o755);q=subprocess.run([str(exe),win(out)],env=env,capture_output=True,text=True,timeout=45);(out/'native-driver.log').write_text(q.stdout+q.stderr)
         native=out/'native-cursor.json'

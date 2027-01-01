@@ -10,17 +10,9 @@ inline void written(std::uint32_t at, unsigned bytes) {
 #include "ps2/deferred_ram.hpp"
 
 namespace ps2::ram_policy {
-inline bool group_ram_writes(std::uint32_t at, std::uint32_t bytes) {
-    // Both EE saves and SPR transfers have already checked the RAM bounds.
-    // Keep disjoint writes grouped even while other device data is pending.
-    if (!bytes || available_prefix(at, bytes) != bytes) return false;
-    constexpr auto shift = ram_write_pages::shift;
-    const auto last = (at + bytes - 1) >> shift;
-    for (auto page = at >> shift; page <= last; ++page)
-        if (ram_write_pages::load(page)) return false;
-    return true;
+inline bool observes_stores(std::uint32_t at, std::uint32_t bytes) {
+    return any_write_page<ram_write_pages::shift>(at, bytes, ram_write_pages::load);
 }
-inline bool group_ipu_writes() { return true; }
 } // namespace ps2::ram_policy
 
 #include "ps2/ee_memory.hpp"

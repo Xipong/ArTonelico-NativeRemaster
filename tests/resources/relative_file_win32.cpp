@@ -1,7 +1,7 @@
 // Executed on the Windows runner with the same compiler as PLAYER. This is
 // a real filesystem oracle for RootDirectory + OBJ_DONT_REPARSE; portable
 // request/cache tests cannot establish the NT contract or provider support.
-#include "at1_relative_file_win32.hpp"
+#include "ps2/relative_file_win32.hpp"
 #include <winioctl.h>
 
 #include <array>
@@ -15,7 +15,7 @@
 
 namespace {
 namespace fs = std::filesystem;
-using ps2::at1::data::RelativeFileOpen;
+using ps2::installed_file::RelativeFileOpen;
 void check(bool value, const char *why) { if (!value) throw std::runtime_error(why); }
 template<class Fn> void refuses(Fn fn) {
     try { fn(); } catch (const std::runtime_error &) { return; }

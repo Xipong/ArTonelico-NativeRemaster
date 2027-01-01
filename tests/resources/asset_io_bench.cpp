@@ -1,6 +1,10 @@
 #include "at1_game_data_layout.hpp"
-#include "at1_native_lzr.hpp"
+#include "ps2/lzr.hpp"
+#if __has_include("ps2/native_adx.hpp")
+#include "ps2/native_adx.hpp"
+#else // historical benchmark checkout predating Core extraction
 #include "native_adx.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -63,7 +67,7 @@ void compressed_resources(const char *layout_path, const char *roster, std::ostr
         for (const auto &name : names) {
             const auto encoded = layout.named_resource(name, 128u << 20);
             if (!encoded) throw std::runtime_error("missing LZR resource: " + name);
-            decoded.push_back(ps2::at1_native_lzr::decode(*encoded, 128u << 20));
+            decoded.push_back(ps2::lzr::decode(*encoded, 128u << 20));
         }
         std::cout << (pass ? "rpk_lzr_warm_ms " : "rpk_lzr_cold_ms ") << elapsed(start) << '\n';
         // Witness serialization follows publication of all decoded resources.

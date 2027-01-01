@@ -1,7 +1,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_game_data_layout.hpp"
 #include "at1_audio_contract.hpp"
-#include "native_adx.hpp"
+#include "ps2/native_adx.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
@@ -830,10 +830,21 @@ int main(int argc, char **argv) {
             for (unsigned attempt = 0; attempt < 3000 && music_reads.load() < prior_reads; ++attempt)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             check(music_reads.load() >= prior_reads, "initial lanes did not publish their first chunks");
-            // Consume one more tick past chunk one to observe the old lanes'
-            // second publication before arming the restore-only read gate.
-            for (unsigned frame = 0; frame <= 4096; frame += music_tick)
+            // File reads can finish independently of PCM publication. Both
+            // first chunks precede the second-page reads above, so compare
+            // them mixed. At the second-chunk boundary, validate each lane
+            // independently: next_music waits for any playable lane, not both.
+            // A simultaneous second-chunk publication is not a restore contract.
+            for (unsigned frame = 0; frame < 4096; frame += music_tick)
                 compare_music(next_music(), reference, frame, two_cues ? &reference : nullptr, frame);
+            if (two_cues) control(1, 0, 45);
+            compare_music(next_music(), reference, 4096);
+            if (two_cues) {
+                control(1, 0, 120);
+                control(2, 0, 45);
+                compare_music(next_music(), reference, 4096);
+                control(2, 0, 120);
+            }
             restore_delay.store(two_cues ? RestoreDelay::both_cues : RestoreDelay::second_page);
             std::binary_semaphore restored(0);
             std::exception_ptr failure;

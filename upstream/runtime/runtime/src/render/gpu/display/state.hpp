@@ -6,7 +6,7 @@
 #include "at1_scene_epoch.hpp"
 #include "caption_arena.hpp"
 #include "at1_field_camera.hpp"
-#include "../sprite_texture_bounds.hpp"
+#include "sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
 #include "vulkan_descriptors.hpp"
 #include "at1_surface_resources.hpp"
@@ -28,7 +28,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_projected_strip.hpp"
 #include "native_capture_readback.hpp"
-#include "../capture_completion.hpp"
+#include "capture_completion.hpp"
 #include "ps2/state.hpp"
 #include "ps2/source_frame_range.hpp"
 #include "../overlay.hpp"
@@ -53,7 +53,7 @@
 
 #include <at1/vulkan.h>
 #include <at1/vulkan_upload_stream.hpp>
-#include "../present_capture.hpp"
+#include "present_capture.hpp"
 #ifdef _WIN32
 #include "vulkan_pipeline_cache.hpp"
 #endif

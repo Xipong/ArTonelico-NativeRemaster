@@ -1,7 +1,7 @@
 // Ordered source command recording and attachment passes.
 #include "internal.hpp"
-#include "../additive_ribbon.hpp"
-#include "../texture_coverage.hpp"
+#include "additive_ribbon.hpp"
+#include "texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 

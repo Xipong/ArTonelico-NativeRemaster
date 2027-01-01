@@ -1,5 +1,5 @@
-#include "at1_installed_file_source.hpp"
-#include "at1_archive_residency.hpp"
+#include "ps2/installed_file_source.hpp"
+#include "ps2/archive_residency.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace {
-using ps2::at1::installed_file::Identity;
+using ps2::installed_file::Identity;
 
 void check(bool value, const char *why) {
     if (!value) throw std::runtime_error(why);
@@ -38,7 +38,7 @@ struct Handle {
     Handle &operator=(Handle &&other) noexcept { std::swap(file, other.file); return *this; }
     ~Handle() { if (file) --file->live; }
 };
-using Source = ps2::at1::installed_file::Source<Handle>;
+using Source = ps2::installed_file::Source<Handle>;
 
 Identity inspect(const Handle &handle) {
     const std::lock_guard lock(handle.file->mutex);
@@ -146,7 +146,7 @@ void validation_and_bounds() {
 }
 
 void residency_publication() {
-    using ps2::at1::archive_residency::Cache;
+    using ps2::archive_residency::Cache;
     const auto directory = std::make_shared<Directory>();
     const auto name = std::make_shared<const std::string>("res/texture.tm2");
     const auto original = directory->current;

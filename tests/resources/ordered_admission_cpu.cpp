@@ -1,4 +1,4 @@
-#include "at1_ordered_admission.hpp"
+#include "ps2/ordered_admission.hpp"
 
 #include <array>
 #include <atomic>
@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-using ps2::at1::ordered_admission;
+using ps2::ordered_admission;
 
 void require(bool ok) {
     if (!ok) throw std::runtime_error("ordered admission contract");

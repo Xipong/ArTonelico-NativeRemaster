@@ -255,7 +255,7 @@ void setup_tim2(unsigned type,unsigned clut,unsigned levels=1,bool once=false) {
     pristine.assign(PS2_RAM,PS2_RAM+kRamSize);
 }
 void compare_palette(const std::vector<proof::Blit> &blits,std::size_t first,const proof::Image &native,unsigned format) {
-    const auto stride=at1_tim2_transfer::transfer_bits(native.format)/8;
+    const auto stride=gs::transfer_bits(native.format)/8;
     check(native.height==1 && stride,"native palette was not normalized to logical colors");
     for (unsigned k=0;k<native.width;++k) {
         const auto j=(k&~0x18u)|((k&8u)<<1)|((k&16u)>>1);

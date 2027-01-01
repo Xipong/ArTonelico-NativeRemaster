@@ -8,7 +8,7 @@ import wave
 
 import pytest
 
-from native_fixture_build import NativeProgram, ROOT
+from native_fixture_build import NativeProgram, ROOT, runtime_core
 
 
 @pytest.fixture(scope="module", params=("checker", "player"))
@@ -22,7 +22,7 @@ def check_command(request, tmp_path_factory):
     iop = ROOT / "upstream/runtime/runtime/src/iop"
     exe = NativeProgram(
         sources=("tests/audio/native_music_pack_check_cpu.cpp",
-                 iop / "native_lossless_game.cpp", iop / "native_lossless_music.cpp"),
+                 iop / "native_lossless_game.cpp", runtime_core() / "runtime/src/iop/native_lossless_music.cpp"),
         includes=("upstream/runtime/runtime/include", "native", iop),
         flags=("-O1", "-fsanitize=undefined", "-fno-sanitize-recover=all"),
     ).build(tmp_path_factory.mktemp("music-pack") / "checker")

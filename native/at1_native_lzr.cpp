@@ -1,4 +1,5 @@
 #include "at1_native_lzr.hpp"
+#include "ps2/lzr.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
@@ -17,11 +18,11 @@ bool overlap(std::uint32_t a, std::uint64_t an, std::uint32_t b, std::uint64_t b
     return std::uint64_t(a) < std::uint64_t(b) + bn &&
            std::uint64_t(b) < std::uint64_t(a) + an;
 }
-using detail::Token;
-using detail::read_token;
-using detail::write_token;
+using lzr::Token;
+using lzr::read_token;
+using lzr::write_token;
 std::uint32_t word(std::uint32_t address) noexcept {
-    return detail::word(ram_access_range(address, 4));
+    return lzr::word(ram_access_range(address, 4));
 }
 
 // Exact costs from the pinned 0x1037F0..0x1039AC AOT body. The phase selects
@@ -60,8 +61,8 @@ bool decode_tokens(Cpu &c) noexcept {
         word(0x10397c) != 0x00094882u || word(0x103a44) != 0x0c0400e2u ||
         word(0x103a78) != 0x0c040defu || std::memcmp(header, "LZR\0", 4))
         return false;
-    const auto bits = detail::word(header + 4), payload_size = detail::word(header + 8);
-    const auto output_size = detail::word(header + 12), destination = word(descriptor);
+    const auto bits = lzr::word(header + 4), payload_size = lzr::word(header + 8);
+    const auto output_size = lzr::word(header + 12), destination = word(descriptor);
     if (!bits || (bits & 1) || bits > 0x7ffffff0u || output_size != c.r[18].w[0] ||
         !ram(destination, output_size)) return false;
     const auto flag_size = (bits + 7) / 8;

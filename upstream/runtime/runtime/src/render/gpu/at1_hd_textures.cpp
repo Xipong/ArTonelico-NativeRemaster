@@ -214,13 +214,7 @@ struct Consumer::Intake : stream::DdsResult<Image> {
     // base level or guessing identity from the filename/header. The file
     // reader has already validated the complete DDS extent, including mips.
     static BlockPayload share_blocks(dds::File &input, const PayloadIndex &payloads) {
-        std::vector<BlockPayload> candidates;
-        for (const auto &[digest, weak] : payloads) {
-            (void)digest;
-            if (auto payload=weak.lock(); payload && payload->blocks.size()*4==input.layout().bytes)
-                candidates.push_back(payload->blocks);
-        }
-        return stream::match_blocks(input,std::move(candidates));
+        return stream::match_resident_blocks(input,payloads);
     }
     template<class Load>
     static Intake read_with(const OverrideSource &source, const Load &load, bool bank_batch=false) {
@@ -245,53 +239,14 @@ struct Consumer::Intake : stream::DdsResult<Image> {
     }
 };
 
-void Consumer::Payload::reserve_user() {
-    if (users.size()==users.capacity()) users.reserve(std::max<std::size_t>(1,users.size()*2));
-}
-bool Consumer::Payload::evictable() const {
-    return std::all_of(users.begin(),users.end(),[](const Cached *entry) {
-        return entry->image.use_count()==1;
-    });
-}
-void Consumer::unlink(Payload &payload) noexcept {
-    if (payload.older) payload.older->newer=payload.newer;
-    else oldest_=payload.newer;
-    if (payload.newer) payload.newer->older=payload.older;
-    else newest_=payload.older;
-    payload.older=payload.newer=nullptr;
-}
 void Consumer::touch(Payload &payload) noexcept {
     if (payload.startup_resident) return;
     payload.used=++clock_;
-    if (newest_==&payload) return;
-    if (payload.newer) unlink(payload);
-    payload.older=newest_;
-    if (newest_) newest_->newer=&payload;
-    else oldest_=&payload;
-    newest_=&payload;
-}
-std::shared_ptr<Consumer::Payload> Consumer::matching_payload(const PayloadIndex &payloads, const BlockPayload &blocks,
-                                                            std::uint64_t digest) {
-    const auto [first,last]=payloads.equal_range(digest);
-    for (auto it=first;it!=last;++it)
-        if (auto payload=it->second.lock(); payload && payload->blocks==blocks) return payload;
-    return {};
-}
-std::shared_ptr<Consumer::Payload> Consumer::create_payload(PayloadIndex &payloads, const BlockPayload &blocks,
-                                                          std::uint64_t digest) {
-    auto payload=std::make_shared<Payload>();
-    payload->digest=digest;
-    payload->blocks=blocks;
-    // Reserve the first membership before publication. A failed allocation
-    // must not leave an expired weak node in the index between admissions.
-    payload->reserve_user();
-    payloads.emplace(digest,payload);
-    return payload;
+    residency_.touch(payload);
 }
 void Consumer::attach_payload(Cached &entry, std::shared_ptr<Payload> payload, std::shared_ptr<Image> image) {
     // Callers reserve membership before any eviction or byte accounting.
-    entry.user_index = payload->users.size();
-    payload->users.push_back(&entry);
+    payload->attach(entry);
     image->blocks=payload->blocks;
     entry.payload=std::move(payload);
     entry.image=std::move(image);
@@ -305,7 +260,7 @@ Consumer::~Consumer() = default;
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
-    oldest_=newest_=nullptr;
+    residency_.reset();
     enabled_=false;
     ++generation_;
     cache_.clear();
@@ -377,9 +332,9 @@ void Consumer::prepare_localization() {
             auto &cached=staged.try_emplace(source).first->second;
             cached.source=source;
             const auto &blocks=intake.image->blocks;
-            auto payload=matching_payload(payloads,blocks,intake.digest);
+            auto payload=payloads.match(blocks,intake.digest);
             if (!payload) {
-                payload=create_payload(payloads,blocks,intake.digest);
+                payload=payloads.create(blocks,intake.digest);
                 payload->startup_resident=true;
                 bytes+=intake.bytes;
             } else payload->reserve_user();
@@ -862,7 +817,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
         return true;
     }
     std::shared_ptr<Payload> payload;
-    if (intake.image) payload=matching_payload(payloads_,intake.image->blocks,intake.digest);
+    if (intake.image) payload=payloads_.match(intake.image->blocks,intake.digest);
     // An additional name for an existing payload never displaces a resident.
     std::optional<stream::EvictionPlan> plan=stream::EvictionPlan{};
     if (intake.image && !payload) plan=eviction_plan(n,used_through);
@@ -874,7 +829,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     }
     const bool fresh=!payload;
     try {
-        if (fresh) payload=create_payload(payloads_,intake.image->blocks,intake.digest);
+        if (fresh) payload=payloads_.create(intake.image->blocks,intake.digest);
         else payload->reserve_user();
     } catch (const std::bad_alloc &) {
         ++stats_.cache_pressure; ++stats_.reject;
@@ -883,18 +838,11 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     // Publish only a fully validated image. The worker cannot evict anything,
     // and arrivals cannot displace the source frame's visible working set
     // merely because its payload has already been copied into a GPU arena.
-    auto *next=oldest_;
-    plan->commit([&] {
-        // Visit each pinned group only once even when one large DDS displaces many small ones.
-        while (next && !next->evictable()) next=next->newer;
-        require(next && next->used<=used_through,"HD cache ownership changed during admission");
-        const auto victim=next->users.back()->payload;
-        next=victim->newer;
-        unlink(*victim);
-        const auto [first,last]=payloads_.equal_range(victim->digest);
-        const auto index=std::find_if(first,last,[&](const auto &node){return node.second.lock()==victim;});
-        require(index!=last,"HD payload index lost a resident group");
-        payloads_.erase(index);
+    residency_.commit(*plan,[&](const Payload &victim) {
+        return eviction_cost(victim,used_through);
+    },[&](Payload &node) {
+        const auto victim=node.users.back()->payload;
+        payloads_.erase(victim);
         const auto cost=victim->blocks.size()*4;
         stats_.cachebytes-=cost;
         while (!victim->users.empty()) {
@@ -989,13 +937,13 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         return result;
     } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
+std::optional<std::size_t> Consumer::eviction_cost(const Payload &payload,std::uint64_t used_through) {
+    if (payload.used>used_through) return {};
+    return payload.evictable([](const Cached &entry) { return entry.image.use_count()==1; }) ? payload.blocks.size()*4 : 0;
+}
 std::optional<stream::EvictionPlan> Consumer::eviction_plan(std::size_t bytes,std::uint64_t used_through) const {
-    auto *next=oldest_;
-    return stream::plan_eviction(budget_,stats_.cachebytes-locale_extra_,bytes,[&]() -> std::optional<std::size_t> {
-        if (!next || next->used>used_through) return {};
-        const auto *payload=next;
-        next=payload->newer;
-        return payload->evictable() ? payload->blocks.size()*4 : 0;
+    return residency_.plan(budget_,stats_.cachebytes-locale_extra_,bytes,[&](const Payload &payload) {
+        return eviction_cost(payload,used_through);
     });
 }
 void Consumer::report() const {

@@ -1,7 +1,7 @@
 // Real presentation transport with authored frames, no game or Vulkan device.
-#include "at1_presentation_exchange.hpp"
+#include "ps2/presentation_exchange.hpp"
 #include "desktop_pointer.hpp"
-#include "at1_presented_history.hpp"
+#include "ps2/presented_history.hpp"
 #include <cassert>
 #include <cstdint>
 #include <chrono>
@@ -17,7 +17,7 @@ struct Frame {
 struct Receipt { bool shown{}, viewport_matches{}; };
 
 void verify_retirement_during_ack() {
-    ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
+    ps2::PresentationExchange<Frame, Receipt, 3> transport;
     std::latch releasing(1), acknowledged(1);
     auto *first = transport.submit(1);
     assert(first);
@@ -44,7 +44,7 @@ void verify_retirement_during_ack() {
 }
 
 void verify_drops_before_present() {
-    ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
+    ps2::PresentationExchange<Frame, Receipt, 3> transport;
     assert(transport.submit(10));
     for (unsigned frame=11; frame<20; ++frame) {
         assert(transport.submit(frame));
@@ -60,7 +60,7 @@ void verify_drops_before_present() {
 }
 
 void verify_image_owned_overflow() {
-    ps2::at1_input::PresentationExchange<Frame, Receipt, 1> transport;
+    ps2::PresentationExchange<Frame, Receipt, 1> transport;
     assert(transport.submit(10));
     assert(!transport.submit(12,1,true));
     assert(!transport.submit(13,1,true));
@@ -78,7 +78,7 @@ void verify_image_owned_overflow() {
 }
 
 void verify_stalled_display_and_sparse_drops() {
-    ps2::at1_input::PresentationExchange<Frame, Receipt, 1> transport;
+    ps2::PresentationExchange<Frame, Receipt, 1> transport;
     constexpr unsigned count=100'000;
     assert(transport.submit(1));
     for(unsigned n=2;n<=count;++n)assert(!transport.submit(n,1,n!=25));
@@ -103,7 +103,7 @@ void verify_stalled_display_and_sparse_drops() {
 }
 void verify_image_release_independent_of_submit() {
     struct Image {bool shown;std::shared_ptr<unsigned> action;};
-    ps2::at1_input::PresentationExchange<Frame, Image, 1> transport;
+    ps2::PresentationExchange<Frame, Image, 1> transport;
     std::latch releasing(1),submitted(1);
     assert(transport.submit(10));
     assert(!transport.submit(11,1,true) && !transport.submit(12,1,true));
@@ -138,7 +138,7 @@ void verify_stalled_acknowledgement() {
         }
         PausedReceipt &operator=(PausedReceipt &&)=default;
     };
-    ps2::at1_input::PresentationExchange<Frame,PausedReceipt,2> transport;
+    ps2::PresentationExchange<Frame,PausedReceipt,2> transport;
     std::latch entered(1),resume(1);
     assert(transport.submit(1));
     assert(!transport.submit(2,1,true));
@@ -203,8 +203,8 @@ int main() {
     verify_image_owned_overflow();
     verify_stalled_display_and_sparse_drops();
     verify_image_release_independent_of_submit();
-    ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
-    at1::input::PresentedHistory<Frame, 3> history;
+    ps2::PresentationExchange<Frame, Receipt, 3> transport;
+    ps2::PresentedHistory<Frame, 3> history;
     const auto publish = [&](unsigned frame, unsigned owner) {
         auto *source = transport.submit(frame);
         assert(source);

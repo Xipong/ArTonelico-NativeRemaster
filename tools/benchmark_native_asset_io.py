@@ -131,14 +131,16 @@ def build(checkout, output, *, retail=False):
     core = rt.parent / 'core/runtime'
     if not (core / 'src/os.cpp').is_file():
         core = rt
+    # Historical comparisons may predate extraction; compile each measured checkout's owner.
+    audio = core / 'src/iop' if (core / 'src/iop/native_adx.cpp').is_file() else iop
     common = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-pthread', '-O3', '-DNDEBUG',
               '-I' + str(native), '-I' + str(iop), '-I' + str(rt / 'include'),
               '-I' + str(core / 'include'), '-I' + str(core / 'src'), '-I' + str(core / 'src/iop'),
-              native / 'at1_game_data_layout.cpp', iop / 'native_adx.cpp']
+              native / 'at1_game_data_layout.cpp', audio / 'native_adx.cpp']
     subprocess.run([*common, PROJECT / 'tests/resources/asset_io_bench.cpp', '-o', output / 'files'], check=True)
     # Its disc adapter follows the opened-file API of the measured checkout.
     subprocess.run([*common, checkout / 'tests/audio/native_mono_archive_cpu.cpp',
-                    iop / 'at1_mono_audio.cpp', iop / 'native_lossless_game.cpp', iop / 'native_lossless_music.cpp',
+                    iop / 'at1_mono_audio.cpp', iop / 'native_lossless_game.cpp', audio / 'native_lossless_music.cpp',
                     '-o', output / 'mono'], check=True)
     if retail:
         subprocess.run([*common, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

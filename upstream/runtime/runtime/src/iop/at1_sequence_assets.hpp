@@ -2,7 +2,7 @@
 
 #include "at1_ezmidi_bank.hpp"
 #include "at1_ezmidi_sequence.hpp"
-#include "at1_native_lzr.hpp"
+#include "ps2/lzr.hpp"
 #include "at1_sequence_catalog.hpp"
 #include "ps2/disc.hpp"
 
@@ -28,8 +28,8 @@ inline AudioBank read_audio_bank(const BankAsset &asset) {
             throw std::runtime_error("Truncated installed EzMIDI sound bank");
         return std::span<const std::uint8_t>(*bytes).subspan(source.offset, source.bytes);
     };
-    const auto sequence = at1_native_lzr::decode(member(asset.sequence), pack_limit);
-    const auto header = at1_native_lzr::decode(member(asset.header), pack_limit);
+    const auto sequence = lzr::decode(member(asset.sequence), pack_limit);
+    const auto header = lzr::decode(member(asset.header), pack_limit);
     return {decode_instrument_bank(header, bytes, asset.body.offset, asset.body.bytes), decode_sequence_bank(sequence)};
 }
 

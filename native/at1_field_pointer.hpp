@@ -1,6 +1,6 @@
 #pragma once
 #include "at1_camera_projection.hpp"
-#include "at1_presented_history.hpp"
+#include "ps2/presented_history.hpp"
 #include "at1_field_floor_picker.hpp"
 #include "at1_source_ram_view.hpp"
 #include "at1_pointer.hpp"
@@ -224,6 +224,6 @@ private:
     std::optional<Position> goal_;
     Image picture_{};
     bool drawn_{};
-    ::at1::input::PresentedHistory<Image,4> history_{};
+    ps2::PresentedHistory<Image,4> history_{};
 };
 } // namespace ps2::at1_field_pointer

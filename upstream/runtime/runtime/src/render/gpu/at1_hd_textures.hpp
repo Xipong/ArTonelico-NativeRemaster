@@ -189,16 +189,8 @@ private:
     // Cache residency belongs to immutable bytes, not a filename or layer.
     // Entry addresses are stable in unordered_map; Cached removes its own
     // membership before destruction. This index never retains a GPU source.
-    struct Payload {
-        BlockPayload blocks;
-        std::vector<Cached *> users;
-        std::uint64_t digest{}, used{};
-        Payload *older{}, *newer{};
-        bool startup_resident = false;
-        void reserve_user();
-        bool evictable() const;
-    };
-    using PayloadIndex = std::unordered_multimap<std::uint64_t,std::weak_ptr<Payload>>;
+    using PayloadIndex = ps2::renderer::gpu::replacement::ImmutablePayloadGroups<BlockPayload,Cached>;
+    using Payload = PayloadIndex::Group;
     struct Cached {
         std::shared_ptr<Image> image;
         std::shared_ptr<Payload> payload;
@@ -215,10 +207,7 @@ private:
         Cached &operator=(Cached &&) = delete;
         ~Cached() {
             if (!payload) return;
-            auto &users = payload->users;
-            users[user_index] = users.back();
-            users[user_index]->user_index = user_index;
-            users.pop_back();
+            payload->detach(*this);
         }
     };
     struct Intake;
@@ -229,51 +218,8 @@ private:
         std::size_t operator()(const NativeKey &) const noexcept;
         std::size_t operator()(const NativeSourceKey &) const noexcept;
     };
-    // Stable unordered_map nodes also carry the recency links: no second
-    // allocation, key copy, or retained texture lease. Admit before eviction
-    // so an allocation failure cannot discard the current working set.
-    template<class Key,class Value> class MemoTable {
-        struct Node {
-            Value value{};
-            const Key *key{};
-            Node *older{}, *newer{};
-        };
-        std::unordered_map<Key,Node,NativeHash> entries_;
-        Node *oldest_{}, *newest_{};
-        void touch(Node &n) noexcept {
-            if (newest_==&n) return;
-            if (n.older) n.older->newer=n.newer;
-            else if (oldest_==&n) oldest_=n.newer;
-            if (n.newer) n.newer->older=n.older;
-            n.older=newest_; n.newer=nullptr;
-            if (newest_) newest_->newer=&n;
-            else oldest_=&n;
-            newest_=&n;
-        }
-    public:
-        MemoTable()=default;
-        MemoTable(const MemoTable &)=delete;
-        MemoTable &operator=(const MemoTable &)=delete;
-        void clear() noexcept { entries_.clear(); oldest_=newest_=nullptr; }
-        Value *find(const Key &key) {
-            const auto it=entries_.find(key);
-            if (it==entries_.end()) return nullptr;
-            touch(it->second);
-            return &it->second.value;
-        }
-        Value &get(const Key &key) {
-            auto [it,inserted]=entries_.try_emplace(key);
-            Node &n=it->second;
-            if (inserted) n.key=&it->first;
-            touch(n);
-            if (inserted && entries_.size()>2048) {
-                const auto old=entries_.find(*oldest_->key);
-                oldest_=oldest_->newer; oldest_->older=nullptr;
-                entries_.erase(old);
-            }
-            return n.value;
-        }
-    };
+    template<class Key,class Value> using MemoTable =
+        ps2::renderer::gpu::replacement::ResidentMemo<Key,Value,NativeHash,2048>;
     struct NativeMemo {
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
         std::string key, source_key;
@@ -306,8 +252,7 @@ private:
     PayloadIndex payloads_;
     // Recency belongs to the entire byte group. An access through any alias
     // refreshes every name. Permanently pinned startup groups never join.
-    Payload *oldest_{}, *newest_{};
-    void unlink(Payload &) noexcept;
+    ps2::renderer::gpu::replacement::ResidentOrder<Payload> residency_;
     void touch(Payload &) noexcept;
     std::uint64_t payload_revision_ = 0;
     std::unique_ptr<Worker> worker_;
@@ -340,8 +285,7 @@ private:
     std::shared_ptr<const Image> lookup_resolved(const OverrideSource &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
-    static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
-    static std::shared_ptr<Payload> create_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
+    static std::optional<std::size_t> eviction_cost(const Payload &, std::uint64_t used_through);
     static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
     std::optional<ps2::renderer::gpu::replacement::EvictionPlan> eviction_plan(
         std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
