@@ -75,7 +75,7 @@ def test_cursor_payload_or_producer_drift_refused(case, damage):
         fixture.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     error = case.call(success=False)['error']
     if damage == 'missing':
-        assert name in error
+        assert name in error.replace('\\', '/')
     else:
         assert 'cursor producer/canonical asset binding mismatch' in error
 

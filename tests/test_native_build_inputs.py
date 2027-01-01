@@ -83,7 +83,9 @@ def source_export(tmp_path, monkeypatch):
         # in the parent project, as the public checkout is structured.
         for label in ('runtime',):
             old = getattr(test, label)
-            shutil.rmtree(old / '.git')
+            # Keep the fixture's read-only Git objects out of the exported
+            # tree. Let TemporaryDirectory clean them up portably on Windows.
+            (old / '.git').rename(test.root / (label + '-git-metadata'))
             target = test.project / 'upstream' / label
             target.parent.mkdir(parents=True, exist_ok=True)
             # The complete fixture may already place repo-relative canonical
