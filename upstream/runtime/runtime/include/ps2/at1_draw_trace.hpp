@@ -42,6 +42,8 @@ struct Frame : std::enable_shared_from_this<Frame> {
     std::atomic<std::uint64_t> indirect_draws{}, indirect_visible{}, submissions{};
 
     explicit Frame(FrameId key_) : key(key_) {}
+    const FrameId &id() const { return key; }
+
     void bucket(unsigned flush,unsigned block,unsigned bucket,unsigned visible,
                 unsigned draws,unsigned first,const char *candidates) const {
         std::fprintf(stderr,
