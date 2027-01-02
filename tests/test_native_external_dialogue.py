@@ -53,6 +53,7 @@ class ExternalDialogueTests(unittest.TestCase):
         cls.sources = [PROJECT / p for p in (
             'native/at1_text_overlay.cpp', 'native/at1_text_overlay.hpp', 'native/at1_text_heap.hpp',
             'native/at1_text_flow.hpp',
+            'upstream/runtime/core/runtime/include/ps2/file_bytes.hpp',
             'upstream/runtime/core/runtime/include/ps2/text_flow.hpp', 'upstream/runtime/core/runtime/include/ps2/text_flow_ru.hpp',
             'upstream/runtime/core/runtime/include/ps2/utf8.hpp', 'upstream/runtime/core/runtime/include/ps2/font_raster.hpp',
             'upstream/runtime/core/runtime/include/ps2/font_gdi.hpp',

@@ -106,6 +106,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_GAME_DATA = {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']}
 EMBEDDED_ENTRY_SOURCES = (
+    'upstream/runtime/core/runtime/include/ps2/file_bytes.hpp',
     'upstream/runtime/core/runtime/include/ps2/atomic_file.hpp',
     'native/port_launcher.cpp', 'native/at1_program_image.hpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
     'native/at1_resource_selection.hpp', 'upstream/runtime/core/runtime/include/ps2/utf8.hpp', 'upstream/runtime/core/runtime/include/ps2/named_text.hpp',

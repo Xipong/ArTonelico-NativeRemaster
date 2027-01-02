@@ -30,7 +30,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <limits>
 #include <map>
 #include <optional>
@@ -1664,13 +1664,11 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     state.requested = !path.empty();
     if (path.empty()) return true;
     try {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        require(bool(f), "cannot open PS2_AT1_NATIVE_LABELS");
-        const auto n = f.tellg();
-        require(n >= 84 && n <= 512 * 1024, "native label package bounds");
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(n));
-        f.seekg(0); f.read(reinterpret_cast<char *>(bytes.data()), n);
-        require(bool(f), "truncated native labels");
+        std::vector<std::uint8_t> bytes;
+        const auto result = ps2::read_file_bytes(path, bytes, {84, 512 * 1024});
+        require(result != ps2::FileRead::open, "cannot open PS2_AT1_NATIVE_LABELS");
+        require(result != ps2::FileRead::bounds, "native label package bounds");
+        require(result == ps2::FileRead::ok, "truncated native labels");
         require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
         require(ps2::crc32(std::span(bytes).first(bytes.size() - 4)) ==
                 ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");

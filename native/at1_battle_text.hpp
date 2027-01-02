@@ -5,7 +5,7 @@
 #include <array>
 #include <exception>
 #include <filesystem>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -112,15 +112,11 @@ inline Table parse(std::string_view data) {
     return table;
 }
 inline Table load(const std::filesystem::path &path) {
-    constexpr std::streamoff max_bytes = 16 * 1024;
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) throw std::runtime_error("cannot open editable battle text");
-    const auto size = file.tellg();
-    if (size <= 0 || size > max_bytes) throw std::runtime_error("battle text size must be 1..16384 bytes");
-    std::string bytes(std::size_t(size), '\0');
-    file.seekg(0);
-    if (!file.read(bytes.data(), size) || file.peek() != std::char_traits<char>::eof())
-        throw std::runtime_error("battle text file changed during read");
+    std::string bytes;
+    const auto result = ps2::read_file_bytes(path, bytes, {1, 16 * 1024});
+    if (result == ps2::FileRead::open) throw std::runtime_error("cannot open editable battle text");
+    if (result == ps2::FileRead::bounds) throw std::runtime_error("battle text size must be 1..16384 bytes");
+    if (result != ps2::FileRead::ok) throw std::runtime_error("battle text file changed during read");
     return parse(bytes);
 }
 

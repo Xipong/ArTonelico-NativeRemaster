@@ -21,7 +21,7 @@
 #include <bitset>
 #include <charconv>
 #include <cstring>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <iterator>
 #include <limits>
 #include <map>
@@ -90,14 +90,12 @@ Hash unhex(const char *s) {
 }
 void require(bool yes,const char *s){if(!yes)throw std::runtime_error(s);}
 Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
-    std::ifstream f;
-#ifdef _WIN32
-    // Large sequential package reads should not refill 4 KiB at a time on UNC.
-    f.rdbuf()->pubsetbuf(nullptr, 256 * 1024);
-#endif
-    f.open(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open package/ELF");auto n=f.tellg();
-    require(n>=0 && std::uint64_t(n)<=bound,"package/ELF size bound");Bytes b{ };b.resize(std::size_t(n));f.seekg(0);
-    f.read(reinterpret_cast<char*>(b.data()),n);require(bool(f),"truncated package/ELF");return b;
+    Bytes bytes;
+    const auto result = ps2::read_file_bytes(p, bytes, {0, bound});
+    require(result != ps2::FileRead::open, "cannot open package/ELF");
+    require(result != ps2::FileRead::bounds, "package/ELF size bound");
+    require(result == ps2::FileRead::ok, "truncated package/ELF");
+    return bytes;
 }
 std::uint32_t word(std::span<const std::uint8_t> b,std::size_t p) {
     require(p<=b.size() && b.size()-p>=4,"truncated source word");
