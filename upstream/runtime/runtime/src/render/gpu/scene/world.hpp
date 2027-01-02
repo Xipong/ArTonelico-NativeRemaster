@@ -273,7 +273,9 @@ inline std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexce
     return setup[raster_word::sloped_depth] ? setup[23] : std::min(setup[raster_word::depth],setup[23]);
 }
 
-template<unsigned Ways,unsigned Sets> class DescriptorBindings;
+struct SceneBindingKey;
+template<unsigned Ways,unsigned Sets>
+using DescriptorBindings=DescriptorCache<SceneBindingKey,DecodedTexture,Ways,Sets>;
 using SceneBindings=DescriptorBindings<8,1>;
 struct WorldFloorClip;
 

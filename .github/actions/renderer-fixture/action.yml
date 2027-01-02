@@ -16,7 +16,7 @@ runs:
     - name: Resolve image-specific dependency identities
       id: keys
       env:
-        RENDERER_SOURCE: ${{ hashFiles('upstream/runtime/core/engine/vulkan/**', 'tools/build_vulkan.py', 'tools/build_workspace.py', '.github/scripts/ci_renderer_fixture.py', '.github/actions/renderer-fixture/action.yml') }}
+        RENDERER_SOURCE: ${{ hashFiles('upstream/runtime/core/engine/vulkan/**', 'upstream/runtime/core/tools/tkte_vulkan.py', 'tools/native_sources.py', 'tools/build_vulkan.py', 'tools/build_workspace.py', '.github/scripts/ci_renderer_fixture.py', '.github/actions/renderer-fixture/action.yml') }}
         VULKAN_RUNTIME: ${{ hashFiles('tools/ci_vulkan_runtime.py', '.github/actions/renderer-fixture/action.yml', '.github/actions/native-vulkan/action.yml') }}
       shell: bash
       run: |

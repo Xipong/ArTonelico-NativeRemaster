@@ -7,6 +7,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include "ps2/replay_cache.hpp"
 #include "ps2/state.hpp"
 #include "ps2/native_adx.hpp"
 #include "ps2/native_lossless_music.hpp"
@@ -14,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -56,28 +56,21 @@ constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u,
                                          13u, 15u, 45u, 78u, 111u, 113u, 114u, 116u, 117u, 118u, 119u};
 
 struct Clip {
-    std::uint32_t bank{}, ordinal{}, sample_rate{};
+    std::uint32_t sample_rate{};
     std::vector<std::uint8_t> encoded;
     std::vector<std::int16_t> pcm;
     std::size_t footprint() const { return encoded.capacity() + pcm.capacity() * sizeof(std::int16_t); }
 };
-using ClipList = std::list<std::shared_ptr<const Clip>>;
+using ClipCache = audio::ReplayCache<Clip, 256>;
 constexpr std::size_t replay_budget = 8u << 20;
 
 struct Member {
     std::uint32_t offset{}, bytes{};
-    ClipList::iterator cached{};
-    std::uint32_t epoch{};
-    std::uint8_t uses{};
-    bool resident{};
-
-    unsigned recent_uses(std::uint32_t now) const {
-        return unsigned(uses) >> std::min(8u, now - epoch);
-    }
 };
 struct Bank {
     disc::NativeFile file;
     std::vector<Member> members;
+    std::size_t replay_base{};
 };
 
 // Each lane owns its worker(s) and a replaceable request per guest slot.
@@ -89,7 +82,6 @@ ReplaceableLoader<Load, slot_count, slot_count, true> voice_loader;
 struct WarmMember : audio::source_work::WarmPrefix<disc::NativeFile, stream_window> {
     WarmMember() : WarmPrefix(voice_loader.mutex, voice_loader.changed) {}
     std::uint32_t bank{}, member{};
-    // Only the adapter's immutable clip cache and decode admission remain.
     bool decoding{}; // voice_loader.mutex
     std::weak_ptr<const Clip> prefetched_clip; // voice_loader.mutex
 };
@@ -127,7 +119,8 @@ Bank open_bank(unsigned bank) {
 
 struct Load {
     std::shared_ptr<WarmMember> member;
-    std::shared_ptr<const Clip> previous, clip;
+    ClipCache::Candidate previous;
+    std::shared_ptr<const Clip> clip;
     std::atomic<bool> ready{false};
 
     bool runnable() const {
@@ -172,15 +165,11 @@ private:
                                     storage.size() - encoded.size());
                 encoded = storage;
             }
-            if (previous && std::ranges::equal(encoded, previous->encoded)) {
-                clip = std::move(previous);
-                return;
-            }
+            clip = previous.match(encoded);
+            if (clip) return;
             auto result = std::make_shared<Clip>();
             result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
             if (!result->sample_rate) return;
-            result->bank = member->bank;
-            result->ordinal = member->member;
             if (encoded.size() + result->footprint() <= replay_budget)
                 result->encoded = storage.empty() ? member->prefix : std::move(storage);
             clip = std::move(result);
@@ -377,73 +366,12 @@ private:
 };
 MusicLoader music_loader;
 std::array<Bank, archives.size()> banks;
-// Only the emulated playback owner changes LRU membership. A worker gets
-// an immutable lease and validates the newly read AFS bytes before reuse.
-class ReplayCache {
-public:
-    void reset() {
-        for (auto &clip : resident_) clip.reset();
-        spare_.splice(spare_.end(), resident_);
-        bytes_ = 0;
-        publications_ = 0;
-    }
+ClipCache replay_cache(replay_budget);
 
-    void initialize() {
-        // Reserve all list nodes before starting playback. Tiny cues cannot
-        // grow metadata without bound, and the mixer never allocates an LRU node.
-        constexpr std::size_t max_entries = 256;
-        spare_.resize(max_entries);
-    }
+std::size_t replay_key(const Slot &slot) {
+    return banks[slot.bank - 1].replay_base + slot.member;
+}
 
-    void remember(const std::shared_ptr<const Clip> &clip) {
-        auto &member = banks[clip->bank - 1].members[clip->ordinal];
-        const auto epoch = publications_++ / 512;
-        const auto previous_uses = member.recent_uses(epoch);
-        member.uses = static_cast<std::uint8_t>(std::min(255u, previous_uses + 1));
-        member.epoch = epoch;
-        if (member.resident) {
-            if (*member.cached == clip) {
-                resident_.splice(resident_.begin(), resident_, member.cached);
-                return;
-            }
-            discard(member.cached);
-        }
-        const auto weight = clip->footprint();
-        if (clip->encoded.empty() || weight > replay_budget) return;
-        // Sequential scans larger than the cache otherwise evict every clip
-        // just before its next playback. Admit on pressure only when previous
-        // demand exceeds that of each entry which the new clip would replace.
-        auto occupied = bytes_;
-        auto oldest = resident_.end();
-        while (occupied > replay_budget - weight || (spare_.empty() && oldest == resident_.end())) {
-            const auto &victim = *--oldest;
-            if (banks[victim->bank - 1].members[victim->ordinal].recent_uses(epoch) >= previous_uses)
-                return;
-            occupied -= victim->footprint();
-        }
-        while (bytes_ > occupied) discard(std::prev(resident_.end()));
-        const auto node = spare_.begin();
-        *node = clip;
-        resident_.splice(resident_.begin(), spare_, node);
-        member.cached = node;
-        member.resident = true;
-        bytes_ += weight;
-    }
-
-private:
-    void discard(ClipList::iterator node) {
-        const auto &clip = *node;
-        banks[clip->bank - 1].members[clip->ordinal].resident = false;
-        bytes_ -= clip->footprint();
-        node->reset();
-        spare_.splice(spare_.begin(), resident_, node);
-    }
-
-    ClipList resident_, spare_;
-    std::size_t bytes_{};
-    std::uint32_t publications_{};
-};
-ReplayCache replay_cache;
 std::array<Slot, slot_count> slots;
 std::array<MusicSlot, slot_count> music;
 std::shared_ptr<WarmMember> warm;
@@ -499,8 +427,7 @@ void fetch(unsigned index) {
     }
     slot.request = std::make_shared<Load>();
     slot.request->member = std::move(member);
-    const auto &range = banks[slot.bank - 1].members[slot.member];
-    if (range.resident) slot.request->previous = *range.cached;
+    slot.request->previous = replay_cache.candidate(replay_key(slot));
     voice_loader.set(index, slot.request);
 }
 
@@ -517,7 +444,7 @@ bool ready(Slot &slot) {
         silence(slot);
         return false;
     }
-    replay_cache.remember(slot.clip);
+    replay_cache.remember(replay_key(slot), slot.clip);
     slot.request.reset();
     slot.phase = Phase::playing;
     return true;
@@ -613,15 +540,18 @@ void reset() {
 void initialize() {
     reset();
     mount = disc::mount_revision();
+    std::size_t keys = 0;
     for (unsigned bank = 0; bank < banks.size(); ++bank) {
         try {
             banks[bank] = open_bank(bank);
+            banks[bank].replay_base = keys;
+            keys += banks[bank].members.size();
         } catch (const std::exception &) {
             // A missing archive leaves its cues unavailable. No guest reads
             // or duplicate playback are admitted after taking this route.
         }
     }
-    replay_cache.initialize();
+    replay_cache.reset(keys);
     voice_loader.start();
     prefix_loader.start();
     music_loader.start();
