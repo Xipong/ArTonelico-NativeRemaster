@@ -15,7 +15,7 @@ test_hse_field_and_battle_motion = NativeProgram(
     ('tests/rendering/geometry/hse_motion_cpu.cpp',),
     includes=ANIMATION.includes, flags=ANIMATION.flags,
     compiler=ANIMATION.compiler, compiler_env=ANIMATION.compiler_env,
-).test(environment={'AT1_ACCENTED_ANIMATION': '1'}, expect=('PASS HSE field and battle motion',))
+).test(expect=('PASS HSE field and battle motion',))
 
 
 def test_authored_animation_at_arbitrary_output_rates(tmp_path):

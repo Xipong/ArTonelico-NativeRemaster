@@ -763,7 +763,8 @@ struct PoseMotion {
 
     void update(unsigned sprite,unsigned ordinal,const at1_actor_projection::SourcePart &part,std::int64_t now) {
         using namespace at1_hse_timeline;
-        if(!visual_state::animation_transitions_enabled())return;
+        // Publish once. Only the display sampler may apply the transition;
+        // there is no active sampler while the EE records the pose.
         const Cursor current{ld32(sprite+8),ld32(sprite+124),ld32(sprite+48),ld32(sprite+148),ld16(sprite+132)};
         const auto elapsed=int(std::int16_t(ld16(sprite+128)));
         const bool same=current==cursor && elapsed>=age;
@@ -821,6 +822,11 @@ struct PartGeometry {
 struct Part {
     PartGeometry geometry;
     std::shared_ptr<const scene_source::WorldDraw> placement;
+
+    bool same_chart(unsigned tint,const std::shared_ptr<const scene_source::BattleShift> &motion) const {
+        // Even a stationary layer must switch with the moving silhouette.
+        return placement && placement->tint==tint && placement->battle_shift==motion;
+    }
 };
 struct Actor {
     unsigned address{};
@@ -959,8 +965,9 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto &prior=record.placement;
     const bool unchanged=prior && record.geometry==geometry;
     slot.motion.update(sprite,ordinal,*source,scene_source::source_time_ns(ps2::now(),kEeClock));
-    if(!unchanged || prior->battle_shift!=slot.motion.shift || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
-       std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
+    const bool same_cel=unchanged && record.same_chart(tint,slot.motion.shift);
+    if(!same_cel || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
+       std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) ||
        prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
         scene_source::WorldDraw placement;
         placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
@@ -970,7 +977,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
         // tint. Publish them together at the HSE seal, including the first
         // appearance after an omitted part. A palette-only change keeps
         // this local chart and has its own material event.
-        placement.actor_local_revision=unchanged && prior->tint==tint ?
+        placement.actor_local_revision=same_cel ?
             prior->actor_local_revision : at1_geometry::world_resources.next_revision();
         placement.source.version=scene_source::qmap_version;
         placement.source.kind=scene_source::actor_sprite;

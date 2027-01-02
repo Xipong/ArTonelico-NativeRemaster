@@ -94,6 +94,11 @@ int main() try {
     st16(sprite+126,1);st16(sprite+128,0);
     pose.update(sprite,0,b->front(),28*tick);
     check(pose.shift && pose.shift->incoming==tail && start->outgoing==lead,"redraw broke registration");
+    auto still=std::make_shared<scene_source::WorldDraw>();
+    still->battle_shift=start;
+    scene::Part layer{{},still};
+    check(layer.same_chart(still->tint,start) && !layer.same_chart(still->tint,pose.shift) &&
+          !layer.same_chart(still->tint,{}),"a stationary layer kept the wrong motion interval");
     check(pose.shift->offset(2*tick,tick)==Motion::Shift{},"motion leaked into the next hold");
     for(unsigned flag:{at1_hse_timeline::paused,at1_hse_timeline::reverse,at1_hse_timeline::finished}) {
         st32(sprite+148,flag);
