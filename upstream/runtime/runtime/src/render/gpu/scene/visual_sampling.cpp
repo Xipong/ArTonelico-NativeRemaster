@@ -45,8 +45,8 @@ void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &
 }
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
-thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
-thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_samplers;
+thread_local IdleWorkspaces<OwnedScene::Execution::Storage,2> sample_storage;
+thread_local IdleWorkspaces<visual_state::SceneSampler,2> sample_samplers;
 
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
@@ -100,29 +100,20 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
 }
 
 OwnedScene::Execution::Storage &OwnedScene::Execution::workspace() const {
-    if(!storage) {
-        for(auto &available:sample_storage)if(available) {
-            storage=std::move(available);break;
-        }
-        if(!storage)storage=std::make_unique<Storage>();
-    }
+    if(!storage)storage=sample_storage.acquire();
     return *storage;
 }
 
 OwnedScene::Execution::~Execution() {
     if(local_sampler) {
         local_sampler->cameras.reset();
-        for(auto &available:sample_samplers)if(!available) {
-            available=std::move(local_sampler);break;
-        }
+        sample_samplers.release(std::move(local_sampler));
     }
     if(!storage)return;
     storage->clear(); // release every sampled palette and borrowed pointer
     constexpr std::size_t capacity_limit=8u<<20;
     if(storage->capacity_bytes()>capacity_limit)return;
-    for(auto &available:sample_storage)if(!available) {
-        available=std::move(storage);break;
-    }
+    sample_storage.release(std::move(storage));
 }
 
 OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool source)
@@ -130,10 +121,7 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     if(!physical && (!authored_samples || !visual_state::smooth_animation_transitions()))
         sampler=visual_state::active_scene_sampler;
     if(!sampler) {
-        for(auto &available:sample_samplers)if(available) {
-            local_sampler=std::move(available);break;
-        }
-        if(!local_sampler)local_sampler=std::make_unique<visual_state::SceneSampler>();
+        local_sampler=sample_samplers.acquire();
         sampler=local_sampler.get();
         // Reuse storage/readers only. Every physical or standalone output
         // starts a fresh observation, including at the same game time.
@@ -512,7 +500,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 void reset_physical_prefix() noexcept {
     physical_prefix.reset();visual_model_prefix.reset();
     // Recycled readers must not pin authors across a source epoch reset.
-    for(auto &sampler:sample_samplers)if(sampler)sampler->reset();
+    sample_samplers.for_each([](auto &sampler){sampler.reset();});
 }
 
 scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,const TargetPaint &paint,

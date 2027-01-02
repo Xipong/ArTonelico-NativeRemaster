@@ -17,9 +17,6 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         bool transient,bool ordered,std::size_t split=std::numeric_limits<std::size_t>::max());
 }
 
-// Initializing a retained destination is always work in the caller's
-// encoder, never an implicit queue write from mapped GPU memory.
-OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::byte> data,At1VkBufferUsage usage);
 
 inline constexpr std::int64_t visual_history_ns=2*visual_state::tick_ns;
 

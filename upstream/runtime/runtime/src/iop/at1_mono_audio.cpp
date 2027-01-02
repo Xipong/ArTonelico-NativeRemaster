@@ -2,7 +2,8 @@
 #include "at1_audio_contract.hpp"
 #include "at1_installed_stream.hpp"
 #include "ps2/audio_mix.hpp"
-#include "ps2/audio_source_work.hpp"
+#include "ps2/afs.hpp"
+#include "ps2/audio_clip_work.hpp"
 #include "ps2/native_stereo_stream.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
@@ -55,129 +56,26 @@ constexpr std::size_t stream_frames = 4096;
 constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
                                          13u, 15u, 45u, 78u, 111u, 113u, 114u, 116u, 117u, 118u, 119u};
 
-struct Clip {
-    std::uint32_t sample_rate{};
-    std::vector<std::uint8_t> encoded;
-    std::vector<std::int16_t> pcm;
-    std::size_t footprint() const { return encoded.capacity() + pcm.capacity() * sizeof(std::int16_t); }
-};
+using Clip = audio::source_work::MonoClip;
 using ClipCache = audio::ReplayCache<Clip, 256>;
 constexpr std::size_t replay_budget = 8u << 20;
 
-struct Member {
-    std::uint32_t offset{}, bytes{};
-};
+using Archive = afs::Archive<disc::NativeFile>;
 struct Bank {
-    disc::NativeFile file;
-    std::vector<Member> members;
+    Archive archive;
     std::size_t replay_base{};
+};
+
+struct WarmMember : audio::source_work::ClipPrefix<disc::NativeFile, stream_window> {
+    using ClipPrefix::ClipPrefix;
+    std::uint32_t bank{}, member{};
 };
 
 // Each lane owns its worker(s) and a replaceable request per guest slot.
 // Prefix I/O, mono readers and each stereo slot have independent workers.
-struct Load;
+using Load = audio::source_work::MonoLoad<WarmMember, ClipCache::Candidate, iop::native_adx::decode_mono, replay_budget>;
 using audio::source_work::ReplaceableLoader;
 ReplaceableLoader<Load, slot_count, slot_count, true> voice_loader;
-
-struct WarmMember : audio::source_work::WarmPrefix<disc::NativeFile, stream_window> {
-    WarmMember() : WarmPrefix(voice_loader.mutex, voice_loader.changed) {}
-    std::uint32_t bank{}, member{};
-    bool decoding{}; // voice_loader.mutex
-    std::weak_ptr<const Clip> prefetched_clip; // voice_loader.mutex
-};
-
-std::uint32_t le32(const std::uint8_t *p) {
-    return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
-           std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
-}
-
-Bank open_bank(unsigned bank) {
-    auto file = disc::open_native_file(archives[bank]);
-    const auto count = member_counts[bank];
-    if (!file.read || file.size < 8 + count * 8) return {};
-    std::vector<std::uint8_t> header(8 + count * 8);
-    file.read(0, header.data(), header.size());
-    if (header[0] != 'A' || header[1] != 'F' || header[2] != 'S' ||
-        header[3] || le32(header.data() + 4) != count)
-        return {};
-
-    Bank result{std::move(file), {}};
-    result.members.reserve(count);
-    std::uint64_t end = header.size();
-    for (unsigned index = 0; index < count; ++index) {
-        const auto *p = header.data() + 8 + index * 8;
-        const Member member{le32(p), le32(p + 4)};
-        if (member.offset < end || (member.offset & 2047u) ||
-            member.offset > result.file.size || member.bytes > result.file.size - member.offset ||
-            member.bytes < 40 || member.bytes > member_limit)
-            return {};
-        end = std::uint64_t(member.offset) + member.bytes;
-        result.members.push_back(member);
-    }
-    return result;
-}
-
-struct Load {
-    std::shared_ptr<WarmMember> member;
-    ClipCache::Candidate previous;
-    std::shared_ptr<const Clip> clip;
-    std::atomic<bool> ready{false};
-
-    bool runnable() const {
-        return member->prefix_state != WarmMember::Prefix::reading && !member->decoding;
-    }
-
-    std::shared_ptr<WarmMember> claim_prefix() {
-        if (!member->primed) return {};
-        if (member->claim_prefix()) return member;
-        if (member->prefix.size() == member->source.size) {
-            clip = member->prefetched_clip.lock();
-            member->decoding = !clip;
-        }
-        return {};
-    }
-
-    void read() noexcept {
-        if (!clip) {
-            decode();
-            if (member->primed && member->prefix.size() == member->source.size) {
-                {
-                    std::lock_guard lock(voice_loader.mutex);
-                    member->decoding = false;
-                    member->prefetched_clip = clip;
-                }
-                voice_loader.changed.notify_all();
-            }
-        }
-        ready.store(true, std::memory_order_release);
-        ready.notify_all();
-    }
-
-private:
-    void decode() noexcept {
-        try {
-            std::vector<std::uint8_t> storage;
-            std::span<const std::uint8_t> encoded = member->prefix;
-            if (encoded.size() != member->source.size) {
-                storage.resize(member->source.size);
-                std::copy(encoded.begin(), encoded.end(), storage.begin());
-                member->source.read(encoded.size(), storage.data() + encoded.size(),
-                                    storage.size() - encoded.size());
-                encoded = storage;
-            }
-            clip = previous.match(encoded);
-            if (clip) return;
-            auto result = std::make_shared<Clip>();
-            result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
-            if (!result->sample_rate) return;
-            if (encoded.size() + result->footprint() <= replay_budget)
-                result->encoded = storage.empty() ? member->prefix : std::move(storage);
-            clip = std::move(result);
-        } catch (const std::exception &) {
-            clip.reset();
-        }
-    }
-};
 
 using iop::native_music::LosslessMusicCatalog;
 using audio::stream::MusicSource;
@@ -191,46 +89,8 @@ std::mutex music_catalog_mutex;
 // compressed starts, not a second PCM queue: three 4 KiB pages cover the
 // largest retail header (2096) and both normal chunks (256 × 36 bytes).
 // Never let this speculative scan occupy a demand lane or wait for it.
-struct MusicStarts {
-    static constexpr std::size_t extent = 6 * disc::kSector;
-    static_assert(extent <= stream_window);
-    struct Entry {
-        std::atomic<bool> ready{};
-        std::uint64_t size{};
-        std::vector<std::uint8_t> bytes;
-    };
-    std::array<Entry, at1::installed_stream::member_count> entries;
-    std::uint64_t mount{};
-    disc::StreamBank bank;
-    std::shared_ptr<const LosslessMusicCatalog> replacements;
-    std::atomic<bool> canceled{};
-
-    void read() noexcept {
-        auto open = std::exchange(bank, {}); // release the installation after the scan
-        const auto pack = std::move(replacements);
-        for (unsigned index = 0; index < entries.size() && !canceled.load(); ++index) {
-            try {
-                if (pack && pack->describe({0, index})) continue;
-                auto source = open(index);
-                if (!source.read || source.mount != mount || !source.size) continue;
-                auto &entry = entries[index];
-                entry.size = source.size;
-                entry.bytes.resize(std::min<std::uint64_t>(source.size, extent));
-                source.read(0, entry.bytes.data(), entry.bytes.size());
-                entry.ready.store(true, std::memory_order_release);
-            } catch (const std::exception &) {
-                // Optional miss. A real request still owns its full read.
-            }
-        }
-    }
-
-    std::span<const std::uint8_t> find(const WarmMember &member) const {
-        const auto &entry = entries[member.member];
-        if (mount != member.source.mount || !entry.ready.load(std::memory_order_acquire) ||
-            entry.size != member.source.size) return {};
-        return entry.bytes;
-    }
-};
+static_assert(6 * disc::kSector <= stream_window);
+using MusicStarts = audio::source_work::PrefixScan<disc::NativeFile, at1::installed_stream::member_count, 6 * disc::kSector>;
 
 ReplaceableLoader<MusicStarts, 1> starts_loader;
 std::shared_ptr<MusicStarts> music_starts;
@@ -244,10 +104,11 @@ void prepare_music_starts(std::uint64_t mount) {
     auto bank = disc::prepare_stream_bank();
     if (!bank) return;
     starts_loader.start();
-    music_starts = std::make_shared<MusicStarts>();
-    music_starts->mount = mount;
-    music_starts->bank = std::move(bank);
-    music_starts->replacements = iop::native_music::game_lossless_source();
+    music_starts = std::make_shared<MusicStarts>(mount,
+        [bank = std::move(bank), pack = iop::native_music::game_lossless_source()](std::uint32_t index) {
+            if (pack && pack->describe({0, index})) return disc::NativeFile{};
+            return bank(index);
+        });
     starts_loader.set(0, music_starts);
 }
 
@@ -265,7 +126,7 @@ struct MusicInput {
                    !member->prefix.empty();
         }
         if (!music_starts) return false;
-        const auto bytes = music_starts->find(*member);
+        const auto bytes = music_starts->find(member->member, member->source);
         if (bytes.empty()) return false;
         std::copy(bytes.begin(), bytes.end(), page.begin());
         size = bytes.size();
@@ -385,18 +246,10 @@ std::shared_ptr<WarmMember> open_member(unsigned bank, unsigned member) {
     if (!bank) {
         source = disc::open_native_stream_member(member);
     } else if (bank <= banks.size()) {
-        const auto &archive = banks[bank - 1];
-        if (member >= archive.members.size()) return {};
-        const auto &range = archive.members[member];
-        source = {archive.file.mount, range.bytes, [file = archive.file, start = range.offset, bytes = range.bytes]
-                 (std::uint64_t offset, void *out, std::size_t count) {
-            if (offset > bytes || count > bytes - offset)
-                throw std::runtime_error("AFS member read outside its extent");
-            file.read(start + offset, out, count);
-        }};
+        source = banks[bank - 1].archive.member(member);
     }
     if (!source.read || source.mount != mount) return {};
-    auto result = std::make_shared<WarmMember>();
+    auto result = std::make_shared<WarmMember>(voice_loader.mutex, voice_loader.changed);
     result->bank = bank;
     result->member = member;
     result->source = std::move(source);
@@ -425,9 +278,8 @@ void fetch(unsigned index) {
         slot.clip = member->prefetched_clip.lock();
         if (slot.clip) return;
     }
-    slot.request = std::make_shared<Load>();
-    slot.request->member = std::move(member);
-    slot.request->previous = replay_cache.candidate(replay_key(slot));
+    slot.request = std::make_shared<Load>(voice_loader.mutex, voice_loader.changed, std::move(member),
+                                          replay_cache.candidate(replay_key(slot)));
     voice_loader.set(index, slot.request);
 }
 
@@ -543,9 +395,10 @@ void initialize() {
     std::size_t keys = 0;
     for (unsigned bank = 0; bank < banks.size(); ++bank) {
         try {
-            banks[bank] = open_bank(bank);
+            banks[bank].archive = Archive::open(disc::open_native_file(archives[bank]),
+                {member_counts[bank], disc::kSector, 40, member_limit});
             banks[bank].replay_base = keys;
-            keys += banks[bank].members.size();
+            keys += banks[bank].archive.size();
         } catch (const std::exception &) {
             // A missing archive leaves its cues unavailable. No guest reads
             // or duplicate playback are admitted after taking this route.
@@ -583,7 +436,7 @@ bool start(Cpu &cpu) {
         }
         return returned(cpu);
     }
-    if (bank > banks.size() || member >= banks[bank - 1].members.size())
+    if (bank > banks.size() || member >= banks[bank - 1].archive.size())
         return returned(cpu);
 
     // The title hard-wires two archive-0 handles and two mono handles. The
@@ -738,7 +591,7 @@ void source_state(state::Stream &s) {
         // Validate every serialized lane before scheduling I/O. Run the
         // active source jobs together; queued voices aren't admission fences.
         for (const auto &slot : slots)
-            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].members.size())
+            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].archive.size())
                 throw std::runtime_error("invalid active ADX member");
         for (unsigned index = 0; index < slots.size(); ++index) {
             if (slots[index].phase != Phase::playing) continue;

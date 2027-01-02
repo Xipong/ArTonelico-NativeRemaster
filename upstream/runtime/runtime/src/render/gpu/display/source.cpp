@@ -1,4 +1,5 @@
 #include "source.hpp"
+#include "scene_buffers.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -222,12 +223,7 @@ void flush_all() {
 
 bool ensure_capacity() {
     const auto grow=[](At1VkBuffer &buffer,std::uint64_t &size,std::uint64_t bytes,At1VkBufferUsage usage) {
-        if (bytes<=size) return false;
-        const auto capacity=std::max(size*2,bytes);
-        const auto next=make_buffer(capacity,usage|At1VkBufferUsage_TransferDst);
-        if (const auto previous=std::exchange(buffer,next)) at1VkBufferRelease(previous);
-        size=capacity;
-        return true;
+        return grow_scene_buffer(buffer,size,bytes,usage|At1VkBufferUsage_TransferDst,0,make_buffer);
     };
     constexpr std::uint64_t block=4u<<20;
     const auto words=g_arena.size()+g_caption_arena.pending_words();

@@ -165,10 +165,7 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 }
 
 At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) {
-    At1VkBufferDescriptor d = At1VkBufferDescriptor{};
-    d.size = std::max<std::uint64_t>(size, 16);
-    d.usage = usage;
-    return at1VkDeviceCreateBuffer(c.device, &d);
+    return scene_buffer(c.device,std::max<std::uint64_t>(size,16),usage);
 }
 
 static At1VkBlendFactor factor_of(std::uint32_t f) {

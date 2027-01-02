@@ -201,6 +201,7 @@ void stop_presentation() {
     drain_surface();
     collect_surface_replacement();
     post::drain();
+    post::g_state.reset(); // join any final notification before unbinding its target
     surface_worker.reset();
     visual_uploads.reset();
     post::render_wake=nullptr;
@@ -319,8 +320,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
     auto reservation=output.reserve_frame(visual::completed(),make_blit_group,[] {
-        const auto submitted=post::try_idle() ? g_live_submissions.last :
-            post::g_state->previous_fence.load(std::memory_order_acquire);
+        const auto submitted=post::published_fence();
         const auto complete=at1VkDeviceObserveCompletedPrefix(g_device,submitted);
         require_live_device();
         return visual::Fence{g_live_submissions.epoch,complete};

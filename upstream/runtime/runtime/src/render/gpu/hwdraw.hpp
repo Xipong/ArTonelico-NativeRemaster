@@ -24,6 +24,7 @@
 #include "ps2/native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 #include "native_rgb_binding.hpp"
+#include "scene_images.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -298,14 +299,6 @@ struct SceneSurfaceRead {
     bool export_depth(At1VkEncoder) const;
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
-// Completed checkpoint bytes, owned by the exact color generation or shared
-// depth allocation. The storage may be mapped readback memory. These leases
-// never retain the source texture or acquire permission to write it.
-struct SceneCheckpointPlane {
-    std::shared_ptr<const void> storage;
-    std::span<const std::uint32_t> pixels;
-    explicit operator bool() const noexcept {return storage && !pixels.empty();}
-};
 struct SceneCheckpointPlanes {
     std::array<SceneCheckpointPlane,3> planes;
     bool exact_float{},raster_depth{};

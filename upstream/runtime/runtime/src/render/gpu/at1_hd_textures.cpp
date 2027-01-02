@@ -138,7 +138,7 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     paths_.clear(); counts_={}; compatible_keys_.reset(); source_keys_=false;
     // Publish the complete index only. A bad higher-priority root must never
     // leave a lower-priority language/artwork active after configure fails.
-    std::unordered_map<std::string,OverrideSource> combined;
+    decltype(paths_) combined;
     Counts counts;
     decltype(compatible_keys_) compatible_keys;
     bool source_keys=false;
@@ -200,76 +200,50 @@ std::vector<const OverrideSource *> OverrideResolver::localization_sources() con
     return result;
 }
 
-struct Consumer::Intake : stream::DdsResult<Image> {
-    std::uint64_t digest{};
-
-    template<class Admit>
-    static Intake read(const OverrideSource &source, const Admit &admit) {
-        return read_with(source, [&](dds::File &input) {
-            return admit(input.layout().bytes) ? stream::read_blocks(input) : BlockPayload{};
-        });
-    }
-    // A full cache can still admit another name for resident bytes. Compare
-    // same-size candidates in one bounded read, without allocating a second
-    // base level or guessing identity from the filename/header. The file
-    // reader has already validated the complete DDS extent, including mips.
-    static BlockPayload share_blocks(dds::File &input, const PayloadIndex &payloads) {
-        return stream::match_resident_blocks(input,payloads);
-    }
-    template<class Load>
-    static Intake read_with(const OverrideSource &source, const Load &load, bool bank_batch=false) {
-        auto result=stream::read_dds<Intake>(source.path,[&](dds::File &input,std::size_t &bytes) {
-            const auto &layout=input.layout();
-            bytes=layout.bytes;
-            auto blocks=load(input);
-            if (blocks.empty()) return std::shared_ptr<Image>{};
-            auto image = std::make_shared<Image>();
-            image->key = source.key;
-            image->width = layout.width;
-            image->height = layout.height;
-            image->format = layout.format;
-            image->blocks = std::move(blocks);
-            image->source = source;
-            image->art_profile = read_art_profile(source, *image);
-            return image;
-        },source.bank,source.offset,source.bytes,source.bank_bytes,bank_batch);
-        // Hash on the intake thread. Exact byte equality still decides sharing.
-        if (result.image) result.digest=XXH3_64bits(result.image->blocks.data(),result.bytes);
-        return result;
-    }
-};
-
-void Consumer::touch(Payload &payload) noexcept {
-    if (payload.startup_resident) return;
-    payload.used=++clock_;
-    residency_.touch(payload);
+void Consumer::describe(Image &image,const OverrideSource &source) {
+    image.key=source.key;
+    image.source=source;
+    image.art_profile=read_art_profile(source,image);
 }
-void Consumer::attach_payload(Cached &entry, std::shared_ptr<Payload> payload, std::shared_ptr<Image> image) {
-    // Callers reserve membership before any eviction or byte accounting.
-    payload->attach(entry);
-    image->blocks=payload->blocks;
-    entry.payload=std::move(payload);
-    entry.image=std::move(image);
+void Consumer::report_load(const OverrideSource &source,Budget::Notice notice,
+                           const stream::BudgetStats &stats) noexcept {
+    using stream::LoadEvent;
+    switch (notice.event) {
+    case LoadEvent::loaded:
+        if (stats.load<=16)
+            std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),
+                         notice.image->width,notice.image->height,dds::format_info(notice.image->format).name,
+                         override_layer_name(source.layer));
+        break;
+    case LoadEvent::over_budget:
+        if (stats.over_budget<=8)
+            std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",
+                         source.key.c_str(),notice.bytes,notice.budget);
+        break;
+    case LoadEvent::io:
+    case LoadEvent::invalid:
+        const bool retry=notice.event==LoadEvent::io;
+        if ((retry ? stats.io_errors : stats.bad_dds)<=8)
+            std::fprintf(stderr,"[native-hd] %s key=%s layer=%s: %s\n",retry ? "retry" : "reject",
+                         source.key.c_str(),override_layer_name(source.layer),notice.message);
+        break;
+    }
 }
 
 Consumer::Consumer() : Consumer(default_budget, 96u << 20) {}
 Consumer::Consumer(std::size_t budget, std::size_t locale_cap)
-    : budget_(budget), locale_cap_(std::min<std::size_t>(locale_cap, 96u << 20)) {}
+    : locale_cap_(std::min<std::size_t>(locale_cap, 96u << 20)),
+      cache_(budget,{stream::Pinned::skip,stream::Arrivals::completed_frame,stream::PressureRetry::when_reclaimable},
+             report_load) {}
 Consumer::~Consumer() = default;
 
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
-    worker_.reset();
-    residency_.reset();
+    cache_.clear();
     enabled_=false;
     ++generation_;
-    cache_.clear();
-    payloads_.clear();
     overrides_={};
-    ++payload_revision_;
-    selected_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
-    previous_frame_clock_=frame_clock_=clock_;
-    frame_requested_=false;
+    selected_overrides_={}; native_memo_.clear();
     source_override_shapes_.reset();
     overrides_.configure(root,locale_root,native_fixes_root);
     refresh_source_override_shapes();
@@ -278,13 +252,13 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
     const auto &n=overrides_.counts();
     if (n.user_hd && user_hd_loading == UserHdLoading::background) {
         try {
-            worker_ = std::make_unique<Worker>(budget_);
+            cache_.start_reader();
         } catch (const std::exception &e) {
             std::fprintf(stderr, "[native-hd] could not start texture reader: %s\n", e.what());
         }
     }
     std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (index only)\n",
-                 overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
+                 overrides_.indexed(),n.user_hd,n.localization,n.native_fix,cache_.budget());
 }
 
 void Consumer::prepare_localization() {
@@ -292,7 +266,7 @@ void Consumer::prepare_localization() {
     // The optional HD queue may arrive later; translated UI must not do so.
     const auto count = overrides_.counts().localization;
     if (!count || !cache_.empty()) return;
-    const auto shared = std::min<std::size_t>(budget_/2, 32u << 20);
+    const auto shared = std::min<std::size_t>(cache_.budget()/2, 32u << 20);
     const auto sources=overrides_.localization_sources();
     const bool installed=!sources.empty() && bool(sources.front()->bank);
     // A selected installation is complete before the first draw. Its export
@@ -304,85 +278,29 @@ void Consumer::prepare_localization() {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
-    decltype(cache_) staged;
-    PayloadIndex payloads;
-    std::size_t bytes = 0;
-    std::uint64_t reads = 0;
+    const auto before=stats().dds_read_bytes;
     const auto check_bank=[&] {
         if (installed && sources.front()->bank->extent()!=sources.front()->bank_bytes)
             throw std::runtime_error("installed texture bank extent changed during startup");
     };
-    check_bank();
     try {
-        for (const auto *source : sources) {
-            auto intake = Intake::read_with(*source, [&](dds::File &input) -> BlockPayload {
-                const auto n = input.layout().bytes;
-                return n<=cap-bytes ? stream::read_blocks(input) : Intake::share_blocks(input,payloads);
-            }, installed);
-            reads += intake.read_bytes;
-            if (installed && intake.error) std::rethrow_exception(intake.error);
-            if (installed && !intake.image) throw std::runtime_error("installed texture working set exceeds its declared extent");
-            if (intake.error || !intake.image) {
-                // Do not let a partly warmed pack (or a failed speculative
-                // read) change precedence/corruption semantics in gameplay.
-                stats_.dds_read_bytes += reads;
-                std::fprintf(stderr,"[native-hd-locale] startup set refused at %s; using demand intake\n",source->key.c_str());
-                return;
-            }
-            auto &cached=staged.try_emplace(source).first->second;
-            cached.source=source;
-            const auto &blocks=intake.image->blocks;
-            auto payload=payloads.match(blocks,intake.digest);
-            if (!payload) {
-                payload=payloads.create(blocks,intake.digest);
-                payload->startup_resident=true;
-                bytes+=intake.bytes;
-            } else payload->reserve_user();
-            attach_payload(cached,std::move(payload),std::move(intake.image));
+        if (const auto *failed=cache_.prepare(sources,cap,shared,installed,check_bank)) {
+            if (installed) throw std::runtime_error("installed texture working set exceeds its declared extent");
+            std::fprintf(stderr,"[native-hd-locale] startup set refused at %s; using demand intake\n",failed->key.c_str());
+            return;
         }
     } catch (const std::bad_alloc &) {
         if (installed) throw;
-        stats_.dds_read_bytes += reads;
         std::fprintf(stderr,"[native-hd-locale] startup allocation refused; using demand intake\n");
         return;
     }
-    check_bank();
-    cache_.swap(staged);
-    payloads_.swap(payloads);
-    ++payload_revision_;
-    locale_extra_ = bytes - std::min(bytes, shared);
-    stats_.load += cache_.size();
-    stats_.cachebytes = bytes;
-    stats_.dds_read_bytes += reads;
     const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     std::fprintf(stderr,"[native-hd-locale] prepared=%zu bytes=%zu read=%llu startup_ms=%.2f\n",
-                 cache_.size(),bytes,static_cast<unsigned long long>(reads),ms);
+                 sources.size(),stats().cachebytes,static_cast<unsigned long long>(stats().dds_read_bytes-before),ms);
 }
 
 void Consumer::publish_ready(std::uint64_t intervals) {
-    if (intervals) ++publication_;
-    if (!worker_) return;
-    while(intervals--) {
-        const bool charged = worker_->drain_ready([&](const OverrideSource &source, Intake &&intake) {
-            const auto it = cache_.find(&source);
-            auto &entry = it->second; // a pending entry is retained until its job completes
-            if (!finish_intake(entry, source, std::move(intake)))
-                cache_.erase(it);
-            else if (entry.image) {
-                touch(*entry.payload);
-                ++stats_.streamed;
-            }
-        });
-        if (frame_requested_) {
-            previous_frame_clock_=frame_clock_;
-            frame_clock_=clock_;
-            frame_requested_=false;
-        }
-        // An empty or unfinished queue has no ready item that another
-        // budget could admit. The source cannot enqueue here, so catch-up
-        // takes at most the bounded worker job count plus one empty check.
-        if(!charged)break;
-    }
+    cache_.publish_ready(intervals);
 }
 void Consumer::reset() {
     selected_overrides_={};
@@ -449,9 +367,9 @@ std::optional<SourcePixels> source_pixels(const at1::resources::SourceAsset &ass
 
 }
 void Consumer::refresh_sources() {
-    ++stats_.source_observations;
+    ++cache_.stats.source_observations;
     const bool changed=at1::resources::source_catalog.refresh(source_observer_);
-    if(changed && source_observer_.value())++stats_.source_acquisitions;
+    if(changed && source_observer_.value())++cache_.stats.source_acquisitions;
     if(changed || source_catalog_!=source_observer_.value())bind_sources(source_observer_.value());
 }
 
@@ -516,10 +434,6 @@ std::size_t Consumer::NativeHash::operator()(const NativeSourceKey &key) const n
 }
 namespace {
 namespace owned_image = ps2::renderer::gpu::hw::native_image;
-template<class T> bool same_native_owner(const std::weak_ptr<const T> &old,
-                                       const std::shared_ptr<const T> &current) {
-    return !old.owner_before(current) && !current.owner_before(old);
-}
 std::uint64_t native_texa(const owned_image::Texture &texture) {
     return (texture.texa&255u) | (std::uint64_t((texture.texa>>8)&255u)<<32) |
         (texture.aem ? 0x8000u : 0u);
@@ -546,23 +460,23 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
     const auto count=ps2::gs::palette_entries(psm),cpsm=texture.palette_format;
     if ((!count && psm!=0) || tw>10 || th>10 || r.mipmapped || texture.levels!=1 ||
-        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++stats_.unsupported; return {}; }
+        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++cache_.stats.unsupported; return {}; }
     const auto &image=*texture.images[0];
     const auto region=stream::source_region(r.tex0,r.clamp);
     const auto source_key=native_source_key(r,texture);
-    auto *found=native_sources_.find(source_key);
-    if (!found || !same_native_owner(found->pixels,image.pixels)) {
+    auto *found=native_sources_.find(source_key,image.pixels);
+    if (!found) {
         const auto width=region.width ? region.width : 1u<<tw;
         const auto height=region.height ? region.height : 1u<<th;
-        if (region.x+width>1024 || region.y+height>1024) { ++stats_.unsupported; return {}; }
+        if (region.x+width>1024 || region.y+height>1024) { ++cache_.stats.unsupported; return {}; }
         const auto digest=stream::level_digest(image,width,height,region);
-        if (!digest) { ++stats_.incoherent; return {}; }
-        ++stats_.pixel_digest_scans;
-        if (!found) found=&native_sources_.get(source_key);
-        *found={image.pixels,*digest};
+        if (!digest) { ++cache_.stats.incoherent; return {}; }
+        ++cache_.stats.pixel_digest_scans;
+        found=&native_sources_.get(source_key,image.pixels);
+        *found=*digest;
     }
-    if (count && (!texture.palette || !texture.palette->covers(count))) { ++stats_.incoherent; return {}; }
-    return stream::lookup_name(found->digest,r.tex0,native_texa(texture),region,cpsm,
+    if (count && (!texture.palette || !texture.palette->covers(count))) { ++cache_.stats.incoherent; return {}; }
+    return stream::lookup_name(*found,r.tex0,native_texa(texture),region,cpsm,
         {count ? texture.palette->entries.data() : nullptr,count});
 }
 namespace {
@@ -643,14 +557,14 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         const std::shared_ptr<const owned_image::Texture> &texture) {
     if (!enabled_ || !texture) return {};
     if (!overrides_.may_have_compatible_key(r.tex0) && !may_have_source_override(r.tex0)) {
-        ++stats_.lookup;
-        if (overrides_.source_keys()) ++stats_.source_shape_filtered;
+        ++cache_.stats.lookup;
+        if (overrides_.source_keys()) ++cache_.stats.source_shape_filtered;
         return {};
     }
     const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
     auto &entry=selected_overrides_[(address>>4 ^ address>>12) % selected_overrides_.size()];
     if (entry.request==r && entry.texture.lock()==texture) {
-        ++stats_.lookup;
+        ++cache_.stats.lookup;
         return entry.source ? lookup_resolved(*entry.source,nullptr) : nullptr;
     }
     std::optional<const OverrideSource *> selection;
@@ -665,14 +579,7 @@ Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::
     const NativeKey key{source[0],source[1],source[2]|(std::uint64_t(r.mipmapped)<<14),source[3],
         palette ? palette->revision : 0,
         texture.palette_format,expand_palette ? native_texa(texture) : 0};
-    auto &memo=native_memo_.get(key);
-    // Addresses select a bucket; only the same immutable ownership can reuse
-    // its answer. Allocator address reuse after retirement is always a miss.
-    const auto &pixels=texture.images[0]->pixels;
-    if (!same_native_owner(memo.pixels,pixels)) {
-        memo={}; memo.pixels=pixels;
-    }
-    return memo;
+    return native_memo_.get(key,texture.images[0]->pixels);
 }
 void Consumer::resolve_native_source(NativeMemo &memo,const Request &r,const owned_image::Texture &texture) const {
     if (memo.source_ready) return;
@@ -695,15 +602,15 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
     if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
-    ++stats_.lookup;
+    ++cache_.stats.lookup;
     const bool try_compatible=computed_key || overrides_.may_have_compatible_key(r.tex0);
     const bool try_source=may_have_source_override(r.tex0);
     if (!try_compatible && !try_source) {
-        if (overrides_.source_keys()) ++stats_.source_shape_filtered;
+        if (overrides_.source_keys()) ++cache_.stats.source_shape_filtered;
         return {};
     }
     if (!native_shape(r,texture)) {
-        ++stats_.unsupported; ++stats_.reject; return {};
+        ++cache_.stats.unsupported; ++cache_.stats.reject; return {};
     }
     try {
         auto &memo=native_memo(r,texture);
@@ -713,7 +620,7 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         if (try_source) resolve_native_source(memo,r,texture);
         if (computed_key) *computed_key=memo.key;
         if (memo.key.empty() && memo.source_key.empty()) {
-            if (try_compatible) ++stats_.reject;
+            if (try_compatible) ++cache_.stats.reject;
             else if (selection) *selection=nullptr;
             return {};
         }
@@ -723,144 +630,12 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         return lookup_resolved(*file,refused);
     } catch (const std::bad_alloc &) {
         if (refused) *refused=true;
-        ++stats_.cache_pressure; ++stats_.reject; return {};
+        ++cache_.stats.cache_pressure; ++cache_.stats.reject; return {};
     }
 }
 std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &file,bool *refused) {
-    frame_requested_=true;
-    // Native UI needs to distinguish no replacement from an explicit selection
-    // whose payload cannot be used. A null image alone cannot express that.
-    if (refused) *refused=true;
-    ++stats_.hit;
-    const bool background=worker_ && file.layer==OverrideLayer::user_hd;
-    try {
-        const auto [it,inserted]=cache_.try_emplace(&file);
-        auto &entry=it->second;
-        if (entry.image) {
-            touch(*entry.payload);
-            if (refused) *refused=false;
-            return entry.image;
-        }
-        if (!inserted) {
-            if (entry.request.waiting(publication_)) {
-                if (refused && background) *refused=false;
-                return {};
-            }
-            if (entry.waiting_for_bytes) {
-                const auto used_through=background ? previous_frame_clock_ : ~std::uint64_t{};
-                if (entry.waiting_payload_revision==payload_revision_ &&
-                    !eviction_plan(entry.waiting_for_bytes,used_through)) {
-                    if (background) {
-                        if (refused) *refused=false;
-                        entry.request.defer(publication_);
-                    }
-                    ++stats_.cache_pressure;
-                    ++stats_.reject;
-                    return {};
-                }
-                entry.waiting_for_bytes=0;
-            } else if (entry.request.refused()) return {};
-        }
-        entry.source=&file;
-        if (background) {
-            if (refused) *refused=false;
-            if (entry.request.enqueue(publication_,[&] { return worker_->enqueue(file); })==stream::Submission::full)
-                ++stats_.queue_full;
-            return {};
-        }
-        auto intake=Intake::read_with(file,[this](dds::File &input) {
-            const auto bytes=input.layout().bytes;
-            if (bytes>budget_) return BlockPayload{};
-            return eviction_plan(bytes) ? stream::read_blocks(input) : Intake::share_blocks(input,payloads_);
-        });
-        if (!finish_intake(entry,file,std::move(intake))) {
-            cache_.erase(it);
-            return {};
-        }
-        if (!entry.image) return {};
-        touch(*entry.payload);
-        if (refused) *refused=false;
-        return entry.image;
-    } catch (const std::bad_alloc &) {
-        // Every allocation precedes eviction and successful publication.
-        cache_.erase(&file);
-        if (refused && background) *refused=false;
-        ++stats_.cache_pressure;
-        ++stats_.reject;
-        return {};
-    }
-}
-
-bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake intake) {
-    stats_.dds_read_bytes += intake.read_bytes;
-    const auto failure=entry.request.complete(publication_,intake.error,[&](stream::Failure kind,const char *message) {
-        const bool retry=kind==stream::Failure::io;
-        auto &count=retry ? stats_.io_errors : stats_.bad_dds;
-        if (++count<=8)
-            std::fprintf(stderr,"[native-hd] %s key=%s layer=%s: %s\n",retry ? "retry" : "reject",
-                         source.key.c_str(),override_layer_name(source.layer),message);
-    });
-    if (failure!=stream::Failure::none) {
-        ++stats_.reject;
-        if (failure!=stream::Failure::allocation) return true;
-        ++stats_.cache_pressure;
-        return false; // Evict the failed entry so an immediate lookup can retry.
-    }
-    const auto n = intake.bytes;
-    const auto used_through=worker_ && source.layer==OverrideLayer::user_hd ?
-        (frame_requested_ ? frame_clock_ : previous_frame_clock_) : ~std::uint64_t{};
-    if (n > budget_) {
-        entry.request.refuse();
-        ++stats_.over_budget; ++stats_.reject;
-        if (stats_.over_budget<=8)
-            std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",source.key.c_str(),n,budget_);
-        return true;
-    }
-    std::shared_ptr<Payload> payload;
-    if (intake.image) payload=payloads_.match(intake.image->blocks,intake.digest);
-    // An additional name for an existing payload never displaces a resident.
-    std::optional<stream::EvictionPlan> plan=stream::EvictionPlan{};
-    if (intake.image && !payload) plan=eviction_plan(n,used_through);
-    if (!intake.image || !plan) {
-        entry.waiting_for_bytes=n;
-        entry.waiting_payload_revision=payload_revision_;
-        ++stats_.cache_pressure; ++stats_.reject;
-        return true;
-    }
-    const bool fresh=!payload;
-    try {
-        if (fresh) payload=payloads_.create(intake.image->blocks,intake.digest);
-        else payload->reserve_user();
-    } catch (const std::bad_alloc &) {
-        ++stats_.cache_pressure; ++stats_.reject;
-        return false;
-    }
-    // Publish only a fully validated image. The worker cannot evict anything,
-    // and arrivals cannot displace the source frame's visible working set
-    // merely because its payload has already been copied into a GPU arena.
-    residency_.commit(*plan,[&](const Payload &victim) {
-        return eviction_cost(victim,used_through);
-    },[&](Payload &node) {
-        const auto victim=node.users.back()->payload;
-        payloads_.erase(victim);
-        const auto cost=victim->blocks.size()*4;
-        stats_.cachebytes-=cost;
-        while (!victim->users.empty()) {
-            const auto *selected=victim->users.back()->source;
-            cache_.erase(selected);
-            ++stats_.evict;
-        }
-        ++payload_revision_;
-        return cost;
-    });
-    if (fresh) { stats_.cachebytes+=n; ++payload_revision_; }
-    attach_payload(entry,std::move(payload),std::move(intake.image));
-    ++stats_.load;
-    if (stats_.load<=16)
-        std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),entry.image->width,entry.image->height,
-                     dds::format_info(entry.image->format).name,
-                     override_layer_name(source.layer));
-    return true;
+    ++cache_.stats.hit;
+    return cache_.lookup(file,file.layer==OverrideLayer::user_hd,refused);
 }
 std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native(const Request &r,const owned_image::Texture &texture,
                                                                SnapshotStatus *status) {
@@ -937,18 +712,9 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         return result;
     } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
-std::optional<std::size_t> Consumer::eviction_cost(const Payload &payload,std::uint64_t used_through) {
-    if (payload.used>used_through) return {};
-    return payload.evictable([](const Cached &entry) { return entry.image.use_count()==1; }) ? payload.blocks.size()*4 : 0;
-}
-std::optional<stream::EvictionPlan> Consumer::eviction_plan(std::size_t bytes,std::uint64_t used_through) const {
-    return residency_.plan(budget_,stats_.cachebytes-locale_extra_,bytes,[&](const Payload &payload) {
-        return eviction_cost(payload,used_through);
-    });
-}
 void Consumer::report() const {
     if (!enabled_) return;
-    const auto &s=stats_;
+    const auto &s=cache_.stats;
     std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu io_errors=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu source_shape_filtered=%llu source_observations=%llu source_acquisitions=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.io_errors,(unsigned long long)s.evict,

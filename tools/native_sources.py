@@ -148,6 +148,10 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     'core/runtime/include/ps2/scripted_input.hpp', 'core/runtime/include/ps2/capture_tiles.hpp',
                     'core/cmake/desktop.cmake', 'core/host/window/display_mode.hpp',
                     'core/host/window/display_transaction.hpp', 'core/host/input/key_snapshot.hpp',
+                    'core/host/input/binding_edits.hpp', 'core/host/input/pad_events.hpp',
+                    'core/host/window/controller_input.hpp', 'core/host/window/desktop_session.hpp',
+                    'core/host/window/notification_text.hpp', 'core/host/window/pad_queue_test.hpp',
+                    'core/runtime/include/ps2/indirect_readback.hpp', 'core/runtime/include/ps2/scene_retirement.hpp',
                     'core/runtime/include/ps2/atomic_file.hpp', 'core/runtime/include/ps2/vif_transfer.hpp',
                     'core/runtime/src/ee/events.hpp', 'core/runtime/src/ee/execution.inl',
                     'core/runtime/src/vif.hpp', 'core/runtime/src/ee/vif_port.inl',
@@ -180,6 +184,8 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     *('core/runtime/src/render/gpu/' + name for name in (
                         'display_device.hpp', 'surface_compositor.hpp', 'surface_control.hpp',
                         'surface_frame.hpp', 'surface_programs.hpp', 'surface_resize.hpp',
+                        'submission_worker.hpp', 'scene_buffers.hpp', 'scene_depth.hpp', 'scene_history.hpp',
+                        'scene_images.hpp', 'scene_prefix_cache.hpp', 'scene_storage.hpp',
                         'submission_queue.hpp', 'raster_compiler.hpp', 'resource_pool.hpp',
                         'prepared_vertex_cache.hpp', 'descriptor_cache.hpp',
                         'surface_worker.hpp', 'visual_scene_output.hpp',
@@ -249,13 +255,15 @@ IOP_KERNEL_SOURCES = (
 )
 INSTALLED_DISC_SOURCES = (
     'core/runtime/include/ps2/disc_access.hpp', 'core/runtime/include/ps2/installed_disc.hpp',
+    'core/runtime/include/ps2/installed_root.hpp', 'core/runtime/include/ps2/installed_components.hpp',
+    'core/runtime/include/ps2/installed_catalog.hpp', 'core/runtime/include/ps2/native_file.hpp',
     'core/runtime/include/ps2/positioned_file.hpp',
     'core/runtime/src/disc/boot_config.hpp',
     'core/runtime/src/disc/installed.inl', 'core/runtime/src/disc/transfer.hpp',
 )
 DISC_READ_RUNTIME_ADAPTERS = (
     *INSTALLED_DISC_SOURCES,
-    'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
+    'runtime/include/ps2/disc.hpp', 'runtime/src/disc.cpp',
     'core/runtime/src/iop/cdvd.cpp', 'core/runtime/src/iop/cdvdfsv.cpp', 'core/runtime/src/iop/io.hpp',
     *IOP_KERNEL_SOURCES, 'runtime/include/ps2/state.hpp',
     'core/runtime/src/iop/cdvd.hpp', 'core/runtime/src/iop/cdvd_installed.hpp',
@@ -266,7 +274,9 @@ DISC_READ_RUNTIME_ADAPTERS = (
     'core/runtime/include/ps2/iop_event_queue.hpp', 'core/runtime/include/ps2/state_stream.hpp',
 )
 
-AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+                          'core/runtime/include/ps2/afs.hpp', 'core/runtime/include/ps2/retained_bank.hpp',
+                          'core/runtime/include/ps2/audio_clip_work.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'core/runtime/src/iop/native_adx.cpp',
                           'core/runtime/include/ps2/native_adx.hpp', 'core/runtime/include/ps2/audio_source_work.hpp',
                           'core/runtime/include/ps2/replay_cache.hpp',

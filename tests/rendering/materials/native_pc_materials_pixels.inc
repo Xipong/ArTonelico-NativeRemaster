@@ -548,8 +548,8 @@ void indirect_pixels(bool counted) {
     const WorldAttachments attachments{target.color,nullptr,target.depth};
     paint.cull=false;
     for(unsigned i=0;i<world_indirect_block_limit;++i) {
-        const auto page=hw::internal::resident_buffer(std::span<const WorldRasterCameraUniform>(cameras),
-            At1VkBufferUsage_Storage,"saturated World camera page");
+        const auto page=ps2::renderer::gpu::resident_scene_buffer(g_device,std::as_bytes(std::span(cameras)),
+            At1VkBufferUsage_Storage,at1VkText("saturated World camera page"));
         paint.camera_page=page.get();
         paint.camera_offset=i+1==world_indirect_block_limit ? sizeof(cameras[0]) : 0;
         need(saturated.record(replay,attachments,paint),"fill one fixed camera block");

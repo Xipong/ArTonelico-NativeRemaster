@@ -289,29 +289,14 @@ struct PhysicalPrefixKey {
     }
 };
 
-struct PhysicalPrefixCache {
-    using Key=std::shared_ptr<const PhysicalPrefixKey>;
-    using Planes=std::shared_ptr<const OwnedScene::Seed>;
-    using Receipt=std::shared_ptr<std::atomic_bool>;
+struct PhysicalPrefixCache : ScenePrefixExchange<PhysicalPrefixKey,OwnedScene::Seed> {
     struct Selection {
         Key key;
         Planes restore;
         bool capture{};
         scene_snapshot_batch::Rect repair{};
     };
-    struct Capture {
-        Key key;
-        Planes planes;
-        Receipt submitted;
-    };
-    using CaptureLease=std::shared_ptr<const Capture>;
     Key previous;
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-    std::atomic<CaptureLease> published;
-#else
-    // The pinned Windows libc++ has the shared_ptr atomic operations, not the C++20 specialization.
-    CaptureLease published;
-#endif
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
@@ -371,15 +356,7 @@ struct PhysicalPrefixCache {
         };
         // Both recorders run the same tape into RGBA8, R32Uint and D32. Only
         // a submitted capture can be consumed by the other recorder.
-        const auto ready=[&](const PhysicalPrefixCache &cache) -> CaptureLease {
-            auto captured=std::atomic_load_explicit(&cache.published,std::memory_order_acquire);
-            if(captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
-                return captured;
-            return {};
-        };
-        auto cached=ready(*this),alternate=ready(other);
-        if(!cached)cached=std::exchange(alternate,{});
-        if(alternate && alternate->key==cached->key)alternate.reset();
+        auto [cached,alternate]=candidates(other,same_start);
         if (!first_world && !scene.seed && kind==scene_source::qmap_quad &&
             (*opening)->source.object.space==scene_source::WorldSpace::world) {
             if (auto result=select_layers(scene,target,execution,room_outside,base,cached))
@@ -525,12 +502,10 @@ struct PhysicalPrefixCache {
         if (!value)return {};
         ++captures;
         auto receipt=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
-        auto captured=std::make_shared<const Capture>(Capture{std::move(key),std::move(value),std::move(receipt)});
-        std::atomic_store_explicit(&published,captured,std::memory_order_release);
-        return captured;
+        return publish(std::move(key),std::move(value),std::move(receipt));
     }
     void reset() noexcept {
-        std::atomic_store_explicit(&published,CaptureLease{},std::memory_order_release);
+        ScenePrefixExchange::reset();
         previous.reset();previous_probe=false;restores=captures=0;
     }
 };

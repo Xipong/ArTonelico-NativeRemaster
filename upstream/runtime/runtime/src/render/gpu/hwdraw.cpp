@@ -69,14 +69,12 @@ static void reset_world_storage() {
     using namespace live;
     world_geometry_pages.reset();
     world_material_buffers.clear();
-    world_material_cursor={};
     world_material_device=nullptr;
     world_materials.reset();
     world_parameters.reset();
     world_floor_polygons.reset();
     world_identity_roster.reset();
     world_camera_leases={};
-    next_world_camera=last_world_camera=0;
     world_cameras.reset();
     world_models.reset();
     field_model_parameters={};
@@ -96,7 +94,6 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::LV.world_images.clear();
-        live::LV.world_image_cursor={};
         live::LV.world_sample_pose_pages={};
         live::LV.world_indirect_input_pages={};
         live::LV.world_vertex_pages={};
@@ -258,7 +255,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     sealed->source_pixels_sample_invariant=scene.geometry->raster_only && !scene.seed;
     if (sealed->fixed_sample_ns) {
         if (!scene.fixed_publication) {
-            auto snapshot=live::acquire_composition();
+            auto snapshot=acquire_scene(live::LV.visual_compositions);
             snapshot->capture_fixed(scene);
             scene.fixed_publication=std::move(snapshot);
         }
@@ -367,8 +364,8 @@ void scene_submitted() {
     // source. Visual evaluation submits or discards its encoder while its
     // scene is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
-    for (auto &slot:LV.feedback_resources.slots) if (slot.storage) slot.handed_off=true;
-    for (auto &slot:LV.canvas_storage.slots) if (slot.ink) slot.handed_off=true;
+    LV.feedback_resources.handoff();
+    LV.canvas_storage.handoff();
     LV.prepared = false;
     scene_portrait_discard(PortraitDiscard::All);
     ++scene_portraits.recording;
@@ -394,7 +391,7 @@ void scene_submitted() {
     LV.runs.clear();
     // Keep repeated extents warm across idle frames. A resize or budget
     // pressure reclaims idle slots, and encoded commands retain those views.
-    ++LV.shadow_recording;
+    LV.feedback_cache.next_recording();
     // Invalid targets have no remaining draw or scanout proof. Encoded work
     // and the alias bridge retain their own references.
     const auto registered=surface_owners.size();
@@ -456,11 +453,9 @@ void scene_submitted() {
         g.pointer_geometry.reset();
         g.pointer_roster={};
     };
-    std::uint64_t pooled_bytes=0;
-    for (const auto &spare:LV.recycled) if (spare) {
-        if (spare.get()!=SC.selection) release_history(*spare);
-        pooled_bytes+=bytes(*spare);
-    }
+    LV.recycled.visit([&](Gen &spare){
+        if (&spare!=SC.selection) release_history(spare);
+    });
     for (auto &retired:LV.retired) {
         if (!retired) continue;
         if (retired->obsolete_extent) continue;
@@ -485,21 +480,8 @@ void scene_submitted() {
             retired->depth_owner.reset();
             retired->depth=nullptr;
         }
-        const auto retired_bytes=bytes(*retired);
-        if (retired_bytes>pool_limit) continue;
-        auto slot=std::ranges::find_if(LV.recycled,[](const auto &spare){ return !spare; });
-        // Replace older spares under pressure even when a slot is empty.
-        // Leases own their own references if their spare is evicted.
-        while (slot==LV.recycled.end() || pooled_bytes+retired_bytes>pool_limit) {
-            slot=std::ranges::min_element(LV.recycled,[](const auto &a,const auto &b){
-                return a && (!b || a->id<b->id);
-            });
-            pooled_bytes-=bytes(**slot);
-            slot->reset();
-        }
         retired->motion.reset();
-        *slot=std::move(retired);
-        pooled_bytes+=retired_bytes;
+        LV.recycled.offer(retired,pool_limit,bytes);
     }
     LV.retired.clear();
 }
@@ -531,9 +513,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.source_depth.reset(); LV.source_depth_initialization={};
     LV.source_color.reset(); LV.source_color_initialization={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
-    LV.shadows.clear();
-    for (auto &slot:LV.free_sources) slot.storage.reset();
-    LV.last_shadow=nullptr;
+    LV.feedback_cache.clear();
     SC.detach();native_targets.clear();withdrawn_targets.clear();
     registered_display.reset();source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
     SC.target().gen.reset(); SC.selection=nullptr; SC.on=SC.target().valid=false;

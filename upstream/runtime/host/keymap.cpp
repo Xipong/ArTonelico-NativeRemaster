@@ -1,6 +1,6 @@
 #include "keymap.hpp"
 
-#include <algorithm>
+#include "input/binding_edits.hpp"
 
 namespace keymap {
 namespace {
@@ -58,18 +58,9 @@ bool pointer_button(int input) {return input==kMouseLeft || input==kMouseRight;}
 // Pointer-owned clicks cannot open the menu everywhere. Keep the stored
 // buttons and give the menu a route without stealing other binds.
 int recover_menu_binding(Config &config) {
-    auto &menu=config.inputs[Triangle];
-    if(!std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
-    const auto free=[&](int input) {
-        return !is_reserved(input) && !config.uses(input);
-    };
-    for(int key:{SDL_SCANCODE_TAB,SDL_SCANCODE_T,SDL_SCANCODE_F10,SDL_SCANCODE_F12}) {
-        if(free(key)) {menu.insert(menu.begin(),key);return key;}
-    }
-    for(int key=SDL_SCANCODE_A;key<SDL_NUM_SCANCODES;++key) {
-        if(free(key) && *SDL_GetScancodeName(SDL_Scancode(key))) {menu.insert(menu.begin(),key);return key;}
-    }
-    return 0;
+    return recover_binding(config, Triangle, pointer_button, is_reserved,
+        {SDL_SCANCODE_TAB, SDL_SCANCODE_T, SDL_SCANCODE_F10, SDL_SCANCODE_F12},
+        SDL_SCANCODE_A, SDL_NUM_SCANCODES, [](int key) { return *SDL_GetScancodeName(SDL_Scancode(key)); });
 }
 } // namespace
 

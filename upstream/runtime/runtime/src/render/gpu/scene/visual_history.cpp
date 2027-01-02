@@ -92,16 +92,6 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
 }
 } // namespace local
 
-OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::byte> data,At1VkBufferUsage usage) {
-    auto d=At1VkBufferDescriptor{};
-    d.usage=usage|At1VkBufferUsage_TransferDst;
-    d.size=data.size_bytes();
-    const auto buffer=OwnedScene::Buffer(at1VkDeviceCreateBuffer(device,&d),at1VkBufferRelease);
-    // Published geometry can be drawn by a different encoder even if its
-    // first recorder is abandoned. The queued upload owns its immutable bytes.
-    if (!buffer || !at1VkUploadBuffer(device,buffer.get(),0,data.data(),data.size_bytes()))return {};
-    return buffer;
-}
 
 // The roster owns each surviving entry throughout the merge. Sort only
 // references, then acquire the scene's leases once at their final positions.
@@ -118,40 +108,6 @@ struct RetiredAction {
     }
 };
 
-// Retired owners keep their old insertion ordinal in the new composition.
-// Equal ordinals insert before earlier entries at the same position. Merge
-// in source order so replacing a room never shifts the live tape per owner.
-static void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
-        std::vector<RetiredAction> &retired) {
-    if(retired.empty())return;
-    if(retired.size()==1) {
-        const auto &item=retired.front();
-        actions.insert(actions.begin()+std::min(item.ordinal,actions.size()),item.copy());
-        return;
-    }
-    std::ranges::stable_sort(retired,{},&RetiredAction::ordinal);
-    using Action=OwnedScene::Action;
-    std::vector<Action> merged;
-    const auto total=actions.size()+retired.size();
-    merged.reserve(total);
-    auto live=actions.begin();
-    std::vector<const RetiredAction *> pending;
-    const auto emit_until=[&](std::size_t ordinal) {
-        while(!pending.empty() && merged.size()<ordinal) {
-            merged.push_back(pending.back()->copy());
-            pending.pop_back();
-        }
-        const auto count=std::min(std::size_t(actions.end()-live),ordinal-merged.size());
-        merged.insert(merged.end(),std::make_move_iterator(live),std::make_move_iterator(live+count));
-        live+=count;
-    };
-    for(const auto &action:retired) {
-        emit_until(action.ordinal);
-        pending.push_back(&action);
-    }
-    emit_until(total);
-    actions=std::move(merged);
-}
 
 std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
         const std::shared_ptr<const CanvasEvents> &prior,std::shared_ptr<const HeldCanvasInk> ink,
@@ -161,18 +117,7 @@ std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
         return !a.ink || (a.ink->content_key==b.ink->content_key &&
             a.bounds.x==b.bounds.x && a.bounds.y==b.bounds.y && a.bounds.w==b.bounds.w && a.bounds.h==b.bounds.h);
     };
-    const CanvasEvent next{game_ns,std::move(ink),bounds};
-    std::size_t first=0;
-    if(prior)while(first+1<prior->size() && (*prior)[first+1].activation_ns<=game_ns-visual_history_ns)++first;
-    const bool changed=!prior || prior->empty() || !same(prior->back(),next);
-    if(!changed && !first)return prior;
-    auto events=std::make_shared<CanvasEvents>();
-    if(prior)events->assign(prior->begin()+first,prior->end());
-    if(changed) {
-        if(!events->empty() && events->back().activation_ns==game_ns)events->back()=next;
-        else events->push_back(next);
-    }
-    return std::shared_ptr<const CanvasEvents>(std::move(events));
+    return publish_scene_event(prior,CanvasEvent{game_ns,std::move(ink),bounds},game_ns-visual_history_ns,same);
 }
 
 void OwnedScene::publish_events(std::int64_t game_ns) {
@@ -209,16 +154,11 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
     };
     std::size_t seen_worlds=0;
-    auto &next_order=LV.visual_order_next;
-    next_order.clear();
+    LV.visual_order.begin();
     for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
         const auto &object=world->object->source.object;
         const decltype(LV.visual_roster)::key_type key{object.lifetime,object.instance};
-        auto *prior=next_order.size()<LV.visual_order.size() ? LV.visual_order[next_order.size()] : nullptr;
-        if(!prior || prior->first!=key) {
-            const auto found=LV.visual_roster.find(key);
-            prior=found==LV.visual_roster.end() ? nullptr : &*found;
-        }
+        auto *prior=LV.visual_order.find(LV.visual_roster,key);
         const bool known=prior!=nullptr;
         if(!known || prior->second.seen!=revision)++seen_worlds;
         const bool new_birth=known && object.birth_time.epoch &&
@@ -263,30 +203,14 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             if(world->prior_memberships && world->prior_memberships->back().life->retirement()<cutoff)
                 world->prior_memberships.reset();
 
-            // Repeated seals at one timestamp replace the current value.
-            // Earlier readers retain their immutable scene. Never extend the
-            // history for an empty interval or pin expired rows on stable draws.
             const bool changed=!same_resource(*world->object,*previous.object);
             if(!changed)since=prior->second.resource_since;
-            const bool append=changed && prior->second.resource_since<game_ns;
-            const auto &past=previous.resources;
-            if(!append && (!past || past->front().until_ns>cutoff))world->resources=past;
-            else {
-                std::span<const PastResource> kept;
-                if(past)kept={std::ranges::upper_bound(*past,cutoff,{},&PastResource::until_ns),past->end()};
-                if(kept.empty() && !append)world->resources.reset();
-                else {
-                    auto history=std::make_shared<PastResources>();
-                    history->reserve(kept.size()+append);
-                    history->assign(kept.begin(),kept.end());
-                    if(append)history->push_back({previous.object,game_ns});
-                    world->resources=std::move(history);
-                }
-            }
+            world->resources=ResourceWindow::advance(previous.resources,previous.object,
+                prior->second.resource_since,game_ns,cutoff,changed);
         }
         if(known)prior->second={*world,i,revision,since};
         else prior=&*LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since}).first;
-        next_order.push_back(prior);
+        LV.visual_order.remember(prior);
     }
     else if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
@@ -305,8 +229,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     }
     // Only current occurrences survive into the next order. Older
     // pointers must not be used by or after the absence sweep.
-    LV.visual_order.swap(next_order);
-    next_order.clear();
+    LV.visual_order.finish();
     std::vector<RetiredAction> retiring;
     // A moving camera normally republishes every object. Count distinct
     // owners above so a repeated paint cannot hide a missing owner.
@@ -736,7 +659,7 @@ void OwnedScene::prepare_source() const {
         // inputs. Retain the previous owner's exact ranges where possible;
         // consult only the same recent live geometry window as Field.
         if (!source_raster) {
-            const auto adopt_screen=[&](const Geometry &prior) {
+            LV.visual_geometry.visit_recent(geometry,4,[&](const Geometry &prior) {
                 if (!candidate->vertices && !input_vertices.empty() && prior.vertices &&
                     prior.source_vertices.size()==input_vertices.size() &&
                     !std::memcmp(prior.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)))
@@ -745,12 +668,8 @@ void OwnedScene::prepare_source() const {
                     candidate->setups=prior.setups;
                 if (!candidate->view && prior.view && prior.view_words==candidate->view_words)
                     candidate->view=prior.view;
-            };
-            if (geometry) adopt_screen(*geometry);
-            for (const auto &weak:LV.visual_geometry.recent()) {
-                if ((input_vertices.empty() || candidate->vertices) && candidate->setups && candidate->view) break;
-                if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
-            }
+                return (input_vertices.empty() || candidate->vertices) && candidate->setups && candidate->view;
+            });
             if (!candidate->vertices && !input_vertices.empty())
                 candidate->vertices=upload_scene_range(device,std::as_bytes(input_vertices),At1VkBufferUsage_Vertex);
             if (!candidate->setups)
@@ -854,15 +773,11 @@ void OwnedScene::prepare_source() const {
                     // A returning scene can still own its original prefix
                     // after unrelated geometry has filled the recent index.
                     // Check that exact parent before the bounded cold lookup.
-                    if (geometry && candidate->same_field_prefix(*geometry))
-                        candidate->prefix_identity=geometry->prefix_identity;
-                    else for (const auto &weak:LV.visual_geometry.recent()) {
-                        auto prior=weak.lock();
-                        if (prior && candidate->same_field_prefix(*prior)) {
-                            candidate->prefix_identity=prior->prefix_identity;
-                            break;
-                        }
-                    }
+                    LV.visual_geometry.visit_recent(geometry,4,[&](const Geometry &prior) {
+                        if(!candidate->same_field_prefix(prior))return false;
+                        candidate->prefix_identity=prior.prefix_identity;
+                        return true;
+                    });
                 }
                 if (!candidate->prefix_identity) candidate->prefix_identity=std::make_shared<const char>(0);
             }
@@ -893,19 +808,12 @@ void OwnedScene::prepare_source() const {
             // Batch offsets and the action plan above are still calculated
             // for this roster. The serialized storage range can be shared
             // only if every word, including its padding and bounds, matches.
-            const auto adopt_metadata=[&](const Geometry &prior) {
-                if (prior.metadata && prior.metadata_words && *prior.metadata_words==words) {
-                    candidate->metadata=prior.metadata;
-                    candidate->metadata_words=prior.metadata_words;
-                }
-            };
-            if (!source_raster) {
-                if (geometry) adopt_metadata(*geometry);
-                for (const auto &weak:LV.visual_geometry.recent()) {
-                    if (candidate->metadata) break;
-                    if (auto prior=weak.lock(); prior && prior!=geometry) adopt_metadata(*prior);
-                }
-            }
+            if(!source_raster)LV.visual_geometry.visit_recent(geometry,4,[&](const Geometry &prior) {
+                if(!prior.metadata || !prior.metadata_words || *prior.metadata_words!=words)return false;
+                candidate->metadata=prior.metadata;
+                candidate->metadata_words=prior.metadata_words;
+                return true;
+            });
             if (!candidate->metadata) {
                 if (!source_raster) {
                     candidate->metadata=upload_scene_range(device,std::as_bytes(std::span(words)),At1VkBufferUsage_Storage);

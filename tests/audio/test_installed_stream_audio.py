@@ -25,6 +25,7 @@ class InstalledStreamAudioTest(unittest.TestCase):
             subprocess.run([
                 *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra',
                 '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I' + str(ROOT / 'native'),
+                '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
                 ROOT / 'tests/audio/native_installed_stream_cpu.cpp', '-o', fixture,
             ], check=True, timeout=60)
             install = [*script, '--source', archive, '--output', bank]

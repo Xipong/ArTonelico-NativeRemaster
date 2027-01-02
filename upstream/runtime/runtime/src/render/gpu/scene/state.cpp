@@ -29,11 +29,9 @@ std::uint64_t g_scene_shadow_bytes = 0;
 NativeResidentGeometry world_geometry_pages{"world geometry page"};
 
 
-std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;
+WorldMaterialIndex world_material_buffers;
 
 NativeParameterArena<kHwSetup,At1VkBufferUsage_Storage,At1VkMemory_Upload,1024> world_materials{"world material descriptors"};
-
-WorldMaterialWords world_material_cursor{};
 
 At1VkDevice world_material_device{};
 
@@ -43,9 +41,7 @@ NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1VkBufferUsage
 NativeParameterArena<sizeof(WorldRasterCameraUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage>
     world_cameras{"world camera parameters"};
 
-std::array<WorldCameraLease,8> world_camera_leases;
-
-unsigned next_world_camera{},last_world_camera{};
+SceneBindingRing<WorldCameraLease,8> world_camera_leases;
 
 NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform>
     world_models{"world model parameters"};

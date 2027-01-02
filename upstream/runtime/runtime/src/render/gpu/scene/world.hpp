@@ -2,7 +2,9 @@
 
 #include "raster.hpp"
 #include "raster_projection.hpp"
+#include "scene_depth.hpp"
 #include "native_resident_geometry.hpp"
+#include "scene_storage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -24,10 +26,7 @@ struct ResourcePrefixStamp {
     std::uint64_t epoch{},layout{};
     bool operator==(const ResourcePrefixStamp &) const = default;
 };
-struct SeedDepthValue {
-    std::uint16_t raw{};
-    bool float_known{};
-};
+using ::ps2::renderer::gpu::hw::SeedDepthValue;
 struct SeedDepthPrefix {
     ResourcePrefixStamp stamp;
     std::uint64_t revision{};
@@ -40,86 +39,17 @@ struct SeedDepthPrefix {
 std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
         std::span<const std::uint32_t,4> scissor,unsigned w,unsigned h,unsigned lw,unsigned lh,
         unsigned zpsm,unsigned mask,unsigned origin,bool sloped,bool fragment_z) noexcept;
-// A frozen read owns an independent sampled image. Allocate it only when an
-// ordered copy will populate it, using the extent of its source attachment.
-At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot=true);
 
 struct Gen;
 struct OwnedScene;
-enum class DepthAuthority { paired, paired_from_raster, raster, raster_and_raw_ceiling };
-
-constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
-    return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
-}
-// Copying or rolling back depth must transfer its domain and dirty samples
-// together. They have no dependency on the physical image or encoder.
-struct DepthContents {
-    bool backdrop_depth_clear{};
-    // Set only by a complete paired import/clear. Reconciliation from an
-    // authored float or fixed-pipeline raster depth does not prove this map.
-    bool exact_float_view = false;
-    bool z16_range = false; // compatible native/raw depth domain, independent of exact float quantization
-    bool z24_range = false;
-    // D32 is authoritative after a native material/effect write. The integer
-    // plane is an export for materials that actually consume integer depth,
-    // not a second output of every native draw.
-    DepthAuthority authority = DepthAuthority::paired;
-    // An output can retain a uniform raw baseline without a physical R32
-    // image. Native D32 writers describe their changes through the ordinary
-    // dirty regions; the first raw attachment/read initializes that baseline.
-    std::optional<std::uint32_t> deferred_integer_clear;
-    bool sampled_integer_ = false;
-    // Empty while pending means the source may have changed anywhere.
-    scene_snapshot_batch::Rect dirty_integer_{};
-    // A pending export from D32 can use a conservative envelope. With an
-    // independent R32 plane the gaps still belong to that plane, so retain
-    // each writer until the corresponding region has been exported.
-    std::vector<scene_snapshot_batch::Rect> dirty_regions;
-    static constexpr std::size_t raster_export_region_limit=64;
-    bool has_independent_writes() const noexcept {
-        return authority==DepthAuthority::raster_and_raw_ceiling && !dirty_regions.empty();
-    }
-    bool integer_pending() const noexcept { return raw_depth_pending(authority); }
-    bool integer_pending_in(scene_snapshot_batch::Rect region) const noexcept {
-        if (!integer_pending()) return false;
-        if (!region.area() || !dirty_integer_.area()) return true;
-        if (!scene_snapshot_batch::intersection(dirty_integer_,region).area()) return false;
-        return dirty_regions.empty() || std::ranges::any_of(dirty_regions,[&](auto pending) {
-            return scene_snapshot_batch::intersection(pending,region).area()!=0;
-        });
-    }
-    void reset_dirty_integer(scene_snapshot_batch::Rect bounds={}) {
-        dirty_integer_=bounds;
-        dirty_regions.clear();
-    }
-    bool raster_supplies_integer() const noexcept {
-        return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
-            (authority==DepthAuthority::paired && exact_float_view && z24_range);
-    }
-    std::uint32_t raw_upper_bound() const noexcept {
-        return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
-    }
-    bool raw_fits_mask(std::uint32_t mask) const noexcept {
-        return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
-    }
-    bool supports_native_compare(std::uint32_t mask) const noexcept {
-        // Ordinary materials order the canonical D32 values directly. A
-        // fractional authored depth need not have an equivalent integer.
-        return z16_range || (mask==0xffffffu && z24_range);
-    }
-    bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
-        // A later raw read must keep independent values outside a bounded writer
-        // even if this depth owner has not yet served its first integer read.
-        if ((authority==DepthAuthority::paired && !raster_supplies_integer()) || has_independent_writes())return true;
-        if (!sampled_integer_ || !integer_pending()) return sampled_integer_ && exact_float_view;
-        const auto dirty=dirty_integer_;
-        if (!dirty.area()) return false;
-        return scissor.x<dirty.x || scissor.y<dirty.y ||
-            scissor.x+scissor.w>dirty.x+dirty.w || scissor.y+scissor.h>dirty.y+dirty.h;
-    }
+extern NativeDepthSync native_depth_sync;
+struct SceneContext {
+    static At1VkDevice device() {return g_gpu.ctx->device;}
+    static bool integer_input() {return g_gpu.covered_field_pl!=nullptr;}
+    static NativeDepthSync &sync() {return native_depth_sync;}
 };
 
-struct SceneDepth : DepthContents {
+struct SceneDepth : SceneDepthPlanes<SceneContext> {
     // Z owns its immutable recipe independently of any color generation.
     // A still-dirty color may share one replay with the depth consumer; this
     // hint never supplies the recipe's lifetime or proves that Z was read.
@@ -130,139 +60,11 @@ struct SceneDepth : DepthContents {
         pending_recipe.reset();
     }
     std::shared_ptr<const SceneSurfaceValue> saved;
-    std::array<SceneCheckpointPlane,2> checkpoint_z;
     std::uint64_t resource{},last_writer_color{};
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
     ResourcePrefixStamp motion_clean_z; // proved overwrite, before any marked writer
     SeedDepthPrefix seed_depth_prefix;
-    void adopt_copied_depth(const SceneDepth &source) {
-        checkpoint_z={};
-        const bool demanded=sampled_integer_;
-        static_cast<DepthContents &>(*this)=source;
-        sampled_integer_=demanded;
-        deferred_integer_clear.reset();
-    }
-    void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
-                                 scene_snapshot_batch::Rect bounds={}) {
-        checkpoint_z={};
-        backdrop_depth_clear=false;
-        if (!integer_pending()) {
-            const bool derive=raster_supplies_integer() || (!bounds.area() && z24_range);
-            authority=derive ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
-            reset_dirty_integer(bounds);
-            if (!derive && bounds.area()) dirty_regions.push_back(bounds);
-        } else if (!bounds.area()) {
-            reset_dirty_integer();
-        } else if (dirty_integer_.area()) {
-            using scene_snapshot_batch::intersection;
-            if (has_independent_writes()) {
-                auto &last=dirty_regions.back();
-                const auto both=scene_snapshot_batch::unite(last,bounds);
-                if (both.area()==last.area()+bounds.area()-intersection(last,bounds).area()) last=both;
-                else dirty_regions.push_back(bounds);
-            } else if (!dirty_regions.empty()) {
-                if (intersection(dirty_integer_,bounds)==dirty_integer_) dirty_regions.clear();
-                else if (std::ranges::none_of(dirty_regions,[&](auto region) {
-                    return intersection(region,bounds)==bounds;
-                })) {
-                    auto prior=std::move(dirty_regions);
-                    dirty_regions={bounds};
-                    for (const auto region:prior)
-                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){dirty_regions.push_back(rest);});
-                    if (dirty_regions.size()>raster_export_region_limit) dirty_regions.clear();
-                }
-            }
-            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,bounds);
-        }
-        exact_float_view &= quantized;
-        z16_range &= mask<=0xffffu;
-        z24_range &= mask<=0xffffffu;
-    }
-    bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0,At1VkEncoder encoder=nullptr);
-    // Create storage for an attachment without unnecessarily publishing
-    // pending D32 changes that this attachment does not read or overwrite.
-    // A complete raw read can initialize directly from an authoritative D32
-    // plane instead of clearing a baseline that it immediately overwrites.
-    void materialize_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
-                             bool full_raster_read=false);
-    // The caller must close attachment passes first. Replay supplies its
-    // private D32 output; its exact-depth owner has no second float texture.
-    void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
-                        scene_snapshot_batch::Rect requested={});
-    // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
-    // export therefore remains valid across the complete ordered fold.
-    bool field_reads_raster(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
-                           scene_snapshot_batch::Rect bounds,bool gather_now) {
-        if (gather_now && authority==DepthAuthority::raster &&
-            (at1VkTextureGetUsage(floating)&At1VkTextureUsage_Sampled))return true;
-        ensure_integer(encoder,width,height,floating,bounds);
-        return false;
-    }
-    bool world_attachment_compare(std::uint32_t mask) const noexcept {
-        // Z32 can saturate but still orders above a certified Z16 destination.
-        return exact_float_view && supports_native_compare(mask);
-    }
-    void native_write(bool paired,std::uint32_t upper_bound,bool complete=false) noexcept {
-        checkpoint_z={};
-        backdrop_depth_clear=complete && paired && !upper_bound;
-        if (complete) {
-            // The raw writer replaced every old integer and D32 sample.
-            // Neither deferred exports nor the old input's range constrain
-            // this new paired result.
-            authority=DepthAuthority::paired;
-            reset_dirty_integer();
-            deferred_integer_clear.reset();
-            exact_float_view=paired;
-            z16_range=upper_bound<=0xffffu;
-            z24_range=upper_bound<=0xffffffu;
-            return;
-        }
-        if (authority==DepthAuthority::paired_from_raster && (!paired || upper_bound>0xffffffu))
-            authority=DepthAuthority::paired;
-        exact_float_view &= paired;
-        z16_range &= upper_bound<=0xffffu;
-        z24_range &= upper_bound<=0xffffffu;
-    }
-    void native_clear() noexcept {
-        checkpoint_z={};
-        exact_float_view=z16_range=z24_range=true;
-        reset_dirty_integer();
-        authority=DepthAuthority::paired;
-        deferred_integer_clear=integer ? std::nullopt : std::optional<std::uint32_t>{0};
-    }
-    At1VkTexture texture{};
-    At1VkTexture integer{}, snapshot{};
-    // A deferred allocation can survive the private recording that first
-    // requested it. Its initial layout belongs to this image, even when that
-    // encoder or upload stream is abandoned before submission.
-    ::at1::vulkan::UploadReceipt integer_initialization;
-    // Until that initialization is submitted, the first clear/export belongs
-    // to its recorder too. Keep the virtual representation so a different
-    // recorder can retry the contents in this same allocation after an abort.
-    struct IntegerMaterialization {
-        std::uint64_t recording;
-        DepthContents original;
-        IntegerMaterialization(const DepthContents &depth,std::uint64_t id):recording(id),original(depth) {}
-        static void restore(DepthContents &depth,IntegerMaterialization saved) noexcept {
-            depth=std::move(saved.original);
-        }
-    };
-    std::unique_ptr<IntegerMaterialization> integer_materialization;
-    At1VkTexture snapshot_destination() {
-        if (!snapshot) snapshot=feedback_image(g_gpu.ctx->device,at1VkTextureGetWidth(integer),
-            at1VkTextureGetHeight(integer),At1VkTextureFormat_R32Uint);
-        return snapshot;
-    }
-    At1VkDescriptorSet local_input{};
-    NativeDepthSync::CachedGroup export_binding;
-    ~SceneDepth() {
-        if (local_input)at1VkDescriptorSetRelease(local_input);
-        export_binding.reset();
-        if (snapshot) at1VkTextureRelease(snapshot);
-        if (integer) at1VkTextureRelease(integer);
-        if (texture) at1VkTextureRelease(texture);
-    }
 };
 
 bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcept;
@@ -440,13 +242,9 @@ struct WorldMaterial {
 // require a new bucket just because source sampling/coverage data differ.
 // Instances retain the page independently of this bounded weak index.
 using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
-struct WorldMaterialSlot {
-    std::weak_ptr<std::remove_pointer_t<At1VkBuffer>> buffer;
-    std::uint32_t words{};
-};
-extern std::map<WorldMaterialWords, WorldMaterialSlot> world_material_buffers;
+using WorldMaterialIndex=WeakSceneIndex<WorldMaterialWords,std::remove_pointer_t<At1VkBuffer>,std::uint32_t,1024>;
+extern WorldMaterialIndex world_material_buffers;
 extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Upload, 1024> world_materials;
-extern WorldMaterialWords world_material_cursor;
 extern At1VkDevice world_material_device;
 // Field and unlit model draws store object-specific charts in the billboard slot.
 inline constexpr unsigned world_packed_chart_bit=512u,world_constant_model_alpha_bit=8192u;
@@ -503,9 +301,7 @@ struct WorldCameraLease {
     unsigned chart_flags{};
     bool share_charts{},alternate_axes{};
 };
-extern std::array<WorldCameraLease, 8> world_camera_leases;
-extern unsigned int next_world_camera;
-extern unsigned int last_world_camera;
+extern SceneBindingRing<WorldCameraLease,8> world_camera_leases;
 struct WorldModelUniform {
     std::array<std::uint32_t,4> info{};
     scene_source::Matrix camera{},normal{};
