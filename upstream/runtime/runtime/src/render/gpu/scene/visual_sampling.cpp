@@ -56,7 +56,7 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     const auto &node=*selected.node;
     const auto &source=node.source.object;
     // Animated parts cannot hold a local pose. A rejected one needs no draw storage.
-    auto *preparation=selected.author==&node && !source.animation ? &node.preparation(physical) : nullptr;
+    auto *preparation=selected.author==&node && !source.animation && !source.battle_shift ? &node.preparation(physical) : nullptr;
     if (preparation && !preparation->held_local.has_value() && source.program &&
         !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
@@ -80,8 +80,34 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=selected.value.emplace<scene_source::WorldSample>(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
-    if(discrete_part && !authored && visual_state::smooth_animation_transitions())
-        sample_hse_bridge(pose,world,node,time);
+    if(!authored && visual_state::smooth_animation_transitions()) {
+        // The battle model is authored in view space before the display
+        // bank is sealed. Sample its existing trajectory at the same age
+        // as the displayed chart. The camera and local animation retain
+        // their own clocks. Never borrow motion across a membership gap.
+        const auto &placement=current.placement_visual;
+        if(selected.author==world.object.get() && current.actor_local_revision &&
+           placement && placement->actor && world.placement_seal>=0) {
+            const auto &curve=*placement->actor;
+            const auto &last=*curve.last_segment();
+            using Curve=visual_state::ActorCurve;
+            const auto lead=world.placement_seal-last.end.time_ns;
+            if(last.fields==(Curve::placement|Curve::orientation) && last.continuous &&
+               lead>0 && lead<=scene_source::visual_history_ns+visual_state::tick_ns &&
+               time<world.placement_seal && curve.covers(time-lead))
+                curve.sample(pose,time-lead);
+        }
+        if(const auto &motion=author.battle_shift) {
+            // A sealed local chart may reach the visual clock after
+            // its EE author. Start at its first visible sample, so
+            // buffering cannot silently skip the first part of a step.
+            const auto delay=selected.chart_since-motion->start;
+            const auto sample_time=time-(delay>0 && delay<motion->duration ? delay : 0);
+            motion->apply_midpoint(pose.model,author.battle_layer,sample_time);
+            const auto shift=motion->offset(sample_time-motion->start,visual_state::tick_ns);
+            pose.model[3][0]+=shift[0];pose.model[3][1]+=shift[1];
+        } else if(discrete_part)sample_hse_bridge(pose,world,node,time);
+    }
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))

@@ -191,7 +191,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                     auto history=std::make_shared<std::vector<World::Membership>>();
                     if(previous.prior_memberships)for(const auto &entry:*previous.prior_memberships)
                         if(entry.life->retirement()>=game_ns-visual_history_ns)history->push_back(entry);
-                    history->push_back({previous.lifetime,previous.resources,previous.object});
+                    history->push_back({previous.lifetime,previous.resources,previous.object,previous.chart_since});
                     world->prior_memberships=std::move(history);
                 }
             }
@@ -208,6 +208,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             world->resources=ResourceWindow::advance(previous.resources,previous.object,
                 prior->second.resource_since,game_ns,cutoff,changed);
         }
+        world->chart_since=since;
+        world->placement_seal=game_ns;
         if(known)prior->second={*world,i,revision,since};
         else prior=&*LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since}).first;
         LV.visual_order.remember(prior);

@@ -274,6 +274,9 @@ static void hse_chart_events() {
     const auto after=field(600);
     const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
     const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
+    need(returning.select(549).chart_since==old_world.select(549).chart_since &&
+         returning.select(600).chart_since==600,
+         "a delayed chart keeps its activation time across a roster gap");
     need(old_world.select(549).node && !old_world.select(550).node && returning.select(549).node &&
          !returning.select(550).node && !returning.select(599).node && returning.select(600).node,
          "a complete physical source ends the roster and a returning guest owner starts at the new publication");
@@ -304,6 +307,8 @@ static void hse_chart_events() {
             OwnedScene::Execution prior(revised,649),now(revised,650);
             need(prior.world(0).node==returning.object.get() && now.world(0).node==guest.get(),
                 "same-time edits leave the preceding resource interval unchanged");
+            need(prior.world(0).chart_since==600 && now.world(0).chart_since==650,
+                "the selected chart and its start come from the same interval");
         }
         OwnedScene::Execution reader(pinned,650);
         need(reader.world(0).node==superseded.lock().get(),"a held scene keeps its own cel");

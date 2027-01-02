@@ -669,6 +669,147 @@ inline void actor_membership(unsigned slot,at1_scene_registry::ActorRegistration
 // The body writers share this source allocation and keep their material
 // callbacks. The projector still owns the game cull and picking result.
 namespace battle_body {
+// A redrawn pose can change the number, order and atlas of all its parts
+// at once. Register the whole figure in actor space. Do not invent a
+// correspondence between an outgoing weapon and an incoming arm.
+inline scene_source::BattleShift::Shift stack_shift(
+        const at1_hse_timeline::Group &from,const at1_hse_timeline::Group &to,
+        const at1_hse_timeline::Cel &a,const at1_hse_timeline::Cel &b,unsigned flags) {
+    if(from.size()<4 || to.size()<4)return {};
+    const auto centre=[](const auto &group) {
+        std::array<float,3> sum{};
+        for(const auto &p:group) {
+            if((p.flags&0x3f8u) || !p.width || !p.height)continue;
+            sum[0]+=p.x+.5f*p.width;sum[1]+=p.y+.5f*p.height;
+            ++sum[2];
+        }
+        return sum;
+    };
+    const auto f=centre(from),t=centre(to);
+    if(f[2]<4 || t[2]<4)return {};
+    const float x=(t[0]/t[2]-f[0]/f[2]+b.x-a.x)*(flags&2u ? -1.f : 1.f);
+    const float y=(t[1]/t[2]-f[1]/f[2]+b.y-a.y)*(flags&4u ? -1.f : 1.f);
+    // Keep small, anchored edits and deliberate teleports on their own
+    // timeline. Transparent arc effects must not pull the body with them.
+    const float distance=x*x+y*y;
+    if(distance<16 || distance>64*64)return {};
+    unsigned anchors=0;
+    for(const auto &p:from) {
+        if(p.flags&0x3f8u)continue;
+        if(std::ranges::any_of(to,[&](const auto &q){
+            return p.u==q.u && p.v==q.v && p.width==q.width && p.height==q.height &&
+                !((p.flags^q.flags)&(3u|0x3f8u|(31u<<14)));
+        }))++anchors;
+    }
+    if(4*anchors>=std::min(f[2],t[2]))return {};
+    return {x,y};
+}
+
+// The square root of the rigid displacement, expressed in actor space.
+// Applying this transform twice must land on the authored destination.
+// This keeps a rotating detail on its arc instead of shortening its reach.
+inline scene_source::BattleShift::Rigid half_turn(float x,float y,float dx,float dy,int turn) {
+    const float radians=float(turn)*(3.14159265358979323846f/4096.f);
+    const float c=std::cos(radians),s=std::sin(radians),k=s/(1+c);
+    return {c,s,(1-c)*x+s*y+.5f*(dx+k*dy),(1-c)*y-s*x+.5f*(dy-k*dx)};
+}
+
+inline std::vector<scene_source::BattleShift::Rigid> midpoint(
+        const at1_hse_timeline::Group &from,const at1_hse_timeline::Group &to,
+        const at1_hse_timeline::Cel &a,const at1_hse_timeline::Cel &b,unsigned flags) {
+    // Layer births or removals can replace a hand while keeping its prop.
+    // Never advance one side of such a redraw on its own.
+    if(from.size()!=to.size() || from.size()>actor_scene::max_parts)return {};
+    const auto same=[](const auto &p,const auto &q) {
+        return p.u==q.u && p.v==q.v && p.width==q.width && p.height==q.height &&
+               p.x_scale==q.x_scale && p.y_scale==q.y_scale &&
+               !((p.flags^q.flags)&(3u|0x3f8u|(31u<<14)));
+    };
+    const int sx=flags&2u ? -1 : 1,sy=flags&4u ? -1 : 1;
+    std::vector<scene_source::BattleShift::Rigid> steps;
+    unsigned aligned=0;
+    for(unsigned i=0;i<from.size();++i) {
+        const auto &p=from[i];
+        if(!p.width || !p.height || (p.flags&0x3f8u))return {};
+        const auto paired=[&](const auto &q){return same(p,q);};
+        const auto it=std::ranges::find_if(to,paired);
+        if(it==to.end())continue;
+        if(std::find_if(std::next(it),to.end(),paired)!=to.end() ||
+           std::ranges::count_if(from,paired)!=1)return {};
+        ++aligned;
+        const auto &q=*it;
+        const int angle=((int(q.rotation)-p.rotation+2048)&4095)-2048;
+        if(!angle)continue;
+        const int dx=sx*(q.x+b.x-p.x-a.x),dy=sy*(q.y+b.y-p.y-a.y);
+        if(std::abs(angle)>1024 || std::abs(dx)>p.width || std::abs(dy)>p.height)return {};
+        if(steps.empty())steps.resize(from.size());
+        steps[i]=half_turn(sx*(p.x+a.x+.5f*p.width-128),sy*(p.y+a.y+.5f*p.height-128),
+                           float(dx),float(dy),angle*sx*sy);
+    }
+    if(4*aligned<3*from.size())return {};
+    return steps;
+}
+
+// All layers share a single offset and clock, including newly visible
+// parts. The command reader never changes the playback cursor.
+struct PoseMotion {
+    struct Cursor {
+        unsigned table{},command{},rate{},flags{},selection{};
+        bool operator==(const Cursor &) const=default;
+    };
+    Cursor cursor{};
+    int age{};
+    std::shared_ptr<const scene_source::BattleShift> shift;
+
+    void update(unsigned sprite,unsigned ordinal,const at1_actor_projection::SourcePart &part,std::int64_t now) {
+        using namespace at1_hse_timeline;
+        // Publish once. Only the display sampler may apply the transition;
+        // there is no active sampler while the EE records the pose.
+        const Cursor current{ld32(sprite+8),ld32(sprite+124),ld32(sprite+48),ld32(sprite+148),ld16(sprite+132)};
+        const auto elapsed=int(std::int16_t(ld16(sprite+128)));
+        const bool same=current==cursor && elapsed>=age;
+        age=elapsed;
+        if(same)return;
+        shift.reset();
+        cursor=current;
+        if(age<0 || current.selection || (current.flags&(paused|reverse|finished)))return;
+        const auto &clip=resolve(current.table,ld16(sprite+124));
+        const int index=ld16(sprite+126);
+        if(index>=clip.size())return;
+        const auto &cel=clip[index];
+        const float rate=std::bit_cast<float>(current.rate);
+        const float length=std::ceil(cel.duration*rate);
+        if(!(length>=2 && length<=120) || age>=length)return;
+        const auto group=clip.group(cel);
+        if(!group || group->size()<4 || ordinal>=group->size() || (*group)[ordinal]!=part)return;
+        using Motion=scene_source::BattleShift;
+        Motion motion{};
+        const auto adjacent=[&](int i) -> std::shared_ptr<const Group> {
+            if(i<0 || i>=clip.size() || std::ceil(clip[i].duration*rate)<2)return {};
+            return clip.group(clip[i]);
+        };
+        const auto tick=visual_state::tick_ns;
+        if(const auto next=adjacent(cel.next)) {
+            motion.outgoing=stack_shift(*group,*next,cel,clip[cel.next],current.flags);
+            for(auto &x:motion.outgoing)x*=.625f;
+            if(motion.outgoing==Motion::Shift{}) {
+                motion.midpoint=midpoint(*group,*next,cel,clip[cel.next],current.flags);
+                // Preserve long holds. A preparation may borrow at most
+                // half of the shorter of the two neighboring exposures.
+                const float span=std::min(length,std::ceil(clip[cel.next].duration*rate));
+                motion.lead=std::int64_t(span)*tick/2;
+            }
+        }
+        if(const auto prev=adjacent(cel.previous)) {
+            motion.incoming=stack_shift(*prev,*group,clip[cel.previous],cel,current.flags);
+            for(auto &x:motion.incoming)x*=-.375f;
+        }
+        if(motion.midpoint.empty() && motion.incoming==Motion::Shift{} && motion.outgoing==Motion::Shift{})return;
+        motion.start=now-age*tick;
+        motion.duration=std::int64_t(length)*tick;
+        shift=std::make_shared<const Motion>(std::move(motion));
+    }
+};
 enum class Shape : unsigned { strip, rectangle, rotated_strip };
 inline constexpr unsigned stride=35904,first=0xdfee0,slots=23,sprite_at=28080;
 inline constexpr std::uint32_t resource_tag=0x42482000u;
@@ -681,10 +822,16 @@ struct PartGeometry {
 struct Part {
     PartGeometry geometry;
     std::shared_ptr<const scene_source::WorldDraw> placement;
+
+    bool same_chart(unsigned tint,const std::shared_ptr<const scene_source::BattleShift> &motion) const {
+        // Even a stationary layer must switch with the moving silhouette.
+        return placement && placement->tint==tint && placement->battle_shift==motion;
+    }
 };
 struct Actor {
     unsigned address{};
     std::uint64_t lifetime{};
+    PoseMotion motion;
     std::array<Part,actor_scene::max_parts> parts{};
 };
 inline std::array<Actor,slots> actors{};
@@ -744,8 +891,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto ordinal=at1_actor_projection::ordinal(cpu);
     if(!source || !range(context,kContextBytes) ||
        !field_camera::span(cpu.r[16].w[0],52) || cpu.r[16].w[0]!=ld32(context) ||
-       ordinal>=actor_scene::max_parts || ld32(sp+192) ||
-       ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)return false;
+       ordinal>=actor_scene::max_parts || ld32(sp+192))return false;
     const bool rectangle=shape==Shape::rectangle,rotated=shape==Shape::rotated_strip;
     const unsigned vertices_count=rectangle ? 2u : 4u;
     const auto *invocation=at1_actor_projection::active(cpu);
@@ -797,7 +943,18 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto flags=source->flags,actor_flags=ld32(sprite+148);
     geometry.u=texture_interval(source->u,source->width,bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
     geometry.v=texture_interval(source->v,source->height,bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
-    const scene_source::Basis billboard{model[0],model[1],model[2]};
+    // The projected writer postmultiplies the clip chart by the HSE
+    // scale. Carry it on the two billboard axes, leaving the anchor
+    // and the unscaled mesh used by the projection owner intact.
+    scene_source::Basis billboard{model[0],model[1],model[2]};
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto scale=ld32(sprite+140+4*axis);
+        if(scale==fp::kOne)continue;
+        const auto factor=std::bit_cast<float>(scale);
+        if(!std::isnormal(factor) || factor<0)return false;
+        for(auto &value:billboard[axis])value*=factor;
+        if(!scene_source::finite(billboard[axis]))return false;
+    }
     const auto &anchor=model[3];
     const auto color=ld32(cpu.r[20].w[0]+116);
     const auto alpha=::at1::hse_source::part_alpha(color>>24,flags);
@@ -807,8 +964,10 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto palette=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tex0);
     const auto &prior=record.placement;
     const bool unchanged=prior && record.geometry==geometry;
-    if(!unchanged || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
-       std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
+    slot.motion.update(sprite,ordinal,*source,scene_source::source_time_ns(ps2::now(),kEeClock));
+    const bool same_cel=unchanged && record.same_chart(tint,slot.motion.shift);
+    if(!same_cel || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
+       std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) ||
        prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
         scene_source::WorldDraw placement;
         placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
@@ -818,13 +977,15 @@ inline bool draw(Cpu &cpu,Shape shape) {
         // tint. Publish them together at the HSE seal, including the first
         // appearance after an omitted part. A palette-only change keeps
         // this local chart and has its own material event.
-        placement.actor_local_revision=unchanged && prior->tint==tint ?
+        placement.actor_local_revision=same_cel ?
             prior->actor_local_revision : at1_geometry::world_resources.next_revision();
         placement.source.version=scene_source::qmap_version;
         placement.source.kind=scene_source::actor_sprite;
         placement.billboard=billboard;placement.anchor=anchor;
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
+        placement.battle_shift=slot.motion.shift;
+        placement.battle_layer=std::uint8_t(ordinal);
         if(!scene_source::valid(placement,camera->get()))return false;
         record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(placement))};
     }

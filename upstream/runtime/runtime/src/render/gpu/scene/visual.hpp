@@ -320,6 +320,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct World {
         std::shared_ptr<const WorldInstance> object;
         std::shared_ptr<const PastResources> resources;
+        std::int64_t chart_since{};
+        std::int64_t placement_seal{-1};
         // Membership is an independently published owner channel. Every
         // composition holding this instance observes its exact death event.
         std::shared_ptr<WorldLifetime> lifetime;
@@ -327,6 +329,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             std::shared_ptr<WorldLifetime> life;
             std::shared_ptr<const PastResources> resources;
             std::shared_ptr<const WorldInstance> object;
+            std::int64_t chart_since{};
         };
         std::shared_ptr<const std::vector<Membership>> prior_memberships;
         bool authored=true;
@@ -338,11 +341,13 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // membership interval, including samples before a gap.
         struct Selection {
             const WorldInstance *node{},*author{};
+            std::int64_t chart_since{};
         };
         Selection select(std::int64_t time,bool authored_only=false) const {
-            if(authored_only)return authored ? Selection{object.get(),object.get()} : Selection{};
+            if(authored_only)return authored ? Selection{object.get(),object.get(),chart_since} : Selection{};
             auto past=resources.get();
             auto author=object.get();
+            auto since=chart_since;
             if(lifetime && !visual_state::world_visible(lifetime,time)) {
                 if(!prior_memberships)return {};
                 const auto prior=std::ranges::find_if(*prior_memberships,[&](const auto &entry) {
@@ -351,8 +356,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if(prior==prior_memberships->end())return {};
                 past=prior->resources.get();
                 author=prior->object.get();
+                since=prior->chart_since;
             }
-            return {ResourceWindow::at(past,time,author),author};
+            const auto sample=ResourceWindow::at(past,time,author,since);
+            return {sample.value,author,sample.since_ns};
         }
         void initialize_lifetime(bool fixed=false) {
             if(lifetime && (fixed || !lifetime->fixed_source))return;
