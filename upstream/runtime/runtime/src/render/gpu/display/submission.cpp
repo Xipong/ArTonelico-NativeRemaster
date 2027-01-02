@@ -153,13 +153,10 @@ bool can_record(SubmissionTurns::Work work) {
     const auto limit=g_present_capture.armed() ? LiveSubmissions::capture_limit : LiveSubmissions::limit;
     const auto queued=post::g_state ? post::g_state->outstanding() : 0;
     if (!queued) {
-        if (g_live_submissions.available()) free=limit-g_live_submissions.size;
+        free=g_live_submissions.available(limit);
     } else if (queued<limit) {
-        // The active command owns one credit. The preceding native fence
-        // is the only other possible owner, even if recording has stalled.
         const auto previous=post::g_state->previous_fence.load(std::memory_order_acquire);
-        if (at1VkDeviceObserveCompletedPrefix(g_device,previous)==previous)
-            free=limit-queued;
+        free=LiveSubmissions::handoff_credits(g_device,limit,queued,previous);
     }
     return submission_turns.admit(work,free);
 }
@@ -186,7 +183,7 @@ void run(Job &j) {
     const VisualCpuTimer recording(bool(j.visual));
     At1VkCommandBuffer cmd;
     {
-        const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
+        const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size()};
         cmd=draw_trace::finish(j.enc);
     }
     const auto recorded_cpu_ns=recording.elapsed_ns();
@@ -632,55 +629,33 @@ void LiveSubmissions::capture_submitted(At1VkSubmissionIndex fence,const std::sh
     }
 
 void LiveSubmissions::bind_queue() {
-        g_window_payload_pool.clear();
-        captures.clear();
-        ++epoch;
-        size=next=0;
-        last=completed=0;
-    }
-
-void LiveSubmissions::retire_through(At1VkSubmissionIndex index) {
-        // A successful completion for this queue also completes its prefix.
-        if (index<=completed || index>last) return;
-        completed=index;
-        while (size && fences[(next+limit-size)%limit]<=completed) --size;
-    }
+    g_window_payload_pool.clear();
+    captures.clear();
+    ++epoch;
+    bind(g_device);
+}
 
 void LiveSubmissions::collect() {
-        // Vulkan already owns the fence and observes it during the existing
-        // polls. Reuse that completed prefix without another callback ring,
-        // callback allocation or GPU query for every renderer submission.
-        const auto done=std::min(last,at1VkDeviceGetCompletedSubmissionIndex(g_device));
-        if (done>completed && done<last) partial_retirements.fetch_add(1,std::memory_order_relaxed);
-        retire_through(done);
-        service_captures();
-    }
+    SubmissionQueue::collect();
+    service_captures();
+}
 
-bool LiveSubmissions::available() {
-        require_live_device();
-        const auto budget = g_present_capture.armed() ? capture_limit : limit;
-        if (size >= budget) {
-            collect();
-            if (size >= budget) poll();
-        }
-        return size < budget;
-    }
+unsigned LiveSubmissions::available(unsigned budget) {
+    return SubmissionQueue::available(budget,require_live_device,[this] { service_captures(); });
+}
 
 void LiveSubmissions::admit(const char *route, std::uint64_t frame) {
-        if (available()) return;
-        const auto budget = g_present_capture.armed() ? capture_limit : limit;
-        while (size >= budget) {
-            const LiveStep step{LiveStep::fence, route, frame, 0, size};
-            const auto oldest = fences[(next + limit - size) % limit];
+    const auto budget = g_present_capture.armed() ? capture_limit : limit;
+    SubmissionQueue::admit(budget,require_live_device,[this] { service_captures(); },
+        [&](At1VkSubmissionIndex oldest, auto wait) {
+            const LiveStep step{LiveStep::fence, route, frame, 0, size()};
             hitch_history::mark("wait-for-submission", route, frame, oldest, epoch);
-            at1VkDevicePoll(g_device, true, &oldest);
-            require_live_device();
-            collect();
+            wait();
             waits.fetch_add(1, std::memory_order_relaxed);
             if (step.tail.begin != tail_trace::Clock::time_point{})
                 tail_trace::event("oldest-fence-index",frame,oldest,epoch,step.tail.begin,tail_trace::Clock::now());
-        }
-    }
+        });
+}
 
 At1VkSubmissionIndex LiveSubmissions::submit(At1VkCommandBuffer cmd, const char *route, std::uint64_t frame,
                               std::uint64_t commands, SurfaceWorker *surface) {
@@ -694,11 +669,8 @@ At1VkSubmissionIndex LiveSubmissions::submit(At1VkCommandBuffer cmd, const char 
 
 At1VkSubmissionIndex LiveSubmissions::submit(std::span<const At1VkCommandBuffer> batch, const char *route, std::uint64_t frame,
                               std::uint64_t commands, SurfaceWorker *surface) {
-        // Vulkan owns the submission fence. An error may have executed part of
-        // the batch, so it cannot be retried or acknowledged as a picture.
-        const LiveStep step{LiveStep::queue, route, frame, commands, size};
-        const auto fence = surface ? at1VkSubmitWithAdmission(g_device,batch.size(),batch.data(),SurfaceWorker::admitted,surface) :
-            at1VkSubmit(g_device,batch.size(),batch.data());
+    const LiveStep step{LiveStep::queue, route, frame, commands, size()};
+    const auto validate = [&](At1VkSubmissionIndex fence) {
         hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
@@ -709,18 +681,14 @@ At1VkSubmissionIndex LiveSubmissions::submit(std::span<const At1VkCommandBuffer>
         if (step.tail.begin != tail_trace::Clock::time_point{})
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
         if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
-        last=fence;
-        fences[next] = fence;
-        next = (next + 1) % limit;
-        ++size;
-        collect();
-        return fence;
-    }
+    };
+    const auto fence = SubmissionQueue::submit(batch,validate,surface ? SurfaceWorker::admitted : nullptr,surface);
+    collect();
+    return fence;
+}
 
 void LiveSubmissions::poll() {
-        at1VkDevicePoll(g_device, false, nullptr);
-        require_live_device();
-        collect();
-    }
+    SubmissionQueue::poll(require_live_device,[this] { service_captures(); });
+}
 
 } // namespace ps2::renderer::gpu::detail

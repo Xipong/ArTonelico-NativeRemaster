@@ -85,6 +85,7 @@ RUNTIME_PREFIX = 'upstream/runtime/'
 PROGRAM_BANK_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_banks.py'
 MEDIA_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_media.py'
 DISPATCH_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_dispatch.py'
+VULKAN_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_vulkan.py'
 PROGRAM_BANK_READER = RUNTIME_PREFIX + 'core/runtime/include/ps2/program_banks.hpp'
 HD_RUNTIME = (
     *('runtime/src/render/gpu/' + name for name in (
@@ -112,6 +113,8 @@ _TEXTURE_LABEL_RUNTIME = (
 TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
 RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BANK_TOOL.removeprefix(RUNTIME_PREFIX),
                     MEDIA_TOOL.removeprefix(RUNTIME_PREFIX), DISPATCH_TOOL.removeprefix(RUNTIME_PREFIX),
+                    VULKAN_TOOL.removeprefix(RUNTIME_PREFIX),
+                    'core/runtime/include/ps2/range_reader.hpp', 'core/runtime/include/ps2/replay_cache.hpp',
                     'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
                     'core/host/input/analog.hpp', 'core/host/native_input_coordinates.hpp',
                     'core/host/controller_motion.hpp', 'core/host/wsl_code_prewarm.hpp',
@@ -177,6 +180,8 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     *('core/runtime/src/render/gpu/' + name for name in (
                         'display_device.hpp', 'surface_compositor.hpp', 'surface_control.hpp',
                         'surface_frame.hpp', 'surface_programs.hpp', 'surface_resize.hpp',
+                        'submission_queue.hpp', 'raster_compiler.hpp', 'resource_pool.hpp',
+                        'prepared_vertex_cache.hpp', 'descriptor_cache.hpp',
                         'surface_worker.hpp', 'visual_scene_output.hpp',
                         'native_alpha_support.hpp', 'native_depth_sync.hpp', 'native_image_views.hpp',
                         'native_atlas_apron.hpp', 'native_atlas_cache.hpp', 'native_atlas_pixels.hpp',
@@ -264,6 +269,7 @@ DISC_READ_RUNTIME_ADAPTERS = (
 AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'core/runtime/src/iop/native_adx.cpp',
                           'core/runtime/include/ps2/native_adx.hpp', 'core/runtime/include/ps2/audio_source_work.hpp',
+                          'core/runtime/include/ps2/replay_cache.hpp',
                           'core/runtime/include/ps2/native_stereo_stream.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
@@ -351,7 +357,7 @@ def source_file(root: Path, name: str) -> Path:
 def engine_tool(name: str) -> ModuleType:
     """Use exactly this SOURCE tree, independent of sys.path or cached bytecode."""
     member = RUNTIME_PREFIX + f'core/tools/{name}.py'
-    if member not in (PROGRAM_BANK_TOOL, MEDIA_TOOL, DISPATCH_TOOL):
+    if member not in (PROGRAM_BANK_TOOL, MEDIA_TOOL, DISPATCH_TOOL, VULKAN_TOOL):
         raise ValueError(f'unknown runtime tool: {name}')
     path = source_file(Path(__file__).resolve().parents[1], member)
     module = ModuleType(name)

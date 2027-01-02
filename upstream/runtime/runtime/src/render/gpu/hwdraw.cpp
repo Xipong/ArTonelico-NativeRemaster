@@ -361,7 +361,7 @@ void scene_submitted() {
     LV.applied_raster={};
     // The tape and its bank-specific inputs can retire together. The exact
     // setup range, sampler and immutable texture still identify a reusable set.
-    source_scene_bindings().release_surface_inputs(LV.dummy_depth);
+    source_scene_bindings().release_surface_inputs([](const auto &key){return key.depth!=LV.dummy_depth;});
     scene_dialogue_cancel();
     // The async source owner drains this handoff before encoding the next
     // source. Visual evaluation submits or discards its encoder while its

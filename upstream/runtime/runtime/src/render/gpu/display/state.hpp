@@ -18,6 +18,7 @@
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
 #include "surface_compositor.hpp"
+#include "submission_queue.hpp"
 #include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "visual_clock.hpp"
@@ -37,6 +38,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_canvas.hpp"
+#include "resource_pool.hpp"
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
@@ -224,25 +226,7 @@ struct WindowLayer {
     std::shared_ptr<const Payload> gpu;
     void use(At1VkEncoder) const;
 
-    // Visual recording and submission own these readers on the same thread.
-    // Only their successful image submission can retire a recorded slot.
-    // Vulkan command lists retain the resources, not the C++ Payload wrapper.
-    class Pool {
-        struct Slot {
-            std::shared_ptr<Payload> payload;
-            At1VkSubmissionIndex last_submit{};
-            bool recorded{};
-        };
-        std::array<Slot,4> slots_{};
-        static bool reusable(const Slot &slot,At1VkSubmissionIndex completed);
-    public:
-        std::shared_ptr<Payload> acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed);
-        void remember(const std::shared_ptr<Payload> &payload,At1VkSubmissionIndex completed);
-        bool exclusive(const std::shared_ptr<const Payload> &payload);
-        void record(const Payload *payload);
-        void submitted(At1VkSubmissionIndex fence);
-        void clear();
-    };
+    using Pool=CompletedResourcePool<Payload,4>;
 };
 
 extern at1::window_ui::Pictures<WindowLayer> g_window_pictures;
@@ -443,25 +427,19 @@ struct LiveStep {
 // admits live work before submitting or handing a slot to the single post
 // worker. The next owner drains before reusing queue or CPU bookkeeping.
 
-struct LiveSubmissions {
-    static constexpr unsigned limit = post::State::capacity, capture_limit = 1;
-
-    std::array<At1VkSubmissionIndex, limit> fences{};
-    At1VkSubmissionIndex last{}, completed{};
+struct LiveSubmissions : SubmissionQueue<post::State::capacity> {
+    static constexpr unsigned capture_limit = 1;
     std::uint64_t epoch{};
-    unsigned size = 0, next = 0;
-    std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
+    std::atomic<std::uint64_t> waits{0};
     CaptureCompletionQueue<CaptureReadback::Result> captures;
     void service_captures();
     void capture_submitted(At1VkSubmissionIndex fence,const std::shared_ptr<CaptureReadback::Result> &capture);
 
     void bind_queue();
 
-    void retire_through(At1VkSubmissionIndex index);
-
     void collect();
 
-    bool available();
+    unsigned available(unsigned budget);
 
     void admit(const char *route = "gpu", std::uint64_t frame = 0);
 

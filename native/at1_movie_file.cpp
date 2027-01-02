@@ -3,26 +3,18 @@
 #include "at1_archive_io.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/range_reader.hpp"
 #include "ps2/state.hpp"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
-#include <condition_variable>
 #include <cstdint>
-#include <cstring>
-#include <deque>
-#include <future>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
-#include <vector>
 
 namespace ps2::at1_movie_file {
 namespace {
@@ -32,7 +24,6 @@ constexpr std::uint32_t slot_size = 72;
 constexpr std::uint32_t slot_count = 40;
 constexpr std::uint32_t synchronous_reads = 0x8e9dd4;
 constexpr std::size_t path_limit = 512;
-using Bytes = std::vector<std::uint8_t>;
 
 enum class Status : std::uint8_t { idle, ready, pending, error };
 
@@ -40,92 +31,17 @@ struct Range {
     std::uint32_t offset{}, size{}, destination{}, requested{};
 };
 
-struct Pending {
-    Range range;
-    std::shared_ptr<std::atomic_bool> canceled;
-    std::future<Bytes> result;
-};
-
-// DVCI calls remain on the EE owner. The worker only reads file bytes from
-// a retained mount. It never writes to the decoder's buffer.
-class Reader {
-    struct Job {
-        disc::NativeFile file;
-        Range range;
-        std::promise<Bytes> completion;
-        std::shared_ptr<std::atomic_bool> canceled;
-    };
-
-public:
-    ~Reader() {
-        if (!thread_.joinable()) return;
-        {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        available_.notify_one();
-        thread_.join();
-    }
-
-    Pending submit(disc::NativeFile file, Range range) {
-        Job job{std::move(file), range, {}, std::make_shared<std::atomic_bool>(false)};
-        Pending pending{range, job.canceled, job.completion.get_future()};
-        if (!range.size) {
-            job.completion.set_value(Bytes{});
-            return pending;
-        }
-        {
-            std::lock_guard lock(mutex_);
-            std::erase_if(waiting_, [](const Job &item) { return item.canceled->load(); });
-            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-            waiting_.push_back(std::move(job));
-        }
-        available_.notify_one();
-        return pending;
-    }
-
-private:
-    void run() {
-        for (;;) {
-            std::optional<Job> job;
-            {
-                std::unique_lock lock(mutex_);
-                available_.wait(lock, [&] { return stopping_ || !waiting_.empty(); });
-                if (stopping_) return;
-                job.emplace(std::move(waiting_.front()));
-                waiting_.pop_front();
-            }
-            if (job->canceled->load()) continue;
-            try {
-                Bytes bytes(job->range.size);
-                job->file.read(job->range.offset, bytes.data(), bytes.size());
-                job->completion.set_value(std::move(bytes));
-            } catch (...) {
-                job->completion.set_exception(std::current_exception());
-            }
-            // The completed source can be the last owner of a whole mount.
-            // Release it before reacquiring the lock used by new admissions.
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable available_;
-    std::deque<Job> waiting_;
-    std::thread thread_;
-    bool stopping_{};
-};
-
 struct File {
     std::string name;
     disc::NativeFile source;
     Status status{};
     std::uint64_t cursor{}, completed{};
-    std::optional<Pending> pending;
+    std::optional<Range> pending;
     bool source_transport{};
     std::uint32_t first_sector{};
 };
 
-Reader reader;
+RangeReader<disc::NativeFile, slot_count> reader;
 std::array<std::optional<File>, slot_count> opened;
 std::uint64_t pending_slots{};
 std::uint64_t source_slots{};
@@ -159,14 +75,15 @@ constexpr std::uint64_t slot_bit(unsigned index) { return std::uint64_t{1} << in
 
 void begin_read(unsigned index, Range range) {
     auto &file = *opened[index];
-    file.pending.emplace(reader.submit(file.source, range));
+    reader.submit(index, file.source, range.offset, range.size);
+    file.pending = range;
     file.status = Status::pending;
     pending_slots |= slot_bit(index);
 }
 
 void discard(unsigned index) {
     auto &file = *opened[index];
-    if (file.pending) file.pending->canceled->store(true);
+    if (file.pending) reader.cancel(index);
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
 }
@@ -186,18 +103,17 @@ void complete(unsigned index, bool synchronous) {
         return;
     }
     // Leave this slot pending without holding up other decoder buffers.
-    if (!synchronous && !disc::read_ready(file.pending->result)) return;
-    auto pending = std::move(*file.pending);
+    if (!synchronous && !disc::read_ready(reader.result(index))) return;
+    const auto range = *file.pending;
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
     try {
-        const auto bytes = pending.result.get();
-        if (!disc::native_read_current(file.source.mount) ||
-            bytes.size() != pending.range.size || !valid(file, pending.range))
+        const auto bytes = reader.take(index);
+        if (!disc::native_read_current(file.source.mount) || bytes.size() != range.size || !valid(file, range))
             throw std::runtime_error("invalid movie read result");
-        if (!bytes.empty()) copy_to_ram(pending.range.destination, bytes.data(), bytes.size());
-        file.cursor += pending.range.size;
-        file.completed = synchronous ? std::uint64_t{pending.range.requested} * disc::kSector : pending.range.size;
+        if (!bytes.empty()) copy_to_ram(range.destination, bytes.data(), bytes.size());
+        file.cursor += range.size;
+        file.completed = synchronous ? std::uint64_t{range.requested} * disc::kSector : range.size;
         file.status = Status::ready;
     } catch (const std::exception &) {
         file.status = Status::error;
@@ -555,7 +471,7 @@ void source_state(ps2::state::Stream &stream) {
             continue;
         }
         if (file.status != Status::pending) continue;
-        Range range = stream.saving() ? file.pending->range : Range{};
+        Range range = stream.saving() ? *file.pending : Range{};
         stream.pod(range.offset);
         stream.pod(range.size);
         stream.pod(range.destination);

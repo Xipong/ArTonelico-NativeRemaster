@@ -1,7 +1,7 @@
 #pragma once
 
 #include "visual.hpp"
-#include "native_recording_upload.hpp"
+#include "prepared_vertex_cache.hpp"
 #include "../../world_retirement_pages.hpp"
 
 namespace ps2::renderer::gpu::hw {
@@ -24,28 +24,7 @@ struct SceneShadow {
 
 using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
 
-// A replay page can become immutable after its prepared rows recur. Moving
-// its owner out of writable makes later upload reservations unable to replace
-// those bytes. Receipts name a reservation, not a recycled buffer address.
-struct WorldVertexPages {
-    using Receipt=NativeUploadSlab::Receipt;
-    using Publication=NativeUploadSlab::Publication;
-    struct Resident {
-        SceneBuffer storage;
-        std::uint64_t generation{},capacity{},used{};
-    };
-    struct Run {
-        std::vector<std::uint64_t> rows;
-        Receipt upload;
-        std::uint64_t used{},recording{};
-    };
-    static constexpr unsigned run_ways=4,run_sets=64;
-    std::array<SceneBuffer,3> writable;
-    std::array<Publication,3> publications;
-    std::vector<Resident> resident;
-    std::array<Run,run_ways*run_sets> runs;
-    std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
-};
+using WorldVertexPages=PreparedVertexPages;
 
 // Optional lookup never owns a scene or its GPU storage. A source backlog
 // can retain many different Screen tapes; admission compares only candidates

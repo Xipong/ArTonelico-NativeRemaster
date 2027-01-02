@@ -19,287 +19,20 @@ public:
         return basis ? projection_.sample(camera.projection,*basis) : nullptr;
     }
 };
-// CPU rows are immutable recipes, independently retained by pending draws.
-// GPU residency belongs to an ordered compatible run, not an individual mesh:
-// a changed roster therefore still paints one contiguous range per bucket.
-class PreparedVertexCache {
-    using Index=std::uint16_t;
-    // A repeating 1,100-instance source must survive one complete traversal
-    // in both the probation FIFO and the active LRU. The byte cap still
-    // limits larger geometry independently of the number of row recipes.
-    static constexpr Index capacity=2048,bucket_count=1024,none=capacity;
-public:
-    struct Key {
-        std::uint64_t revision,variant;
-        std::uint32_t si,flags,size,texel;
-        bool operator==(const Key &) const =default;
-    };
-    static_assert(sizeof(Key)==32);
-    struct Entry {
-        std::weak_ptr<const WorldMesh> mesh;
-        Key key{};
-        std::shared_ptr<PreparedWorldRows> rows;
-        std::size_t retained{};
-        std::uint64_t hash{};
-        Index hash_previous=none,hash_next=none,previous=none,next=none;
-        bool ready{};
-    };
-private:
-    static constexpr std::size_t retained_limit=32ull<<20;
-    // Key only immutable mesh and material data. Camera, pose and lighting
-    // are sampled by the shader. This bounded probation table owns no geometry;
-    // cold keys keep the ordinary GPU vertex route and cannot evict useful
-    // prepared rows. All slots share one FIFO: a crowded hash bucket must
-    // not reject a recurring mesh forever while other buckets are empty.
-    // The intrusive index owns no allocations or geometry. A full hash
-    // collision can only admit extra preparation, never reuse another key.
-    struct Observation {
-        std::uint64_t hash{},recording{};
-        Index previous=none,next=none;
-    };
-    std::array<Observation,capacity> observations_{};
-    std::array<Index,capacity> observation_buckets_=[] {
-        std::array<Index,capacity> heads;heads.fill(none);return heads;
-    }();
-    Index next_observation_{};
-    std::unique_ptr<Entry[]> entries_;
-    std::array<Index,bucket_count> buckets_;
-    Index free_{},newest_=none,oldest_=none;
-    std::size_t retained_{};
-    std::uint64_t serial_{},row_identity_{};
-    static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
-    bool recurring(std::uint64_t hash,std::uint64_t recording) {
-        assert(recording);
-        const auto head=(hash^(hash>>32))%observation_buckets_.size();
-        for(auto index=observation_buckets_[head];index!=none;index=observations_[index].next) {
-            auto &seen=observations_[index];
-            if(seen.hash==hash) {
-                const bool repeated=seen.recording!=recording;
-                seen.recording=recording;
-                return repeated;
-            }
-        }
-        const auto index=next_observation_;
-        next_observation_=(index+1)%observations_.size();
-        auto &slot=observations_[index];
-        if(slot.recording) {
-            const auto prior=(slot.hash^(slot.hash>>32))%observation_buckets_.size();
-            if(slot.previous!=none)observations_[slot.previous].next=slot.next;
-            else observation_buckets_[prior]=slot.next;
-            if(slot.next!=none)observations_[slot.next].previous=slot.previous;
-        }
-        slot={hash,recording,none,observation_buckets_[head]};
-        if(slot.next!=none)observations_[slot.next].previous=index;
-        observation_buckets_[head]=index;
-        return false;
-    }
-    void unlink_recent(Index index) {
-        auto &entry=entries_[index];
-        if(entry.previous!=none)entries_[entry.previous].next=entry.next;
-        else newest_=entry.next;
-        if(entry.next!=none)entries_[entry.next].previous=entry.previous;
-        else oldest_=entry.previous;
-        entry.previous=entry.next=none;
-    }
-    void link_recent(Index index) {
-        auto &entry=entries_[index];
-        entry.previous=none;entry.next=newest_;
-        if(newest_!=none)entries_[newest_].previous=index;
-        else oldest_=index;
-        newest_=index;
-    }
-    void unlink(Index index) {
-        auto &entry=entries_[index];
-        if(entry.hash_previous!=none)entries_[entry.hash_previous].hash_next=entry.hash_next;
-        else buckets_[bucket(entry.hash)]=entry.hash_next;
-        if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=entry.hash_previous;
-        entry.hash_previous=entry.hash_next=none;
-        unlink_recent(index);
-    }
-    void discard(Index index) {
-        unlink(index);
-        auto &entry=entries_[index];
-        retained_-=entry.retained;entry=Entry{};
-        entry.hash_next=free_;free_=index;
-    }
-    void touch(Index index) {
-        if(newest_!=index) {unlink_recent(index);link_recent(index);}
-    }
-    void evict_resident() {
-        auto &pages=LV.world_vertex_pages;
-        const auto oldest=std::ranges::min_element(pages.resident,{},&WorldVertexPages::Resident::used);
-        pages.resident_bytes-=oldest->capacity;
-        pages.resident.erase(oldest);
-    }
-    void trim() {
-        auto &pages=LV.world_vertex_pages;
-        while(!pages.resident.empty() && retained_+pages.run_bytes+pages.resident_bytes>retained_limit)
-            evict_resident();
-        while(retained_+pages.run_bytes>retained_limit) {
-            assert(oldest_!=none);
-            discard(oldest_);
-        }
-    }
-
-    bool promote(std::size_t slot) {
-        auto &pages=LV.world_vertex_pages;
-        auto &publication=pages.publications[slot];
-        if(!pages.writable[slot] || !publication.bytes)return false;
-        const auto required=retained_+pages.run_bytes+publication.capacity;
-        if(required>retained_limit)return false;
-        while(required+pages.resident_bytes>retained_limit)evict_resident();
-        // Copy the owner before removing the writable slot. An allocation
-        // failure leaves its sealed publication available for another try.
-        pages.resident.push_back({pages.writable[slot],publication.generation,publication.capacity,++serial_});
-        pages.resident_bytes+=publication.capacity;++pages.promotions;
-        pages.writable[slot].reset();publication={};
-        return true;
-    }
-    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt,NativeUploadSlab &recording,
-                            bool recurring) {
-        if(!receipt.generation)return {};
-        auto &pages=LV.world_vertex_pages;
-        const auto reused=[&](At1VkBuffer buffer) {
-            pages.reused_bytes+=receipt.size;
-            return NativeBufferSlice{buffer,receipt.offset,receipt.size};
-        };
-        // A recording can use its own unsealed rows without pinning a page.
-        // Repeated keys at a new camera time are not cross-frame recurrence.
-        if(const auto slice=recording.reuse(receipt);slice.buffer)return reused(slice.buffer);
-        for(auto &page:pages.resident)if(page.generation==receipt.generation) {
-            page.used=++serial_;
-            return reused(page.storage.get());
-        }
-        for(std::size_t i=0;i<pages.writable.size();++i) {
-            const auto &publication=pages.publications[i];
-            if(publication.generation!=receipt.generation || receipt.offset>publication.bytes ||
-               receipt.size>publication.bytes-receipt.offset)continue;
-            if(!recurring)return reused(pages.writable[i].get());
-            if(promote(i))return reused(pages.resident.back().storage.get());
-        }
-        return {};
-    }
-public:
-    struct Usage {std::uint64_t cpu_bytes,resident_bytes,run_bytes,resident_pages,promotions,reused_bytes;};
-    Usage usage() const {
-        const auto &pages=LV.world_vertex_pages;
-        return {retained_,pages.resident_bytes,pages.run_bytes,pages.resident.size(),pages.promotions,pages.reused_bytes};
-    }
-    // Only repeated observations admit a miss. Its old rows may be rewritten
-    // only when no queued run still owns them. A cold result is not a cached
-    // rejection: the same exact key can enter on a later recording.
-    std::pair<Entry *,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key,
-                                   std::uint64_t recording) {
-        const auto hash=XXH3_64bits(&key,sizeof(key)) ^
-            (reinterpret_cast<std::uintptr_t>(mesh.get())*0x9e3779b97f4a7c15ull);
-        const auto head=bucket(hash);
-        Index index=entries_ ? buckets_[head] : none;
-        for(;index!=none;index=entries_[index].hash_next) {
-            auto &entry=entries_[index];
-            if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
-                touch(index);
-                if(entry.ready)return {&entry,true};
-                break; // a previous failed build must retry, not cache failure
-            }
-        }
-        if(index==none) {
-            if(!recurring(hash,recording))return {nullptr,false};
-            if (!entries_) {
-                entries_=std::make_unique<Entry[]>(capacity);
-                buckets_.fill(none);
-                for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
-            }
-            if(free_!=none) {index=free_;free_=entries_[index].hash_next;}
-            else {index=oldest_;unlink(index);}
-            auto &entry=entries_[index];
-            entry.mesh=mesh;entry.key=key;entry.hash=hash;
-            entry.hash_previous=none;entry.hash_next=buckets_[head];
-            if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=index;
-            buckets_[head]=index;link_recent(index);
-        }
-        auto &entry=entries_[index];
-        // Keep the slot indexed while filling it, but publish readiness only
-        // in retain(). Allocation/build exceptions therefore leave a retryable
-        // key and never put one slot in both the free and active lists.
-        entry.ready=false;
-        if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
-        if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
-        return {&entry,false};
-    }
-    // The exact ordered IDs include duplicate meshes. Material bindings and
-    // rotating uniform offsets bound a run but do not identify its row bytes.
-    template<class Input>
-    NativeBufferSlice upload(std::size_t count,const Input &input,std::uint64_t hash=0,std::uint64_t bytes=0) {
-        assert(count);
-        auto &recording=*input(0).recording;
-        // The source recorder already accumulated these facts while forming
-        // the run. Standalone callers can supply only their ordered inputs.
-        if(!bytes) {
-            hash=14695981039346656037ull;
-            for(std::size_t i=0;i<count;++i) {
-                const auto &value=input(i);
-                assert(value && value.recording==&recording);
-                hash=(hash^value.rows->identity)*1099511628211ull;
-                bytes+=value.rows->bytes();
-            }
-        }
-        assert(recording.fits_page(bytes));
-        auto &pages=LV.world_vertex_pages;
-        auto *set=pages.runs.data()+((hash^(hash>>32))%WorldVertexPages::run_sets)*WorldVertexPages::run_ways;
-        auto *entry=set;
-        bool hit=false;
-        for(unsigned i=0;i<WorldVertexPages::run_ways;++i) {
-            auto &candidate=set[i];
-            if(candidate.used && candidate.rows.size()==count) {
-                bool equal=true;
-                for(std::size_t j=0;j<count && equal;++j)equal=candidate.rows[j]==input(j).rows->identity;
-                if(equal) {entry=&candidate;hit=true;break;}
-            }
-            if(!candidate.used || (entry->used && candidate.used<entry->used))entry=&candidate;
-        }
-        const bool recurring=hit && entry->recording!=recording.recording();
-        if(hit) {
-            if(const auto slice=reuse(entry->upload,recording,recurring);slice.buffer) {
-                entry->used=++serial_;entry->recording=recording.recording();
-                return slice;
-            }
-        } else {
-            const auto old=entry->rows.capacity()*sizeof(std::uint64_t);
-            entry->rows.resize(count);
-            pages.run_bytes=pages.run_bytes-old+entry->rows.capacity()*sizeof(std::uint64_t);
-            for(std::size_t i=0;i<count;++i)entry->rows[i]=input(i).rows->identity;
-            entry->upload={};entry->used=0;
-            trim();
-        }
-        const auto slice=recording.append(bytes,bytes,[&](std::byte *out) {
-            for(std::size_t i=0;i<count;++i) {
-                const auto &rows=*input(i).rows;
-                std::memcpy(out,rows.vertices.data(),rows.bytes());out+=rows.bytes();
-            }
-        });
-        entry->upload=recording.receipt(slice);entry->used=++serial_;entry->recording=recording.recording();
-        if(recurring)recording.mark_reused();
-        return slice;
-    }
-    void promote_ready() {
-        auto &pages=LV.world_vertex_pages;
-        for(std::size_t i=0;i<pages.writable.size();++i)
-            if(pages.publications[i].reused)promote(i);
-    }
-    // Cached CPU capacities, ordered-ID capacities and actual immutable GPU
-    // page allocations share one budget. Pending/GPU readers own live inputs
-    // independently through cancellation or their last submission fence.
-    void retain(Entry &entry) {
-        const auto bytes=entry.rows->vertices.capacity()*sizeof(PairedWorldVertex);
-        retained_=retained_-entry.retained+bytes;entry.retained=bytes;
-        entry.ready=true;
-        trim();
-    }
+// Only immutable mesh and material values change the recipe. Camera, pose
+// and lighting are sampled by the shader, not baked into vertex rows.
+struct WorldVertexKey {
+    std::uint64_t revision,variant;
+    std::uint32_t si,flags,size,texel;
+    bool operator==(const WorldVertexKey &) const =default;
 };
-inline PreparedVertexCache &prepared_world_vertices() {
+static_assert(sizeof(WorldVertexKey)==32);
+// Both probation and active rows must span a complete 1,100-instance walk.
+using WorldVertexCache=PreparedVertexCache<WorldMesh,WorldVertexKey,PreparedWorldRows,2048>;
+inline WorldVertexCache &prepared_world_vertices() {
     // Like LV, this cache follows the quiescent renderer owner when it moves
     // between the graphics and SDL threads. IDs and the budget share its scope.
-    static PreparedVertexCache cache;
+    static WorldVertexCache cache(LV.world_vertex_pages,32ull<<20);
     return cache;
 }
 
@@ -359,7 +92,7 @@ struct VisualWorldUploads {
     // The pixel fixture also records a reference with raw matrices.
     bool precompose_field=true,precompose_camera=true;
 
-    PreparedVertexCache &prepared=prepared_world_vertices();
+    WorldVertexCache &prepared=prepared_world_vertices();
 
     // Consecutive and alternating programs share offsets within this recording.
     // All upload pages stay reserved until this encoder retires.
@@ -390,20 +123,19 @@ struct VisualWorldUploads {
             texel=*image.uniform_rgb_texel;
         }
         if (solid) size|=65536u;
-        PreparedVertexCache::Key key{};
+        WorldVertexKey key{};
         key.revision=geometry.revision;key.variant=geometry.variant;
         key.size=size;key.texel=texel;
         key.si=0x20000000u|setup_words|((filtered || (setup[raster_word::source_flags]&1048576u)) ? 0x80000000u : 0u);
         key.flags=unsigned(setup[0]&1u)*4u |
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
             unsigned((setup[0]&2u)!=0)*32u;
-        auto [entry,hit]=prepared.lookup(node.mesh,key,vertices.recording());
-        if(!entry)return {};
-        const auto rows=entry->rows;
-        if(!hit) {
+        const auto hash=XXH3_64bits(&key,sizeof(key)) ^
+            (reinterpret_cast<std::uintptr_t>(node.mesh.get())*0x9e3779b97f4a7c15ull);
+        const auto rows=prepared.acquire(node.mesh,key,hash,vertices.recording(),[&](auto &output) {
             // Runs may join several meshes in the same page. Carry absolute
             // vec4 addresses and the individual stride, including guard rows.
-            rows->vertices.resize(emitted);
+            output.resize(emitted);
             PairedWorldVertex vertex{};
             vertex.sources[3]=node.mesh->source_count;
             vertex.data={key.si,0u,size,texel};
@@ -415,11 +147,11 @@ struct VisualWorldUploads {
                 const auto odd=ps2::mesh::reverse_winding(geometry.topology,ordinal);
                 for(unsigned i=0;i<3;++i) {
                     vertex.data[1]=key.flags|unsigned(odd)*8u|i;
-                    rows->vertices[triangle*3u+i]=vertex;
+                    output[triangle*3u+i]=vertex;
                 }
             }
-            prepared.retain(*entry);
-        }
+        });
+        if(!rows)return {};
         return {rows,&vertices,vertices.plan(rows->bytes())};
     }
     bool finish() {
@@ -463,7 +195,7 @@ class SceneRenderPass {
     struct PendingPaint {
         WorldPaint paint;
         unsigned block{},candidate{},bucket{},capacity=1,draw_capacity=1,next{},first_command{},first_input{};
-        std::uint64_t row_hash{},row_bytes{};
+        WorldVertexCache::RunKey rows;
         explicit PendingPaint(const WorldPaint &run):paint(run) {}
     };
     struct PendingBlock {
@@ -734,7 +466,7 @@ class SceneRenderPass {
             if (run.literal) {
                 const auto slice=prepared_world_vertices().upload(item.capacity,[&](std::size_t i)->const PreparedWorldInput & {
                     return i ? literal_followers_[item.first_input+i-1] : run.literal;
-                },item.row_hash,item.row_bytes);
+                },item.rows);
                 commands_.pipeline(run.pipelines[0]);
                 run.bind_direct(commands_);
                 commands_.vertices(0,slice.buffer,slice.offset,slice.size);
@@ -832,11 +564,8 @@ class SceneRenderPass {
             } else {
                 auto &leader=append_leader(run);
                 leader.first_input=static_cast<unsigned>(literal_followers_.size());
-                leader.row_hash=14695981039346656037ull;
             }
-            auto &leader=pending_.back();
-            leader.row_hash=(leader.row_hash^run.literal.rows->identity)*1099511628211ull;
-            leader.row_bytes+=run.literal.rows->bytes();
+            pending_.back().rows.append(*run.literal.rows);
             if(joins)return true;
         } else if (run.indirect) {
             if (block==pending_block_count_) {

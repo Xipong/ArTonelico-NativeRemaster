@@ -94,9 +94,10 @@ class VulkanArchiveTests(unittest.TestCase):
             crate = root / 'upstream/runtime/core/engine/vulkan'
             crate.mkdir(parents=True)
             (crate / 'Cargo.lock').touch()
+            (crate / 'Cargo.toml').touch()
             target = build_vulkan.WINDOWS_TARGET
             with patch.dict(os.environ, BINDGEN_EXTRA_CLANG_ARGS=''), \
-                    patch.object(build_vulkan.subprocess, 'run', side_effect=InterruptedError) as run:
+                    patch.object(subprocess, 'run', side_effect=InterruptedError) as run:
                 with self.assertRaises(InterruptedError):
                     build_vulkan.build(project=root, target=target, target_dir=root / 'cache',
                                        linker=include.parent / 'bin/clang++.exe')
@@ -118,6 +119,7 @@ class VulkanArchiveTests(unittest.TestCase):
             (crate / 'include').mkdir(parents=True)
             (crate / 'include/vulkan.h').write_bytes(b'header')
             (crate / 'Cargo.lock').write_bytes(b'lock')
+            (crate / 'Cargo.toml').touch()
             cache, sdk = root / 'cache', root / 'sdk'
             release = cache / 'cargo/release'
             release.mkdir(parents=True)
@@ -125,8 +127,13 @@ class VulkanArchiveTests(unittest.TestCase):
             shared = release / 'libat1_vulkan.so'
             archive.write_bytes(b'fixture')
             shared.write_bytes(b'shared')
-            with patch.object(build_vulkan.subprocess, 'run'):
+            manifest = cache / 'crate-source' / crate.relative_to(root) / 'Cargo.toml'
+            message = {'reason': 'compiler-artifact', 'manifest_path': str(manifest),
+                       'filenames': [str(archive), str(shared)]}
+            with patch.object(subprocess, 'run') as cargo:
+                cargo.return_value.stdout = json.dumps(message).encode()
                 result = build_vulkan.build(project=root, target_dir=cache, sdk=sdk)
+                self.assertEqual(cargo.call_args.args[0][1:4], ['build', '--features', 'shader-fixtures'])
                 self.assertEqual(result, sdk / 'lib' / archive.name)
                 self.assertFalse((cache / 'artifacts').exists())
                 archive.write_bytes(b'player')
@@ -136,6 +143,13 @@ class VulkanArchiveTests(unittest.TestCase):
             self.assertEqual(result.read_bytes(), b'fixture')
             receipt = json.loads((sdk / 'build-receipt.json').read_text())
             build_vulkan.fixture_library_digest(sdk, shared.name, receipt)
+            local = root / 'cmake' / archive.name
+            with patch.object(build_vulkan, 'build', return_value=snapshot), \
+                    patch.object(sys, 'argv', ['build_vulkan.py', '--copy-to', str(local)]):
+                build_vulkan.main()
+            self.assertEqual(local.read_bytes(), b'player')
+            local.write_bytes(b'local graph changed')
+            self.assertEqual(snapshot.read_bytes(), b'player')
 
 
 class VulkanRuntimeTests(unittest.TestCase):

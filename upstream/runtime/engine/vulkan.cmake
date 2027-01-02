@@ -11,15 +11,16 @@ if(NOT AT1_VULKAN_LIBRARY)
     if(WIN32)
         set(_vulkan_target x86_64-pc-windows-gnu)
         set(_vulkan_target_args --target ${_vulkan_target} --linker "${CMAKE_CXX_COMPILER}")
-        set(_vulkan_archive "${AT1_VULKAN_TARGET_DIR}/cargo/${_vulkan_target}/release/libat1_vulkan.a")
-    else()
-        set(_vulkan_archive "${AT1_VULKAN_TARGET_DIR}/cargo/release/libat1_vulkan.a")
     endif()
+    # The shared Cargo target is mutable. Link only this build's published copy.
+    set(_vulkan_archive "${CMAKE_BINARY_DIR}/libat1_vulkan.a")
     file(GLOB_RECURSE _vulkan_sources CONFIGURE_DEPENDS "${AT1_VULKAN_SOURCE_DIR}/src/*.rs" "${AT1_VULKAN_SOURCE_DIR}/shaders/*")
     add_custom_command(OUTPUT "${_vulkan_archive}"
         COMMAND ${Python3_EXECUTABLE} "${_vulkan_builder}" --project "${_vulkan_project}"
             --cargo "${AT1_CARGO}" --target-dir "${AT1_VULKAN_TARGET_DIR}" ${_vulkan_target_args}
-        DEPENDS ${_vulkan_sources} "${AT1_VULKAN_SOURCE_DIR}/Cargo.toml"
+            --copy-to "${_vulkan_archive}"
+        DEPENDS "${PS2_RUNTIME_ROOT}/tools/tkte_vulkan.py" "${_vulkan_project}/tools/native_sources.py"
+            "${_vulkan_project}/tools/build_workspace.py" ${_vulkan_sources} "${AT1_VULKAN_SOURCE_DIR}/Cargo.toml"
             "${AT1_VULKAN_SOURCE_DIR}/Cargo.lock" "${AT1_VULKAN_SOURCE_DIR}/build.rs" "${_vulkan_builder}"
             "${AT1_VULKAN_INCLUDE_DIR}/at1/vulkan.h"
         USES_TERMINAL VERBATIM)
