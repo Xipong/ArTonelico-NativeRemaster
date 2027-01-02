@@ -1,25 +1,25 @@
 #include "at1_mono_audio.hpp"
 #include "at1_audio_contract.hpp"
 #include "at1_installed_stream.hpp"
+#include "ps2/audio_mix.hpp"
+#include "ps2/afs.hpp"
+#include "ps2/audio_clip_work.hpp"
+#include "ps2/native_stereo_stream.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include "ps2/replay_cache.hpp"
 #include "ps2/state.hpp"
-#include "native_adx.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_adx.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include "iop/spu2.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
-#include <condition_variable>
-#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
-#include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,319 +51,48 @@ constexpr std::array member_counts{190u, 1000u, 1000u, 1000u, 1000u, 1000u, 1000
 constexpr std::uint32_t member_limit = 1u << 20;
 constexpr std::uint32_t slot_count = 2;
 constexpr std::uint32_t mixer_rate = 48000;
-constexpr std::uint32_t phase_one = 1u << 15;
 constexpr std::size_t stream_window = 64 * 1024;
 constexpr std::size_t stream_frames = 4096;
 constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
                                          13u, 15u, 45u, 78u, 111u, 113u, 114u, 116u, 117u, 118u, 119u};
 
-struct Clip {
-    std::uint32_t bank{}, ordinal{}, sample_rate{};
-    std::vector<std::uint8_t> encoded;
-    std::vector<std::int16_t> pcm;
-    std::size_t footprint() const { return encoded.capacity() + pcm.capacity() * sizeof(std::int16_t); }
-};
-using ClipList = std::list<std::shared_ptr<const Clip>>;
+using Clip = audio::source_work::MonoClip;
+using ClipCache = audio::ReplayCache<Clip, 256>;
 constexpr std::size_t replay_budget = 8u << 20;
 
-struct Member {
-    std::uint32_t offset{}, bytes{};
-    ClipList::iterator cached{};
-    std::uint32_t epoch{};
-    std::uint8_t uses{};
-    bool resident{};
-
-    unsigned recent_uses(std::uint32_t now) const {
-        return unsigned(uses) >> std::min(8u, now - epoch);
-    }
-};
+using Archive = afs::Archive<disc::NativeFile>;
 struct Bank {
-    disc::NativeFile file;
-    std::vector<Member> members;
+    Archive archive;
+    std::size_t replay_base{};
+};
+
+struct WarmMember : audio::source_work::ClipPrefix<disc::NativeFile, stream_window> {
+    using ClipPrefix::ClipPrefix;
+    std::uint32_t bank{}, member{};
 };
 
 // Each lane owns its worker(s) and a replaceable request per guest slot.
 // Prefix I/O, mono readers and each stereo slot have independent workers.
-struct Load;
-template<class Work, std::size_t Slots, std::size_t Readers = 1>
-class Loader {
-public:
-    void start() {
-        for (auto &reader : readers_)
-            if (!reader.joinable()) reader = std::jthread([this] { run(); });
-    }
+using Load = audio::source_work::MonoLoad<WarmMember, ClipCache::Candidate, iop::native_adx::decode_mono, replay_budget>;
+using audio::source_work::ReplaceableLoader;
+ReplaceableLoader<Load, slot_count, slot_count, true> voice_loader;
 
-    ~Loader() {
-        {
-            std::lock_guard lock(mutex);
-            stopped_ = true;
-        }
-        changed.notify_all();
-    }
-
-    void set(unsigned index, std::shared_ptr<Work> request) {
-        {
-            std::lock_guard lock(mutex);
-            if (queue_[index].work == request) return;
-            queue_[index].work.swap(request);
-            queue_[index].order = order_++;
-        }
-        changed.notify_all();
-    }
-
-    // Prefix completion and voice replacement can both unblock a reader.
-    std::mutex mutex;
-    std::condition_variable changed;
-
-private:
-    struct Request {
-        std::shared_ptr<Work> work;
-        std::uint64_t order{};
-    };
-
-    void run() {
-        for (;;) {
-            std::unique_lock lock(mutex);
-            Request *next = nullptr;
-            changed.wait(lock, [&] {
-                if (stopped_) return true;
-                for (auto &entry : queue_) {
-                    if (!entry.work) continue;
-                    if constexpr (std::is_same_v<Work, Load>) {
-                        if (!entry.work->runnable()) continue;
-                    }
-                    if (!next || entry.order < next->order) next = &entry;
-                }
-                return next != nullptr;
-            });
-            if (stopped_) return;
-            if constexpr (std::is_same_v<Work, Load>) {
-                // A prefix may serve both voices. Leave their requests
-                // replaceable until the prefix has actually arrived.
-                if (auto prefix = next->work->claim_prefix()) {
-                    lock.unlock();
-                    prefix->read_claimed_prefix();
-                    continue;
-                }
-            }
-            auto work = std::move(next->work);
-            lock.unlock();
-            work->read();
-        }
-    }
-
-    std::array<Request, Slots> queue_{};
-    std::uint64_t order_{};
-    bool stopped_{};
-    std::array<std::jthread, Readers> readers_; // join before releasing queue or locks
-};
-
-Loader<Load, slot_count, slot_count> voice_loader;
-
-struct WarmMember {
-    std::uint32_t bank{}, member{};
-    disc::NativeFile source;
-    bool primed{};
-    enum class Prefix { cold, reading, ready };
-    // Writers still own voice_loader.mutex. The play command can acquire
-    // immutable ready bytes without contending for an unrelated voice.
-    std::atomic<Prefix> prefix_state{Prefix::cold};
-    std::vector<std::uint8_t> prefix;
-    // A completed prefix can own a decode only when it covers the entire
-    // member. Cache residency and each playback retain their own PCM leases.
-    bool decoding{}; // voice_loader.mutex
-    std::weak_ptr<const Clip> prefetched_clip; // voice_loader.mutex
-
-    // Called under voice_loader.mutex. Only the caller that observes cold performs
-    // I/O. A voice seeing reading leaves its request replaceable in its slot.
-    bool claim_prefix() {
-        if (prefix_state != Prefix::cold) return false;
-        prefix_state = Prefix::reading;
-        return true;
-    }
-
-    void read_claimed_prefix() {
-        try {
-            prefix.resize(std::min<std::uint64_t>(stream_window, source.size));
-            source.read(0, prefix.data(), prefix.size());
-        } catch (const std::exception &) {
-            prefix.clear();
-        }
-        {
-            std::lock_guard lock(voice_loader.mutex);
-            prefix_state.store(Prefix::ready, std::memory_order_release);
-        }
-        voice_loader.changed.notify_all();
-    }
-
-    void read() {
-        {
-            std::lock_guard lock(voice_loader.mutex);
-            if (!claim_prefix()) return; // another reader owns it
-        }
-        read_claimed_prefix();
-    }
-
-    bool wait_for_prefix(const std::atomic<bool> *canceled = nullptr) {
-        if (canceled && canceled->load(std::memory_order_acquire)) return false;
-        read();
-        std::unique_lock lock(voice_loader.mutex);
-        voice_loader.changed.wait(lock, [&] {
-            return prefix_state == Prefix::ready ||
-                (canceled && canceled->load(std::memory_order_acquire));
-        });
-        return !canceled || !canceled->load(std::memory_order_acquire);
-    }
-};
-
-std::uint32_t le32(const std::uint8_t *p) {
-    return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
-           std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
-}
-
-Bank open_bank(unsigned bank) {
-    auto file = disc::open_native_file(archives[bank]);
-    const auto count = member_counts[bank];
-    if (!file.read || file.size < 8 + count * 8) return {};
-    std::vector<std::uint8_t> header(8 + count * 8);
-    file.read(0, header.data(), header.size());
-    if (header[0] != 'A' || header[1] != 'F' || header[2] != 'S' ||
-        header[3] || le32(header.data() + 4) != count)
-        return {};
-
-    Bank result{std::move(file), {}};
-    result.members.reserve(count);
-    std::uint64_t end = header.size();
-    for (unsigned index = 0; index < count; ++index) {
-        const auto *p = header.data() + 8 + index * 8;
-        const Member member{le32(p), le32(p + 4)};
-        if (member.offset < end || (member.offset & 2047u) ||
-            member.offset > result.file.size || member.bytes > result.file.size - member.offset ||
-            member.bytes < 40 || member.bytes > member_limit)
-            return {};
-        end = std::uint64_t(member.offset) + member.bytes;
-        result.members.push_back(member);
-    }
-    return result;
-}
-
-struct Load {
-    std::shared_ptr<WarmMember> member;
-    std::shared_ptr<const Clip> previous, clip;
-    std::atomic<bool> ready{false};
-
-    bool runnable() const {
-        return member->prefix_state != WarmMember::Prefix::reading && !member->decoding;
-    }
-
-    std::shared_ptr<WarmMember> claim_prefix() {
-        if (!member->primed) return {};
-        if (member->claim_prefix()) return member;
-        if (member->prefix.size() == member->source.size) {
-            clip = member->prefetched_clip.lock();
-            member->decoding = !clip;
-        }
-        return {};
-    }
-
-    void read() noexcept {
-        if (!clip) {
-            decode();
-            if (member->primed && member->prefix.size() == member->source.size) {
-                {
-                    std::lock_guard lock(voice_loader.mutex);
-                    member->decoding = false;
-                    member->prefetched_clip = clip;
-                }
-                voice_loader.changed.notify_all();
-            }
-        }
-        ready.store(true, std::memory_order_release);
-        ready.notify_all();
-    }
-
-private:
-    void decode() noexcept {
-        try {
-            std::vector<std::uint8_t> storage;
-            std::span<const std::uint8_t> encoded = member->prefix;
-            if (encoded.size() != member->source.size) {
-                storage.resize(member->source.size);
-                std::copy(encoded.begin(), encoded.end(), storage.begin());
-                member->source.read(encoded.size(), storage.data() + encoded.size(),
-                                    storage.size() - encoded.size());
-                encoded = storage;
-            }
-            if (previous && std::ranges::equal(encoded, previous->encoded)) {
-                clip = std::move(previous);
-                return;
-            }
-            auto result = std::make_shared<Clip>();
-            result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
-            if (!result->sample_rate) return;
-            result->bank = member->bank;
-            result->ordinal = member->member;
-            if (encoded.size() + result->footprint() <= replay_budget)
-                result->encoded = storage.empty() ? member->prefix : std::move(storage);
-            clip = std::move(result);
-        } catch (const std::exception &) {
-            clip.reset();
-        }
-    }
-};
-
-using iop::native_adx::Decoder;
 using iop::native_music::LosslessMusicCatalog;
-enum class MusicSource : std::uint8_t { selecting, original, lossless };
+using audio::stream::MusicSource;
 
 // Published lossless catalogs have mutable file cursors and an LRU of open
-// readers. Only worker-side catalog operations need serialization; original
-// ADX I/O and decoding must not own that lock.
+// readers. Only worker-side PCM reads need serialization; the published
+// track index and descriptions are immutable and need no I/O or reader lock.
 std::mutex music_catalog_mutex;
 
 // Archive 0 can issue play without any earlier cue-specific command. Keep
 // compressed starts, not a second PCM queue: three 4 KiB pages cover the
 // largest retail header (2096) and both normal chunks (256 × 36 bytes).
 // Never let this speculative scan occupy a demand lane or wait for it.
-struct MusicStarts {
-    static constexpr std::size_t extent = 6 * disc::kSector;
-    static_assert(extent <= stream_window);
-    struct Entry {
-        std::atomic<bool> ready{};
-        std::uint64_t size{};
-        std::vector<std::uint8_t> bytes;
-    };
-    std::array<Entry, at1::installed_stream::member_count> entries;
-    std::uint64_t mount{};
-    disc::StreamBank bank;
-    std::atomic<bool> canceled{};
+static_assert(6 * disc::kSector <= stream_window);
+using MusicStarts = audio::source_work::PrefixScan<disc::NativeFile, at1::installed_stream::member_count, 6 * disc::kSector>;
 
-    void read() noexcept {
-        auto open = std::exchange(bank, {}); // release the installation after the scan
-        for (unsigned index = 0; index < entries.size() && !canceled.load(); ++index) {
-            try {
-                auto source = open(index);
-                if (!source.read || source.mount != mount || !source.size) continue;
-                auto &entry = entries[index];
-                entry.size = source.size;
-                entry.bytes.resize(std::min<std::uint64_t>(source.size, extent));
-                source.read(0, entry.bytes.data(), entry.bytes.size());
-                entry.ready.store(true, std::memory_order_release);
-            } catch (const std::exception &) {
-                // Optional miss. A real request still owns its full read.
-            }
-        }
-    }
-
-    std::span<const std::uint8_t> find(const WarmMember &member) const {
-        const auto &entry = entries[member.member];
-        if (mount != member.source.mount || !entry.ready.load(std::memory_order_acquire) ||
-            entry.size != member.source.size) return {};
-        return entry.bytes;
-    }
-};
-
-Loader<MusicStarts, 1> starts_loader;
+ReplaceableLoader<MusicStarts, 1> starts_loader;
 std::shared_ptr<MusicStarts> music_starts;
 
 void prepare_music_starts(std::uint64_t mount) {
@@ -372,211 +101,56 @@ void prepare_music_starts(std::uint64_t mount) {
         music_starts->canceled.store(true);
         music_starts.reset();
     }
-    if (iop::native_music::game_lossless_source()) return;
     auto bank = disc::prepare_stream_bank();
     if (!bank) return;
     starts_loader.start();
-    music_starts = std::make_shared<MusicStarts>();
-    music_starts->mount = mount;
-    music_starts->bank = std::move(bank);
+    music_starts = std::make_shared<MusicStarts>(mount,
+        [bank = std::move(bank), pack = iop::native_music::game_lossless_source()](std::uint32_t index) {
+            if (pack && pack->describe({0, index})) return disc::NativeFile{};
+            return bank(index);
+        });
     starts_loader.set(0, music_starts);
 }
 
-struct MusicStream {
-    struct Chunk {
-        std::atomic<bool> ready{false};
-        std::array<std::int16_t, stream_frames * 2> pcm;
-        std::size_t frames{}, offset{};
-        MusicSource source{MusicSource::selecting};
-        bool last{}, replacement_rejected{};
-    };
-
-    MusicStream(std::shared_ptr<WarmMember> cue, MusicSource source, std::uint64_t frame, bool restore)
-        : member(std::move(cue)), restoring(restore), produced(frame) {
-        if (source != MusicSource::original)
-            replacement = iop::native_music::game_lossless_source();
-        if (!restore) prime();
-    }
-
-    bool await_restore() {
-        restoring.wait(true, std::memory_order_acquire);
-        return chunks[0].frames != 0;
-    }
-
-    // Only the mixer advances the read side. A new stream (including F8)
-    // always starts at its first chunk, regardless of the saved cue position.
-    Chunk &front() { return chunks[read_chunk_]; }
-    void advance() { read_chunk_ = (read_chunk_ + 1) % chunks.size(); }
-
-    void cancel() {
-        {
-            // Share the prefix waiter's mutex so retirement cannot arrive
-            // between its predicate check and going to sleep.
-            std::lock_guard lock(voice_loader.mutex);
-            canceled_.store(true, std::memory_order_release);
-        }
-        voice_loader.changed.notify_all();
-    }
-
-    void read() noexcept {
-        for (auto count = 0u; count < chunks.size() && !terminal_ &&
-             !canceled_.load(std::memory_order_acquire); ++count) {
-            auto &chunk = chunks[write_chunk_];
-            if (chunk.ready.load(std::memory_order_acquire)) break;
-            try {
-                if (!opened_) open();
-                if (canceled_.load(std::memory_order_acquire)) break;
-                chunk.frames = render(chunk.pcm);
-                terminal_ = chunk.frames < stream_frames ||
-                            (!decoder_.header().has_loop && produced + chunk.frames == decoder_.header().samples);
-                produced += chunk.frames;
-            } catch (const std::exception &) {
-                chunk.frames = 0;
-                terminal_ = true;
-            }
-            if (canceled_.load(std::memory_order_acquire)) break;
-            if (resident_only_ && (!chunk.frames || decoder_.status() == iop::native_adx::Status::error)) {
-                // A padded header or short prefix can exhaust the resident
-                // window mid-block. Retry from frame zero on the real worker.
-                opened_ = terminal_ = false;
-                page_size_ = 0;
-                produced = 0;
-                break;
-            }
-            // The producer resets the cursor before publishing recycled PCM.
-            chunk.offset = 0;
-            chunk.last = terminal_;
-            chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
-            chunk.replacement_rejected = std::exchange(replacement_rejected_, false);
-            chunk.ready.store(true, std::memory_order_release);
-            // Restore needs a playable first chunk, not a fully refilled
-            // queue. The original source slot keeps its second credit.
-            finish_restore_wait();
-            write_chunk_ = (write_chunk_ + 1) % chunks.size();
-            if (resident_only_) break;
-        }
-        finish_restore_wait();
-    }
-
-private:
-    // The play command may fill the existing first chunk from resident ADX
-    // only. No file read, catalog operation or prefix wait is allowed here.
-    void prime() {
-        if (replacement) return;
-        if (member->primed) {
-            if (member->prefix_state.load(std::memory_order_acquire) != WarmMember::Prefix::ready) return;
-            if (member->prefix.empty()) return;
-        } else {
-            if (!music_starts) return;
-            const auto bytes = music_starts->find(*member);
-            if (bytes.empty()) return;
-            // Reuse the normal file window. The worker can fill chunk two
-            // before a slow page read; playback does not pin the start bank.
-            std::copy(bytes.begin(), bytes.end(), page_.begin());
-            page_size_ = bytes.size();
-        }
-        resident_only_ = true;
-        read();
-        resident_only_ = false;
-    }
-
-    void finish_restore_wait() {
-        if (restoring.load(std::memory_order_relaxed)) {
-            restoring.store(false, std::memory_order_release);
-            restoring.notify_one();
-        }
-    }
-
-    void open() {
-        if (!resident_only_ && member->primed && !member->wait_for_prefix(&canceled_)) return;
-        if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::size_t minimum) {
-                return window(offset, minimum);
-            }})) throw std::runtime_error("invalid music cue header");
-        const auto &h = decoder_.header();
-        if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
-        decoder_.set_looping(h.has_loop);
-        if (replacement) {
-            std::optional<iop::native_music::TrackDescription> description;
-            {
-                std::lock_guard lock(music_catalog_mutex);
-                if (canceled_.load(std::memory_order_acquire)) return;
-                description = replacement->describe({0, member->member});
-            }
-            const bool compatible = description && description->frame_count == h.samples &&
-                ((!h.has_loop && !description->loop) ||
-                 (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
-                  description->loop->end == h.loop_end));
-            if (!compatible) {
-                replacement_rejected_ = description.has_value();
-                replacement.reset();
-            }
-        }
-        if (canceled_.load(std::memory_order_acquire)) return;
-        if (!replacement && produced && !decoder_.seek_playback(produced))
-            throw std::runtime_error("invalid music cue position");
-        opened_ = true;
-    }
-
-    iop::native_adx::Source::Window window(std::uint64_t offset, std::size_t minimum) {
-        if (canceled_.load(std::memory_order_acquire)) return {};
-        if (offset > member->source.size || minimum > member->source.size - offset) return {};
-        if (offset <= member->prefix.size() && minimum <= member->prefix.size() - offset)
-            return std::span(member->prefix).subspan(offset);
-        if (offset < page_offset_ || offset - page_offset_ > page_size_ ||
-            minimum > page_size_ - (offset - page_offset_)) {
-            if (resident_only_ || minimum > page_.size()) return {};
-            const auto length = std::min<std::uint64_t>(page_.size(), member->source.size - offset);
-            member->source.read(offset, page_.data(), length);
-            if (canceled_.load(std::memory_order_acquire)) return {};
-            page_offset_ = offset;
-            page_size_ = length;
-        }
-        return std::span(page_).first(page_size_).subspan(offset - page_offset_);
-    }
-
-    std::size_t render(std::span<std::int16_t> out) {
-        if (replacement) {
-            const auto &h = decoder_.header();
-            const auto count = h.has_loop ? stream_frames : std::min<std::uint64_t>(stream_frames, h.samples - produced);
-            if (!count) return 0;
-            bool read = false;
-            try {
-                std::lock_guard lock(music_catalog_mutex);
-                if (canceled_.load(std::memory_order_acquire)) return 0;
-                read = replacement->read_interleaved({0, member->member}, produced, out.first(count * 2));
-            } catch (const std::exception &) {
-                // The selected file can disappear or become unreadable.
-            }
-            if (canceled_.load(std::memory_order_acquire)) return 0;
-            if (read) return count;
-            // The installed original remains the content source if the
-            // configured replacement can no longer publish a stereo block.
-            replacement_rejected_ = true;
-            replacement.reset();
-            if (!decoder_.seek_playback(produced)) return 0;
-        }
-        return decoder_.render(out);
-    }
-
+// AT supplies only its bound member lease and existing speculative prefix
+// admission. The shared producer owns decoding, credit publication and restore.
+struct MusicInput {
     std::shared_ptr<WarmMember> member;
-    std::shared_ptr<const LosslessMusicCatalog> replacement;
-    std::array<Chunk, 2> chunks{};
-    std::atomic<bool> restoring;
-    std::uint64_t produced;
 
-    Decoder decoder_{};
-    std::array<std::uint8_t, stream_window> page_{};
-    std::uint64_t page_offset_{};
-    std::size_t page_size_{};
-    unsigned write_chunk_{}, read_chunk_{};
-    bool opened_{}, terminal_{}, replacement_rejected_{}, resident_only_{};
-    std::atomic<bool> canceled_{false};
+    std::uint64_t size() const { return member->source.size; }
+    std::span<const std::uint8_t> prefix() const { return member->prefix; }
+
+    bool prime(std::span<std::uint8_t> page, std::size_t &size) const {
+        if (member->primed) {
+            return member->prefix_state.load(std::memory_order_acquire) == WarmMember::Prefix::ready &&
+                   !member->prefix.empty();
+        }
+        if (!music_starts) return false;
+        const auto bytes = music_starts->find(member->member, member->source);
+        if (bytes.empty()) return false;
+        std::copy(bytes.begin(), bytes.end(), page.begin());
+        size = bytes.size();
+        return true;
+    }
+
+    bool await_prefix(const std::atomic<bool> &canceled) const {
+        return !member->primed || member->wait_for_prefix(&canceled);
+    }
+
+    void read(std::uint64_t offset, std::uint8_t *out, std::size_t bytes) const {
+        member->source.read(offset, out, bytes);
+    }
+
+    void cancel(std::atomic<bool> &canceled) const { member->cancel(canceled); }
 };
+
+using MusicStream = audio::stream::StereoStream<MusicInput, stream_frames, stream_window>;
+
 
 enum class Phase : std::uint8_t { inactive, queued, playing, ended };
 struct Slot {
-    std::uint32_t bank{}, member{}, output_frame{}, sample_step{};
-    std::size_t output_limit{};
+    std::uint32_t bank{}, member{};
+    audio::MonoCursor cursor;
     std::uint64_t start_tick{};
     Phase phase{};
     std::int16_t attenuation{};
@@ -598,12 +172,7 @@ struct MusicSlot {
 
     std::size_t mix(MusicStream::Chunk &chunk, std::int32_t (*bus)[2], std::size_t capacity) {
         const auto count = std::min(capacity, chunk.frames - chunk.offset);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto at = (chunk.offset + i) * 2;
-            // A hard-panned CRI lane at gain 255 bypasses multiplication.
-            bus[i][0] += gain == 255 ? chunk.pcm[at] : (chunk.pcm[at] * gain) >> 8;
-            bus[i][1] += gain == 255 ? chunk.pcm[at + 1] : (chunk.pcm[at + 1] * gain) >> 8;
-        }
+        audio::mix_stereo_cri({bus, count}, std::span(chunk.pcm).subspan(chunk.offset * 2, count * 2), gain);
         observe(chunk, count);
         played += count;
         if (count) source = chunk.source;
@@ -642,7 +211,7 @@ private:
 
 // A cold synchronous request must not wait behind an unrelated in-flight
 // speculative read. Both workers still share the same replaceable source slot.
-Loader<WarmMember, 1, 2> prefix_loader;
+ReplaceableLoader<WarmMember, 1, 2> prefix_loader;
 // Each stereo slot owns its serial worker. Lossless catalog access is
 // serialized inside MusicStream, not across original ADX decoding.
 class MusicLoader {
@@ -654,77 +223,16 @@ public:
         lanes_[slot].set(0, std::move(request));
     }
 private:
-    std::array<Loader<MusicStream, 1>, slot_count> lanes_;
+    std::array<ReplaceableLoader<MusicStream, 1>, slot_count> lanes_;
 };
 MusicLoader music_loader;
 std::array<Bank, archives.size()> banks;
-// Only the emulated playback owner changes LRU membership. A worker gets
-// an immutable lease and validates the newly read AFS bytes before reuse.
-class ReplayCache {
-public:
-    void reset() {
-        for (auto &clip : resident_) clip.reset();
-        spare_.splice(spare_.end(), resident_);
-        bytes_ = 0;
-        publications_ = 0;
-    }
+ClipCache replay_cache(replay_budget);
 
-    void initialize() {
-        // Reserve all list nodes before starting playback. Tiny cues cannot
-        // grow metadata without bound, and the mixer never allocates an LRU node.
-        constexpr std::size_t max_entries = 256;
-        spare_.resize(max_entries);
-    }
+std::size_t replay_key(const Slot &slot) {
+    return banks[slot.bank - 1].replay_base + slot.member;
+}
 
-    void remember(const std::shared_ptr<const Clip> &clip) {
-        auto &member = banks[clip->bank - 1].members[clip->ordinal];
-        const auto epoch = publications_++ / 512;
-        const auto previous_uses = member.recent_uses(epoch);
-        member.uses = static_cast<std::uint8_t>(std::min(255u, previous_uses + 1));
-        member.epoch = epoch;
-        if (member.resident) {
-            if (*member.cached == clip) {
-                resident_.splice(resident_.begin(), resident_, member.cached);
-                return;
-            }
-            discard(member.cached);
-        }
-        const auto weight = clip->footprint();
-        if (clip->encoded.empty() || weight > replay_budget) return;
-        // Sequential scans larger than the cache otherwise evict every clip
-        // just before its next playback. Admit on pressure only when previous
-        // demand exceeds that of each entry which the new clip would replace.
-        auto occupied = bytes_;
-        auto oldest = resident_.end();
-        while (occupied > replay_budget - weight || (spare_.empty() && oldest == resident_.end())) {
-            const auto &victim = *--oldest;
-            if (banks[victim->bank - 1].members[victim->ordinal].recent_uses(epoch) >= previous_uses)
-                return;
-            occupied -= victim->footprint();
-        }
-        while (bytes_ > occupied) discard(std::prev(resident_.end()));
-        const auto node = spare_.begin();
-        *node = clip;
-        resident_.splice(resident_.begin(), spare_, node);
-        member.cached = node;
-        member.resident = true;
-        bytes_ += weight;
-    }
-
-private:
-    void discard(ClipList::iterator node) {
-        const auto &clip = *node;
-        banks[clip->bank - 1].members[clip->ordinal].resident = false;
-        bytes_ -= clip->footprint();
-        node->reset();
-        spare_.splice(spare_.begin(), resident_, node);
-    }
-
-    ClipList resident_, spare_;
-    std::size_t bytes_{};
-    std::uint32_t publications_{};
-};
-ReplayCache replay_cache;
 std::array<Slot, slot_count> slots;
 std::array<MusicSlot, slot_count> music;
 std::shared_ptr<WarmMember> warm;
@@ -738,18 +246,10 @@ std::shared_ptr<WarmMember> open_member(unsigned bank, unsigned member) {
     if (!bank) {
         source = disc::open_native_stream_member(member);
     } else if (bank <= banks.size()) {
-        const auto &archive = banks[bank - 1];
-        if (member >= archive.members.size()) return {};
-        const auto &range = archive.members[member];
-        source = {archive.file.mount, range.bytes, [file = archive.file, start = range.offset, bytes = range.bytes]
-                 (std::uint64_t offset, void *out, std::size_t count) {
-            if (offset > bytes || count > bytes - offset)
-                throw std::runtime_error("AFS member read outside its extent");
-            file.read(start + offset, out, count);
-        }};
+        source = banks[bank - 1].archive.member(member);
     }
     if (!source.read || source.mount != mount) return {};
-    auto result = std::make_shared<WarmMember>();
+    auto result = std::make_shared<WarmMember>(voice_loader.mutex, voice_loader.changed);
     result->bank = bank;
     result->member = member;
     result->source = std::move(source);
@@ -778,10 +278,8 @@ void fetch(unsigned index) {
         slot.clip = member->prefetched_clip.lock();
         if (slot.clip) return;
     }
-    slot.request = std::make_shared<Load>();
-    slot.request->member = std::move(member);
-    const auto &range = banks[slot.bank - 1].members[slot.member];
-    if (range.resident) slot.request->previous = *range.cached;
+    slot.request = std::make_shared<Load>(voice_loader.mutex, voice_loader.changed, std::move(member),
+                                          replay_cache.candidate(replay_key(slot)));
     voice_loader.set(index, slot.request);
 }
 
@@ -794,17 +292,11 @@ bool ready(Slot &slot) {
         }
         slot.clip = std::move(slot.request->clip);
     }
-    // CRI_ADXI +0x98a8 computes a Q15 source step. The 2x path
-    // (+0xa3bc) emits its last carried sample after the last midpoint.
-    const auto rate = slot.clip->sample_rate;
-    slot.sample_step = rate * phase_one / mixer_rate;
-    const auto source_extent = std::uint64_t(slot.clip->pcm.size()) * phase_one;
-    slot.output_limit = (source_extent + slot.sample_step - 1) / slot.sample_step + (rate == mixer_rate / 2);
-    if (slot.output_frame >= slot.output_limit) {
+    if (!slot.cursor.configure(slot.clip->pcm.size(), slot.clip->sample_rate, mixer_rate)) {
         silence(slot);
         return false;
     }
-    replay_cache.remember(slot.clip);
+    replay_cache.remember(replay_key(slot), slot.clip);
     slot.request.reset();
     slot.phase = Phase::playing;
     return true;
@@ -822,7 +314,9 @@ void fetch_music(unsigned index, bool immediate = false) {
     auto &slot = music[index];
     auto member = open_member(0, slot.member);
     if (!member) return;
-    slot.stream = std::make_shared<MusicStream>(std::move(member), slot.source, slot.played, immediate);
+    slot.stream = std::make_shared<MusicStream>(MusicInput{std::move(member)}, slot.source,
+        slot.played, immediate, slot.source != MusicSource::original ? iop::native_music::game_lossless_source() : nullptr,
+        iop::native_music::TrackKey{0, slot.member}, music_catalog_mutex);
     music_loader.set(index, slot.stream);
 }
 
@@ -853,77 +347,22 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
     return produced;
 }
 
-// The common 24 kHz cues alternate carried samples and midpoints. Run
-// whole pairs without re-extracting the Q15 phase and reloading the same
-// source samples twice, while preserving the original signed rounding.
-void mix_half_rate(std::int32_t (*bus)[2], std::size_t count,
-                   std::span<const std::int16_t> pcm, std::uint32_t frame, std::int32_t gain) {
-    auto index = frame / 2;
-    std::int32_t previous = index ? pcm[index - 1] : 0;
-    const auto emit = [gain](std::int32_t (&out)[2], std::int32_t sample) {
-        const auto output = (sample * gain) >> 8;
-        out[0] += output;
-        out[1] += output;
-    };
-    if ((frame & 1u) && count) {
-        const std::int32_t next = pcm[index++];
-        emit(*bus++, (previous + next) >> 1);
-        previous = next;
-        --count;
-    }
-    while (count >= 2) {
-        const std::int32_t next = pcm[index++];
-        emit(*bus++, previous);
-        emit(*bus++, (previous + next) >> 1);
-        previous = next;
-        count -= 2;
-    }
-    if (count) emit(*bus, previous);
-}
-
 bool mix(std::int32_t (*bus)[2], std::size_t frames) {
     if (!initialized || !disc::native_read_current(mount)) return false;
     bool produced = mix_music(bus, frames);
     for (auto &slot : slots) {
         if (slot.phase == Phase::queued) ready(slot);
         if (slot.phase != Phase::playing || slot.paused) continue;
-        // Both retail paths start with a carried zero. The fractional-rate
-        // path (+0xaca8) advances the source only when the phase crosses 1.
-        const auto count = std::min(frames, slot.output_limit - slot.output_frame);
-        const auto &pcm = slot.clip->pcm;
-        if (count >= 3 && slot.sample_step == phase_one / 2) {
-            mix_half_rate(bus, count, pcm, slot.output_frame, slot.gain);
-        } else {
-            auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
-            for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
-                const auto index = phase >> 15;
-                const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
-                const std::int32_t previous = index ? pcm[index - 1] : 0;
-                auto sample = previous;
-                if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
-                const auto output = (sample * slot.gain) >> 8;
-                bus[i][0] += output;
-                bus[i][1] += output;
-            }
-        }
-        slot.output_frame += count;
+        const auto count = slot.cursor.mix({bus, frames}, slot.clip->pcm, static_cast<std::int16_t>(slot.gain));
         produced |= count != 0;
-        if (slot.output_frame == slot.output_limit) silence(slot);
+        if (slot.cursor.finished()) silence(slot);
     }
     return produced;
 }
 
-std::int32_t stream_gain(std::int16_t attenuation) {
-    const auto db = std::clamp<std::int32_t>(attenuation, -999, 0);
-    // The retail EE lookup at 0x8EF350 truncates its 256-scaled amplitude.
-    // CRI_ADXI clamps that value to 255 before rounding the center pan gain.
-    const auto volume = static_cast<std::int32_t>(256.0 * std::pow(10.0, db / 200.0));
-    return std::min(volume, 255);
-}
-
 void set_gain(Slot &slot, std::int16_t attenuation) {
     slot.attenuation = attenuation;
-    slot.gain = (stream_gain(attenuation) * 180 + 127) / 255;
+    slot.gain = audio::cri_center_gain(attenuation);
 }
 
 bool returned(Cpu &cpu) {
@@ -953,15 +392,19 @@ void reset() {
 void initialize() {
     reset();
     mount = disc::mount_revision();
+    std::size_t keys = 0;
     for (unsigned bank = 0; bank < banks.size(); ++bank) {
         try {
-            banks[bank] = open_bank(bank);
+            banks[bank].archive = Archive::open(disc::open_native_file(archives[bank]),
+                {member_counts[bank], disc::kSector, 40, member_limit});
+            banks[bank].replay_base = keys;
+            keys += banks[bank].archive.size();
         } catch (const std::exception &) {
             // A missing archive leaves its cues unavailable. No guest reads
             // or duplicate playback are admitted after taking this route.
         }
     }
-    replay_cache.initialize();
+    replay_cache.reset(keys);
     voice_loader.start();
     prefix_loader.start();
     music_loader.start();
@@ -993,7 +436,7 @@ bool start(Cpu &cpu) {
         }
         return returned(cpu);
     }
-    if (bank > banks.size() || member >= banks[bank - 1].members.size())
+    if (bank > banks.size() || member >= banks[bank - 1].archive.size())
         return returned(cpu);
 
     // The title hard-wires two archive-0 handles and two mono handles. The
@@ -1007,7 +450,7 @@ bool start(Cpu &cpu) {
     slot.bank = bank;
     slot.member = member;
     slot.start_tick = game_tick;
-    slot.output_frame = 0;
+    slot.cursor = {};
     slot.paused = false;
     slot.phase = Phase::queued;
     fetch(index);
@@ -1044,7 +487,7 @@ bool volume(Cpu &cpu) {
     const auto filter = cpu.r[5].w[0];
     const auto attenuation = static_cast<std::int16_t>(cpu.r[6].w[0]);
     if (!cpu.r[4].w[0]) {
-        const auto gain = stream_gain(attenuation);
+        const auto gain = audio::cri_gain(attenuation);
         for (auto &slot : music)
             if (filter == UINT32_MAX || slot.member == filter) {
                 slot.attenuation = attenuation;
@@ -1122,7 +565,7 @@ void source_state(state::Stream &s) {
     s.pod(game_tick);
     for (unsigned index = 0; index < slots.size(); ++index) {
         auto &slot = slots[index];
-        s.fields(slot.phase, slot.bank, slot.member, slot.output_frame, slot.start_tick);
+        s.fields(slot.phase, slot.bank, slot.member, slot.cursor.frame, slot.start_tick);
         s.fields(slot.attenuation, slot.paused);
         if (s.saving()) continue;
         set_gain(slot, slot.attenuation);
@@ -1137,7 +580,7 @@ void source_state(state::Stream &s) {
         live = bool(slot.stream);
         s.fields(live, slot.member, slot.played, slot.source, slot.attenuation, slot.paused);
         if (s.saving()) continue;
-        slot.gain = stream_gain(slot.attenuation);
+        slot.gain = audio::cri_gain(slot.attenuation);
         if (!live) continue;
         if (!active || slot.member >= at1::installed_stream::member_count || slot.source > MusicSource::lossless)
             throw std::runtime_error("invalid music cue state");
@@ -1148,7 +591,7 @@ void source_state(state::Stream &s) {
         // Validate every serialized lane before scheduling I/O. Run the
         // active source jobs together; queued voices aren't admission fences.
         for (const auto &slot : slots)
-            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].members.size())
+            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].archive.size())
                 throw std::runtime_error("invalid active ADX member");
         for (unsigned index = 0; index < slots.size(); ++index) {
             if (slots[index].phase != Phase::playing) continue;

@@ -6,7 +6,7 @@
 #include "sdl_input_events.hpp"
 #include "desktop_pointer.hpp"
 #include "native_input_coordinates.hpp"
-#include "window/desktop_buttons.hpp"
+#include "window/desktop_session.hpp"
 #include "native_action_state.hpp"
 #include "source_pad_projection.hpp"
 #include "at1_window_ui.hpp"
@@ -23,7 +23,7 @@ namespace desktop_input {
 
 // SDL/window-owner thread only. The game receives the snapshot through the
 // existing atomic pad setters; it never calls SDL or polls global Windows keys.
-class State : public WindowButtons<kInputCount> {
+class PointerSurface : public WindowButtons<kInputCount> {
 public:
     // A physical event has one navigation lease, including a multi-detent
     // wheel event. A false result means the dispatcher neutralized its queue.
@@ -32,9 +32,6 @@ public:
         event_sink_=std::move(sink);cancel_pointer_=std::move(cancel_pointer);
     }
     void set_resize_sink(ResizeSink sink) {resize_sink_=std::move(sink);}
-    void bind(SDL_Window *window) {
-        set_focus(bind_window(window));
-    }
     void publish_environment(bool widescreen, bool game_allowed) {
         const auto before = viewport_.geometry;
         if (!update_viewport(widescreen, game_allowed, [](int pw, int ph, bool wide) {
@@ -42,86 +39,60 @@ public:
             })) return;
         const auto pw = viewport_.geometry.pixels_w, ph = viewport_.geometry.pixels_h;
         const bool drawable_changed = pw != before.pixels_w || ph != before.pixels_h;
-        const auto &r = viewport_.scene;
-        scene_ = {r.x,r.y,r.width,r.height};
         // A monitor/DPI change may leave SDL's client size unchanged. Resize
         // the drawable before publishing the matching native canvas metrics.
         if(drawable_changed && pw>0 && ph>0 && resize_sink_)resize_sink_(pw,ph);
         publish_current_environment();
     }
     bool owns(const SDL_Event &e) const { return id_ && event_window(e) == id_; }
-    void set_focus(bool focused) {
-        if (focus_changed(focused)) retire_inputs(true);
-    }
-    void suppress() {
-        viewport_.allowed = false;
-        retire_inputs(false);
-    }
-    void handle(const SDL_Event &e, bool game_allowed, bool widescreen, std::uint64_t frame) {
-        if (!owns(e)) return;
-        // The poll boundary and window events refresh size and DPI. Reuse
-        // their exact fitted rectangle across high-rate motion samples.
-        if (e.type != SDL_MOUSEMOTION || !viewport_.revision || widescreen != viewport_.wide || game_allowed != viewport_.allowed)
-            publish_environment(widescreen, game_allowed);
+protected:
+    static constexpr bool tracks_pointer = true;
+    bool route_pointer(const SDL_Event &e, bool game_allowed, std::uint64_t frame) {
+        const auto &scene = viewport_.scene;
         if (e.type == SDL_WINDOWEVENT) {
-            focus_event(e.window.event, [this](bool gained) { set_focus(gained); });
-            if (e.window.event == SDL_WINDOWEVENT_LEAVE) {
-                pointer_bridge().cancel_hover();
-            }
-            return;
-        }
-        if (handle_key(e, game_allowed)) return;
-        if (e.type == SDL_MOUSEBUTTONUP) {
+            pointer_bridge().cancel_hover(); // SDL_WINDOWEVENT_LEAVE
+        } else if (e.type == SDL_MOUSEBUTTONUP) {
             if(e.button.button==SDL_BUTTON_LEFT) {
                 if(game_allowed && focused_ && mouse_held(e.button.button))
-                    pointer_bridge().drag_window(frame,e.button.x,e.button.y,scene_,viewport_.revision,true);
+                    pointer_bridge().drag_window(frame,e.button.x,e.button.y,scene,viewport_.revision,true);
                 else pointer_bridge().cancel_drag();
             }
-            release(mouse_input(e.button.button));return;
-        }
-        if (!focused_) return;
-        if (e.type == SDL_MOUSEMOTION) recover_mouse_releases(e.motion.state);
-        if (e.type == SDL_MOUSEBUTTONDOWN) {
-            const int input = mouse_input(e.button.button);
-            if (!input) return;
-            if (!game_allowed) { press(input, false); return; }
+        } else if (e.type == SDL_MOUSEBUTTONDOWN) {
             const int x=e.button.x,y=e.button.y;
-            if (slots_[input].held()) return; // duplicate DOWN is not another click
             if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {
-                const auto result = pointer_bridge().click_window(frame,x,y,scene_,viewport_.revision,e.button.button==SDL_BUTTON_RIGHT);
+                const auto result = pointer_bridge().click_window(frame,x,y,scene,viewport_.revision,e.button.button==SDL_BUTTON_RIGHT);
                 if (::at1::pointer_trace::enabled())
                     std::fprintf(stderr,"[at1-pointer-click] frame=%llu x=%d y=%d button=%u focus=%u wide=%u revision=%llu displayed=%llu owned=%u generation=%llu pad=%u\n",
-                        static_cast<unsigned long long>(frame),x,y,unsigned(e.button.button),unsigned(focused_),unsigned(widescreen),
+                        static_cast<unsigned long long>(frame),x,y,unsigned(e.button.button),unsigned(focused_),unsigned(viewport_.wide),
                         static_cast<unsigned long long>(viewport_.revision),static_cast<unsigned long long>(pointer_bridge().displayed_source()),
                         unsigned(result.owned),static_cast<unsigned long long>(result.generation),unsigned(result.buttons));
                 if (result.owned) {
-                    press(input, false); // consume the matching UP too; no Square/Triangle leak
+                    press(mouse_input(e.button.button), false); // consume the matching UP too
                     if (result.buttons & (1u << 13)) tap(kPointerConfirm, result.generation);
                     if (result.buttons & (1u << 14)) tap(kPointerCancel, result.generation);
-                    return;
+                    return true;
                 }
             }
-            // Mapped gameplay buttons retain their original fitted-scene gate.
-            int nx,ny;
-            press(input, normalize_pointer(scene_,x,y,nx,ny));
-        } else if (e.type == SDL_MOUSEMOTION && game_allowed) {
+        } else if (e.type == SDL_MOUSEMOTION) {
             const auto &m = e.motion;
             if (m.state & SDL_BUTTON_LMASK)
-                pointer_bridge().drag_window(frame,m.x,m.y,scene_,viewport_.revision);
+                pointer_bridge().drag_window(frame,m.x,m.y,scene,viewport_.revision);
             else if (m.xrel || m.yrel)
-                pointer_bridge().hover_window(frame,m.x,m.y,scene_,viewport_.revision);
+                pointer_bridge().hover_window(frame,m.x,m.y,scene,viewport_.revision);
             else pointer_bridge().cancel_drag();
-        } else if (e.type == SDL_MOUSEWHEEL && game_allowed) {
+        } else if (e.type == SDL_MOUSEWHEEL) {
             int direction = 0;
             const auto resolve = [&](std::uint64_t owner) {
                 direction = wheel_.steps(e.wheel, owner);
                 return direction;
             };
-            if (pointer_bridge().wheel_window(frame,e.wheel.mouseX,e.wheel.mouseY,scene_,viewport_.revision,resolve).owned)
-                return;
-            wheel_taps(direction);
+            if (!pointer_bridge().wheel_window(frame,e.wheel.mouseX,e.wheel.mouseY,scene,viewport_.revision,resolve).owned)
+                wheel_taps(direction);
+            return true; // resolved under the pointer owner's lock, never count twice
         }
+        return false;
     }
+public:
     void validate_pointer_pulses(std::uint64_t frame) {
         for (int input : {kPointerConfirm, kPointerCancel}) {
             auto &button = slots_[input];
@@ -135,13 +106,15 @@ public:
         if (focused_) validate_pointer_pulses(frame);
         return sample_buttons(frame);
     }
-private:
+protected:
     void retire_inputs(bool forget_held) {
+        if (!forget_held) viewport_.allowed = false;
         keyboard_navigation().revoke_context();
         retire_buttons(forget_held);
         pointer_bridge().clear();
         revoke_presentation();
     }
+private:
     void publish_current_environment() {
         const auto [w,h,pw,ph]=viewport_.geometry;
         ::at1::window_ui::publish_display({w,h,pw,ph,viewport_.revision});
@@ -155,9 +128,10 @@ private:
         ++viewport_.revision;
         publish_current_environment();
     }
-    ClientViewport scene_{};
     ResizeSink resize_sink_;
     std::function<void()> cancel_pointer_;
 };
+
+using State = DesktopSession<PointerSurface>;
 
 } // namespace desktop_input

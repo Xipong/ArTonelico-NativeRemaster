@@ -29,7 +29,7 @@ def main():
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_vulkan.cpp')
     renderer = RUNTIME / 'src/render/gpu'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
-    files = [renderer / 'present_capture.hpp', *sorted((renderer / 'display').glob('*.cpp')),
+    files = [CORE / 'runtime/src/render/gpu/present_capture.hpp', *sorted((renderer / 'display').glob('*.cpp')),
              *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((CORE / 'engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', CORE / 'runtime/include/ps2/presentation_blit.hpp',
@@ -44,7 +44,7 @@ def main():
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
     env = windows_env(obj)
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
-                    '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
+                    '-Wall', '-Wextra', '-Werror', '-I' + winpath(CORE / 'runtime/src'), '-I' + winpath(RUNTIME / 'include'),
                     '-I' + winpath(CORE / 'runtime/include'), '-I' + winpath(ROOT / 'native'),
                     '-I' + winpath(VULKAN / 'include'),
                     winpath(fixture), winpath(VULKAN / 'lib/libat1_vulkan.dll.a'),

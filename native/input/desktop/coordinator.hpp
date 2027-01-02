@@ -17,8 +17,8 @@
 #include "at1_items_target.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
-#include "at1_presentation_exchange.hpp"
-#include "at1_presented_history.hpp"
+#include "ps2/presentation_exchange.hpp"
+#include "ps2/presented_history.hpp"
 #include "at1_hud_source.hpp"
 #include "native_input_protocol.hpp"
 #include "ps2/native_pointer.hpp"
@@ -307,7 +307,7 @@ private:
         BattleReceipt image;
         std::uint64_t admitted_at{};
     };
-    ::at1::input::PresentedHistory<ShownBattle,3> battle_acked_;
+    ps2::PresentedHistory<ShownBattle,3> battle_acked_;
     int hovered_command_{-1};
     std::uint64_t battle_hover_epoch_{};
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
@@ -371,7 +371,7 @@ private:
         desktop_input::GeometryReceipt geometry;
         BattleReceipt battle;
     };
-    using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;
+    using Exchange = ps2::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;
     Exchange presentation_;
 };
 template<class Rows>

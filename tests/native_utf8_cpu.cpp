@@ -1,9 +1,9 @@
-#include "../native/at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include <cassert>
 #include <iostream>
 #include <limits>
 #include <vector>
-namespace utf=at1::utf8;
+namespace utf=::ps2::utf8;
 int main() {
     const std::string text="A Ёж 日本語 😀";
     std::u32string decoded;

@@ -25,7 +25,7 @@ battle.name.shurelia	Шурелия
 stat.hp	HP
 stat.mp	MP
 # AT_BATTLE2: заголовки панели боя
-heading.reyvateil	Рейватель
+heading.reyvateil	Рейватейль
 heading.commands	Команды
 
 # Чтобы включить числовой формат, удалите «# » в начале строки.

@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | `AT_RING_MOJI` | 10 команд кольца | `battle.command.*` |
 | `AT_BATTLE` | 8 имён персонажей и подписи HP/MP | `battle.name.*`, `stat.hp`, `stat.mp` |
-| `AT_BATTLE2` | «Рейватель» и «Команды» | `heading.reyvateil`, `heading.commands` |
+| `AT_BATTLE2` | «Рейватейль» и «Команды» | `heading.reyvateil`, `heading.commands` |
 
 Русские имена врагов (`ENEMYNAME1–5`) и восемь имён партии на экране победы используют тот же каталог шрифта. Родной указатель A–D следует за концом имени врага. Подпись восстановления и три заголовка заряда `CON_MOJI4` сохраняют исходное масштабирование, окраску и порядок отрисовки. Проценты и цифры эффекта принадлежат исходному атласу.
 
@@ -130,6 +130,8 @@ invalid battle text table, does not localize this family. The retail-backed
 records, the normal texture publication boundary, every index and palette
 bank, and refusal of changed source data. This source-level test is independent
 of the output aspect; it does not establish final PLAYER screenshots.
+
+В `CON_MOJI3.TIM` четыре пары эффектов показывают «Защита от огня», «Защита от молний», «Защита от льда» и «Защита от ветра». Направление задают исходные стрелки. Русская таблица боя включает замену только букв при публикации индексного изображения. Цветовой переход берётся из стрелки той же строки, а выбор палитры, положение и анимация остаются у игры. `test_resistance_effect_source_pixels` проверяет все восемь подписей, стрелки и соседние области по `AT1_ELF` и установленному `assets/rpk/fpack/battle.fp` либо `AT1_BATTLE_RPK`.
 
 ## Live battle numbers
 

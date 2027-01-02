@@ -1,8 +1,6 @@
 #include "keymap.hpp"
 
-#include <algorithm>
-#include <iterator>
-#include <utility>
+#include "input/binding_edits.hpp"
 
 namespace keymap {
 namespace {
@@ -57,27 +55,18 @@ Config defaults() {
 namespace {
 bool pointer_button(int input) {return input==kMouseLeft || input==kMouseRight;}
 
-// Old in-game edits could replace Tab/T with only pointer-owned clicks. Keep
-// the stored buttons and give the menu a route without stealing other binds.
+// Pointer-owned clicks cannot open the menu everywhere. Keep the stored
+// buttons and give the menu a route without stealing other binds.
 int recover_menu_binding(Config &config) {
-    auto &menu=config.inputs[Triangle];
-    if(menu.empty() || !std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
-    const auto free=[&](int input) {
-        return !is_reserved(input) && std::none_of(std::begin(config.inputs),std::end(config.inputs),
-            [input](const auto &keys){return std::find(keys.begin(),keys.end(),input)!=keys.end();});
-    };
-    for(int key:{SDL_SCANCODE_TAB,SDL_SCANCODE_T,SDL_SCANCODE_F10,SDL_SCANCODE_F12}) {
-        if(free(key)) {menu.insert(menu.begin(),key);return key;}
-    }
-    for(int key=SDL_SCANCODE_A;key<SDL_NUM_SCANCODES;++key) {
-        if(free(key) && *SDL_GetScancodeName(SDL_Scancode(key))) {menu.insert(menu.begin(),key);return key;}
-    }
-    return 0;
+    return recover_binding(config, Triangle, pointer_button, is_reserved,
+        {SDL_SCANCODE_TAB, SDL_SCANCODE_T, SDL_SCANCODE_F10, SDL_SCANCODE_F12},
+        SDL_SCANCODE_A, SDL_NUM_SCANCODES, [](int key) { return *SDL_GetScancodeName(SDL_Scancode(key)); });
 }
 } // namespace
 
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
     parse_bindings(text, config, problems, [](const auto &, const auto &, const auto &) { return false; });
+    if(config.inputs[Triangle].empty())return; // Respect an explicit "triangle = none".
     if(int recovered=recover_menu_binding(config))
         problems.push_back("triangle: pointer clicks cannot open the menu everywhere; added " + input_name(recovered));
 }
@@ -109,23 +98,11 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
     if (action < 0 || action >= kChangeableCount || is_reserved(input)) return false;
     // The native pointer owns these buttons before mapped gameplay.
     if (action == Triangle && pointer_button(input)) return false;
-    const auto &current = config.inputs[action];
-    if (current.size() == 1 && current.front() == input) return true;
-
-    auto moved = std::exchange(config.inputs[action], std::vector{input});
-    std::erase(moved, input);
-    changed.push_back(action);
-    for (int other = 0; other < ActionCount; ++other) {
-        if (other == action) continue;
-        auto &keys = config.inputs[other];
-        if (!std::erase(keys, input)) continue;
-        if (other < kChangeableCount)  // Help only loses the key.
-            for (int k : moved)
-                if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
-        changed.push_back(other);
-    }
-    if (recover_menu_binding(config) && std::find(changed.begin(), changed.end(), Triangle) == changed.end())
-        changed.push_back(Triangle);
+    changed = config.swap_input(action, input, kChangeableCount);
+    // Swapping with an unbound action can take the last menu key. Only
+    // repair a displaced menu; its row is already part of this save.
+    if (std::find(changed.begin(), changed.end(), Triangle) != changed.end())
+        recover_menu_binding(config);
     return true;
 }
 

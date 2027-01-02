@@ -21,10 +21,15 @@ fs::path states_dir(const WideQuickProfile *profile) {
     return root / ("wide-ru-" + ::at1::identity::hex(key.finish()).substr(0,24));
 }
 
+constexpr std::string_view read_error = "Не удалось прочитать быстрое сохранение (F8)";
+extern thread_local QuickMessages messages;
+
 struct QuickSlot {
     std::optional<WideQuickProfile> wide;
 
     QuickRefusal admit() {
+        // File I/O can fail before preflight. Never reuse the previous F8 reason.
+        messages.read_failed = read_error;
         if (!timeline_admission_error(TimelineOperation::state)) return {};
         const auto refusal = wide_quick_error(wide.emplace());
         if (refusal.reason) wide.reset();
@@ -33,7 +38,7 @@ struct QuickSlot {
 
     const WideQuickProfile *profile() const { return wide ? &*wide : nullptr; }
     fs::path directory() const { return states_dir(profile()); }
-    MachineCheckpoint layout() const { return {profile()}; }
+    MachineCheckpoint layout() const { return {profile(), &messages.read_failed}; }
     const char *description() const {
         return wide ? "AT1WQR01 (live F8 only, matching widescreen RU profile required)"
                     : "the machine at that moment (ps2run <program> --load-state report.state)";
@@ -43,7 +48,7 @@ struct QuickSlot {
 constexpr const char *report_label = "game-data:";
 const std::string &report_source() { return g_options.game_data_dir; }
 
-constexpr QuickMessages messages{
+thread_local QuickMessages messages{
     .saving = "Сохранение игры (F5)...",
     .loading = "Загрузка игры (F8)...",
     .saved = "Игра сохранена (F5)",
@@ -53,7 +58,7 @@ constexpr QuickMessages messages{
     .no_folder = "Не удалось создать папку для сохранения",
     .load_pending = "Игра ещё сохраняется. Повторите загрузку (F8)",
     .no_save = "Нет быстрого сохранения. Нажмите F5",
-    .read_failed = "Не удалось прочитать быстрое сохранение (F8)",
+    .read_failed = read_error,
     .load_failed = "Не удалось загрузить игру (F8)",
     .rolled_back = "Не удалось загрузить сохранение. Игра продолжится",
     .halted = "Ошибка загрузки. Игра остановлена",

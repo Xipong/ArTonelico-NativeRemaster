@@ -6,12 +6,14 @@
 
 namespace ps2::iop::at1_ezmidi {
 
+namespace dsp = audio::sequence;
+
 namespace {
 
 unsigned level(unsigned value) { return std::min(value, 127u); }
 
 unsigned midi_gain(const Port &port, const Channel &channel) {
-    return ratio_q7(level((unsigned(channel.gain) * channel.game_gain * port.midi_gain) >> 14));
+    return dsp::ratio_q7(level((unsigned(channel.gain) * channel.game_gain * port.midi_gain) >> 14));
 }
 
 }
@@ -111,21 +113,18 @@ bool Player::midi_note(unsigned port_id, unsigned channel, unsigned program, uns
         note.bend_up = split.bend_up;
         note.authored_pan = std::clamp(std::abs(int(selected->pan)) + std::abs(int(split.pan)) +
                                       std::abs(int(sample.pan)) - 128, 0, 127);
-        note.pan = position_voice(note.authored_pan, int(pan) - 64, false);
+        note.pan = dsp::position_voice(note.authored_pan, int(pan) - 64, false);
         const auto gain_factor = unsigned(selected->gain) * split.gain * sample.gain;
         note.raw_gain = (gain_factor * std::max(1u, velocity)) >> 14;
-        const auto channel_gain = kind == VoiceSource::midi ? midi_gain(port, control) : ratio_q7(control.gain);
-        const auto expression = ratio_q7(control.expression);
-        note.direct_gain_q16 = ((note.raw_gain * channel_gain * expression) >> 14) << 16;
-        note.direct_pan_q12 = (note.pan.offset + 64) * 4096;
-        const auto output_gain = voice_gain(note.raw_gain, channel_gain, expression,
-                                            port.group_gain, note.pan);
-        const auto bend = int(control.bend) - 8192;
-        const auto range = bend < 0 ? note.bend_down : note.bend_up;
-        const auto step = wave_pitch(bank.wave(note.wave).rate, note.semitones,
-                                     note.detune + (int(range) * bend) / 8192);
+        const auto channel_gain = kind == VoiceSource::midi ? midi_gain(port, control) : dsp::ratio_q7(control.gain);
+        const auto expression = dsp::ratio_q7(control.expression);
+        const auto initial = dsp::channel_level(note.raw_gain, channel_gain, expression);
+        note.modulation.reset(initial, note.pan);
+        const auto gains = dsp::output_gain(initial, port.group_gain, note.pan);
+        const auto step = dsp::bent_pitch(bank.wave(note.wave).rate, note.semitones, note.detune,
+                                          control.bend, note.bend_down, note.bend_up);
         const VoiceParameters parameters{step, sample.attack_decay,
-            sample.sustain_release, output_gain[0], output_gain[1], sample.routing};
+            sample.sustain_release, gains[0], gains[1], sample.routing};
         started = voices_.start(banks_, note, parameters, port.voice_limit) || started;
     }
     return started;
@@ -148,10 +147,10 @@ void Player::effect_note(unsigned port_id, unsigned handle, const EffectNote &no
     voice.semitones = sample->transpose;
     voice.detune = sample->detune;
     voice.authored_pan = sample->pan;
-    voice.pan = position_voice(static_cast<std::int8_t>(sample->pan), adjustment, sample->phase_pan);
+    voice.pan = dsp::position_voice(static_cast<std::int8_t>(sample->pan), adjustment, sample->phase_pan);
     voice.raw_gain = unsigned(sample->gain) * std::max(1u, gain);
-    const auto gains = output_gain(voice.raw_gain, port.group_gain, voice.pan);
-    const auto pitch = wave_pitch(bank.wave(voice.wave).rate, voice.semitones, voice.detune);
+    const auto gains = dsp::output_gain(voice.raw_gain, port.group_gain, voice.pan);
+    const auto pitch = dsp::wave_pitch(bank.wave(voice.wave).rate, voice.semitones, voice.detune);
     const VoiceParameters parameters{pitch, sample->attack_decay, sample->sustain_release,
                                      gains[0], gains[1], sample->routing};
     voices_.start(banks_, voice, parameters, port.voice_limit);
@@ -188,20 +187,14 @@ void Player::begin_note_ramp(const TimedAction &action) {
     }, [&](NoteVoice &voice) {
         const auto &control = source.channels[voice.channel];
         const auto base = level(gain) * level(gain);
-        const auto target_gain = int((base * ratio_q7(control.gain) * ratio_q7(control.expression)) >> 14);
-        const auto current_gain = (voice.direct_gain_q16 >> 16) * 65536;
-        const auto gain_delta = target_gain * 65536 - current_gain;
-        voice.direct_gain_ramp.start(at - 1, current_gain, target_gain,
-                                     gain_delta, gain_ticks);
-
+        const auto target_gain = dsp::channel_level(base, dsp::ratio_q7(control.gain),
+                                                     dsp::ratio_q7(control.expression));
+        voice.modulation.ramp_gain(at - 1, target_gain, gain_ticks);
         last_ramp_quantum_ = std::max(last_ramp_quantum_, at - 1 + gain_ticks);
         if (pan_controller != 12 && pan_controller != 13) return;
 
-        const auto target_pan = int(level(pan));
-        auto pan_delta = target_pan - voice.direct_pan_q12 / 4096;
-        if (pan_controller == 12 && pan_delta <= 0) pan_delta += 256;
-        if (pan_controller == 13 && pan_delta >= 0) pan_delta -= 256;
-        voice.direct_pan_ramp.start(at, voice.direct_pan_q12, target_pan, pan_delta * 4096, pan_ticks);
+        const auto direction = pan_controller == 12 ? dsp::Direction::increasing : dsp::Direction::decreasing;
+        voice.modulation.ramp_pan(at, level(pan), pan_ticks, direction);
         last_ramp_quantum_ = std::max(last_ramp_quantum_, at + pan_ticks);
     });
 }
@@ -311,37 +304,25 @@ void Player::set_midi_channel_gain(unsigned port_id, unsigned channel, unsigned 
 
 void Player::refresh_voice(const Port &source, NoteVoice &voice) {
     const auto &channel = source.channels[voice.channel];
-    const auto bend = int(channel.bend) - 8192;
-    const auto range = bend < 0 ? voice.bend_down : voice.bend_up;
-    const auto adjust = (int(range) * bend) / 8192;
     if (voice.source == VoiceSource::midi)
-        voice.pan = position_voice(voice.authored_pan, int(channel.pan) - 64, false);
-    const auto base = voice.source == VoiceSource::immediate ? unsigned(voice.direct_gain_q16 >> 16) : voice.raw_gain;
+        voice.pan = dsp::position_voice(voice.authored_pan, int(channel.pan) - 64, false);
+    const auto base = voice.source == VoiceSource::immediate ? voice.modulation.level() : voice.raw_gain;
     const auto gain = voice.source == VoiceSource::midi ? midi_gain(source, channel) : 128u;
-    const auto expression = voice.source == VoiceSource::midi ? ratio_q7(channel.expression) : 128u;
+    const auto expression = voice.source == VoiceSource::midi ? dsp::ratio_q7(channel.expression) : 128u;
     const auto gains = voice.absolute_pan
-        ? modulated_gain(base, source.group_gain, voice.direct_pan_q12)
-        : voice_gain(base, gain, expression, source.group_gain, voice.pan);
+        ? dsp::modulated_gain(base, source.group_gain, voice.modulation.pan_q12)
+        : dsp::output_gain(dsp::channel_level(base, gain, expression), source.group_gain, voice.pan);
     const auto rate = banks_.get(voice.bank).instruments.wave(voice.wave).rate;
-    const auto p = wave_pitch(rate, voice.semitones, voice.detune + adjust);
+    const auto p = dsp::bent_pitch(rate, voice.semitones, voice.detune, channel.bend,
+                                   voice.bend_down, voice.bend_up);
     voice.sound.update(p, gains[0], gains[1]);
 }
 
 void Player::advance_note_ramps(std::uint64_t through) {
     voices_.change([=](const NoteVoice &voice) {
-        return voice.source == VoiceSource::immediate &&
-               (voice.direct_gain_ramp.active(through) || voice.direct_pan_ramp.active(through));
+        return voice.source == VoiceSource::immediate && voice.modulation.active(through);
     }, [&](NoteVoice &voice) {
-        auto &gain = voice.direct_gain_ramp;
-        if (gain.active(through)) voice.direct_gain_q16 = std::int32_t(gain.value(through, 16));
-        auto &pan = voice.direct_pan_ramp;
-        if (pan.active(through)) {
-            auto position = std::int32_t(pan.value(through, 12));
-            if (position > 127 * 4096) position -= 255 * 4096;
-            if (position < -128 * 4096 + 1) position += 255 * 4096;
-            voice.direct_pan_q12 = position;
-            voice.absolute_pan = true;
-        }
+        if (voice.modulation.advance(through)) voice.absolute_pan = true;
         refresh_voice(ports_[voice.port], voice);
     });
 }

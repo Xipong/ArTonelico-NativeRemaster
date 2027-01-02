@@ -101,7 +101,7 @@ public:
             command.action==P::decrement?Action::down:
             (command.action==P::position || command.action==P::hover)?Action::count:Action::confirm;
         active_[unsigned(Source::pointer)][0]=true;
-        enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,dispatch});
+        enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,dispatch,command.action!=P::hover});
     }
     bool revoke(Source source,unsigned port,std::uint32_t time=0) {
         if(port>=2 || unsigned(source)>=unsigned(Source::count)) return false;

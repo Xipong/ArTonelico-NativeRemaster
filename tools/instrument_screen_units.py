@@ -64,11 +64,13 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_surface_source.hpp','upstream/runtime/runtime/include/at1_surface_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_graph_cut.hpp',
- 'native/at1_surface_resources.hpp',
+ 'upstream/runtime/core/runtime/include/at1_surface_resources.hpp',
+ 'upstream/runtime/core/runtime/include/ps2/gs_image_transfer.hpp',
+ 'upstream/runtime/core/runtime/include/ps2/texture_atlas.hpp',
  'tools/instrument_screen_primitive_units.py','upstream/runtime/runtime/include/at1_primitive_source.hpp',
  'tools/instrument_hse_transform.py','native/at1_actor_projection.hpp',
  'tools/instrument_hse_pose.py','native/at1_hse_timeline.hpp',
- 'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
+ 'upstream/runtime/core/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
  'upstream/runtime/runtime/include/at1_scene_camera.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
@@ -81,6 +83,7 @@ MODULES=(
  'native/at1_text_overlay.hpp','native/at1_text_overlay.cpp','native/at1_dialogue_anchor_intent.hpp',
  'native/at1_system_menu.hpp','native/at1_system_menu.cpp','native/at1_texture_labels.hpp','native/at1_texture_labels.cpp',
  'native/at1_caption_outline.hpp','native/stb_truetype.h','upstream/runtime/core/runtime/include/at1_sha256.hpp',
+ 'upstream/runtime/core/runtime/include/ps2/font_raster.hpp',
  'native/at1_item_sheet.hpp','native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
 )
 

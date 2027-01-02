@@ -262,9 +262,8 @@ void exercise_stage_environment(unsigned context) {
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
     // At the guest recursion limit the list has already unwound when the
     // fan runs. Suspend its palette call once more before the first draw.
-    const auto resume_fan=[&](unsigned caller,bool break_band) {
+    const auto resume_fan=[&](unsigned caller,bool break_band,unsigned mesh=panorama+env::record_bytes+16) {
         constexpr unsigned item=0x1d0000;
-        const auto mesh=panorama+env::record_bytes+16;
         Cpu exec{};set32(exec.r[29],item);set32(exec.r[31],0x15ab60);
         set32(exec.r[4],context);set32(exec.r[5],mesh);set32(exec.r[16],mesh-16);
         st64(item+384,decor.resume);st64(item+400+16,caller);
@@ -317,6 +316,27 @@ void exercise_stage_environment(unsigned context) {
     assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
     const auto rebound=draw_list(panorama,decor,0x1ddaac);
     assert(rebound!=restored_layer && rebound->size()==2 && (*first)[0]->geometry->count==4);
+    // A separate parallax layer can be a single full-height end panel.
+    // A floating prop, a centred panel and a non-terminal list are not edges.
+    constexpr auto side=panorama+env::layer_bytes, panel=source+0x600;
+    placement(side,panel,-12);
+    st16(panel+12,0);st32(panel+48,0);st32(side+env::record_bytes,0);
+    st32(stage+env::source_globals+env::layer_count_offset,2);
+    env::stage_lists.publish(stage);
+    const auto side_edge=[&] {return resume_fan(0x1ddaac,false,side+16)->panorama_edge;};
+    using Edge=scene_source::PanoramaEdge;
+    assert(side_edge()==Edge::none);
+    const auto side_quad=[&](float x) {
+        const scene_source::Matrix corners{{{x,-12,4,1},{x+8,-12,4,1},{x+8,4,4,1},{x,4,4,1}}};
+        std::memcpy(PS2_RAM+side+192,corners.data(),64);
+        at1_geometry::world_resource_written(side+192,64);
+    };
+    side_quad(-12);assert(side_edge()==Edge::left);
+    assert(resume_fan(0x1dd904,false,side+16)->panorama_edge==Edge::none);
+    st32(panel+48,material);assert(side_edge()==Edge::none);
+    st32(panel+48,0);side_quad(-4);assert(side_edge()==Edge::none);
+    side_quad(2);assert(side_edge()==Edge::right);
+    st32(stage+env::source_globals+env::layer_count_offset,1);
     // A fixed stage strip must carry the same certified cell as a room
     // placement, including when only the material row changes in RAM.
     st16(decor_list+4,2);st32(decor_list+env::record_bytes,0);
@@ -347,6 +367,30 @@ void exercise_stage_environment(unsigned context) {
     const auto resumed=resume_strip();
     assert(resumed->atlas_cell==bounds);
     assert(resume_strip()==resumed);
+    // The record can select another descriptor without rewriting the strip.
+    // Its row, not the original descriptor's, must authorize atlas clamping.
+    constexpr auto alternate=source+0x700,other_cell=material+60;
+    const std::array<std::uint16_t,7> other_row{slot,16,12,19,15,4,4};
+    std::memcpy(PS2_RAM+other_cell,other_row.data(),sizeof other_row);
+    st32(alternate,other_cell);st16(alternate+12,50);st32(alternate+28,0x80602040);
+    st32(decor_list,alternate);
+    const auto switched=draw_list(decor_list,decor,0x1dd904);
+    assert(!switched->front()->atlas_cell && switched->front()->tint==0x80602040);
+    assert(switched->front()->geometry==fixed->front()->geometry);
+    assert(!resume_strip()->atlas_cell && resumed->atlas_cell==bounds);
+    st32(alternate,material);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    assert(resume_strip()->atlas_cell==bounds && !switched->front()->atlas_cell);
+    // Neither an event nor a different mesh layout can reuse the static run.
+    st16(alternate+12,10);
+    assert(!env::submit(after,decor_list,env::Role::decor));
+    st16(alternate+12,50);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    st16(decor_list+4,1);
+    assert(!env::submit(after,decor_list,env::Role::decor) && !resume_strip()->atlas_cell);
+    st16(decor_list+4,2);
+    st32(decor_list,source+0x300);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->tint==fixed->front()->tint);
     // Index and table changes alone must retire the old certificate.
     st16(source+0x300+8,1);
     assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
@@ -759,7 +803,7 @@ void exercise_map_picture() {
     const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
     scene_source::world_epoch.fetch_add(1);
     st32(owner_slot,owner);
-    st32(graphics+requested_fields,stock_fields);
+    st32(graphics+requested_fields,2);
     Cpu c{};set32(c.r[16],global);set32(c.r[29],stack);
     st64(stack+24,0x151a60u);st64(stack+32,0x2cf968u);
     const auto publish=[&](float x) {
@@ -830,7 +874,7 @@ void exercise_map_picture() {
     assert(field_camera::publication_serial==serial);
     assert(!field_camera::find_matrices(again->camera->endpoint().view,projection));
     st32(global+192,original);
-    st32(graphics+requested_fields,native_fields);
+    st32(graphics+requested_fields,1); // legacy checkpoint, no two-field interval
     field_camera::publish_map_model_camera(c);
     assert(field_camera::publication_serial==serial);
     st32(owner_slot,0);

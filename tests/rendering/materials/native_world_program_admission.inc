@@ -415,25 +415,27 @@ void retained_model_reuse() {
         need(!older->reuse_recording(*newer,*output.target,0),"older publication cannot reuse a later moved result");
         need(output.record(*older,leaf)==original,"delayed original model restores exact color and depth");
         auto exact=single_model_scene(first,layout);
-        exact->authored_frame_ns=0;
-        need(output.record(*exact,leaf)==original,"fixed author time paints the same World endpoint");
+        need(output.record(*exact,leaf)==original,"same author time paints the same World endpoint");
         const auto repeated=exact->sample_at(0);
         const auto reused=repeated->reuse_recording(*exact,*output.target);
         const auto recorded=exact->recorded_sample(*output.target,0);
         need(reused && reused->content==recorded.content &&
-             repeated->work().world_requests==0,"repeat the exact paint without re-reading any world objects");
+             repeated->work().world_evaluations==1,"repeat a live paint only after proving the sampled pose");
         need(reused->camera && recorded.camera && reused->camera->identity==recorded.camera->identity &&
              reused->camera->generation==recorded.camera->generation &&
              reused->camera->source_sample==recorded.camera->source_sample &&
              reused->camera->world_to_screen==recorded.camera->world_to_screen &&
-             reused->camera->x_scale==recorded.camera->x_scale,"repeat the original camera receipt without resampling");
+             reused->camera->x_scale==recorded.camera->x_scale,"repeat the original camera receipt");
         if(animated) {
             need(!exact->reuse_recording(*exact,*output.target,1),"a later pose cannot use the exact sample proof");
-            auto shared=single_model_scene(first,layout);
-            shared->authored_frame_ns=0;
-            shared->actions.emplace_back(OwnedScene::World{first});
+            // Like the map, use a sampled camera alongside animated normals.
+            auto driven=std::make_shared<WorldInstance>();
+            driven->source.object=first->source.object;
+            driven->source.object.visual=std::make_shared<const scene_source::VisualWorldState>();
+            auto shared=single_model_scene(driven,layout);
+            shared->actions.emplace_back(OwnedScene::World{driven});
             auto changed=std::make_shared<WorldInstance>();
-            changed->source.object=first->source.object;
+            changed->source.object=driven->source.object;
             auto normal=std::make_shared<Animation>();
             normal->normal_x=2.f;
             changed->source.object.animation=std::move(normal);
@@ -490,7 +492,7 @@ void exact_hidden_siblings() {
         scene->actions.emplace_back(OwnedScene::World{third});
         const auto original=output.record(*scene,leaf);
         const auto observed=scene->recorded_sample(*output.target,0);
-        scene->authored_frame_ns=0;
+        scene->fixed_lifetimes=true;
         animation->evaluations=0;
         need(output.record(*scene,leaf)==original,"hidden siblings and changed joint keep all color and depth");
         const auto pinned=scene->recorded_sample(*output.target,0);

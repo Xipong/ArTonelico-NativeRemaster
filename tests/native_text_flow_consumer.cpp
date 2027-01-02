@@ -6,13 +6,40 @@
 #include <iostream>
 #define AT1_FIXTURE_ABORT_MMIO
 #include "fixtures/ee_ram_only.hpp"
-int main() {
+int main(int argc,char **argv) {
     using namespace ps2;using namespace ps2::at1_text;
     constexpr unsigned text=0x150000;
     auto put16=[](unsigned p,unsigned v){g_ram[p]=v;g_ram[p+1]=v>>8;};
     put16(text+22,24);put16(text+24,24);put16(text+28,2);
     put16(text+174,100);put16(text+176,100);g_ram[text+30]=1;
     config.metrics.fill({10,10});config.metrics[kRussianCount]={4,0};config.blank={4,0};
+    if(argc==5) {
+        // Python supplies the compiler's exact synthetic EVD row, exported
+        // AT1TEXT1 and package. Authenticate the edit header and every part.
+        const auto package=read_file(argv[1],1u<<20);
+        const auto edits=read_edits(argv[2],hash(package.data(),package.size()));
+        const auto original=read_file(argv[3],4096);
+        Target row;row.original=original;row.replacement=read_file(argv[4],4096);
+        const auto wire=row.replacement;
+        const FontIndex font({0x81,0x67,0x81,0x68});
+        validate_target(row,font,true);
+        assert(edits.size()==1 && !apply_edits(row,edits.begin()->second,font) && row.replacement==wire);
+        prepare_prose_quotes(row);
+        assert(row.replacement==wire);
+        if(row.typed_quotes) {
+            g_ram[text+30]=13;
+            const auto planned=plan_layout(row,text);
+            Bytes ink;
+            for(auto at:planned.offsets)ink.insert(ink.end(),planned.layout.begin()+at,planned.layout.begin()+at+2);
+            Bytes expected;
+            for(std::size_t i=0;i+1<wire.size();i+=2)if(wire[i]>=128)
+                expected.insert(expected.end(),wire.begin()+i,wire.begin()+i+2);
+            assert(ink==expected);
+        }
+        std::cout<<(row.typed_quotes?"typed":"legacy")<<" exact roundtrip\n";
+        return 0;
+    }
+    assert(argc==1);
     Target t;t.virtual_ascii=true;
     t.replacement={0x84,0x50,0xf0,0x40,'C','L','R','E',0x84,0x51,0x84,0x52,0};
     auto out=plan_layout(t,text);
@@ -231,6 +258,36 @@ int main() {
     auto special=quoted;special.insert(special.begin(),{'#','1','M'});unchanged(special);
     auto unknown_image=button;unknown_image[unknown_image.size()-2]='F';unchanged(unknown_image);
 
+    // Neither raw 8167 nor a stock edit implies the direction of an inner quote.
+    const auto legacy=encode_edit("«Имя „слово“»");
+    assert(legacy==encode_edit("“Имя “слово“”"));
+    assert(!translated_glyph_scalar(inner_open_pair) && !translated_glyph_scalar(inner_close_pair));
+    assert(dialogue_glyph_scalar(inner_open_pair)==U'„' && dialogue_glyph_scalar(inner_close_pair)==U'“');
+    const Bytes source{0x83,0x41,0};
+    Target nested;nested.original=source;
+    nested.replacement=encode_edit("«Имя „слово“»",true);nested.replacement.push_back(0);
+    const FontIndex font({0x81,0x67,0x81,0x68});
+    const auto rejects=[](auto operation){try{operation();}catch(const std::runtime_error&){return true;}return false;};
+    assert(rejects([&]{auto copy=nested;validate_target(copy,font,false);}));
+    assert(rejects([&]{auto copy=nested;copy.ordinal=0x80000000u;validate_target(copy,font,true);}));
+    assert(rejects([&]{FontIndex collision({0xf0,0xa7});}));
+    validate_target(nested,font,true);
+    assert(nested.typed_quotes && apply_edits(nested,{{0,{1,"«Имя „слово“»"}}},font)==0);
+    assert(apply_edits(nested,{{0,{1,"«Имя „новое“»"}}},font)==1);
+    assert(rejects([&]{auto copy=nested;apply_edits(copy,{{0,{1,"«Имя „новое»»"}}},font);}));
+    assert(rejects([&]{auto copy=nested;copy.replacement[0]=0x81;copy.replacement[1]=0x67;validate_target(copy,font,true);}));
+    g_ram[text+30]=2;
+    const auto rows=plan_layout(nested,text);
+    std::u32string visible;
+    for(unsigned i=0;i<rows.offsets.size();++i) {
+        const auto at=rows.offsets[i];
+        const auto ch=dialogue_glyph_scalar(rows.layout[at]*256u+rows.layout[at+1]);
+        if(ch==U'„')assert(i+1<rows.offsets.size() && rows.offsets[i+1]==at+2);
+        if(ch==U'“')assert(i && rows.offsets[i-1]+2==at);
+        visible+=ch;
+    }
+    assert(visible==U"«Имя „новое“»");
+
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;
@@ -256,4 +313,5 @@ int main() {
     try{plan_layout(t,text);}catch(const std::runtime_error&){refused=true;}
     assert(refused);
     std::cout<<"PASS actual native dialogue flow: long Russian, Japanese kinsoku, controls, blank metrics, limits\n";
+    return 0;
 }

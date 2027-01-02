@@ -5,6 +5,8 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_geometry.hpp"
 #include "ps2/state.hpp"
+#include "ps2/gif_tag.hpp"
+#include "ps2/tim2.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -42,11 +44,10 @@ template<class T> inline T read(unsigned at) {
     T value;std::memcpy(&value,ram_access_range(address(at,sizeof(T)),sizeof(T)),sizeof(T));return value;
 }
 inline unsigned sample_bytes(unsigned width,unsigned height,unsigned format) {
-    const auto bits=at1_tim2_transfer::transfer_bits(format);
-    const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
-    if (!width || !height || width>4095 || height>4095 || !bits || bytes>kRamSize)
+    const auto bytes=gs::image_bytes(width,height,format);
+    if (!bytes || bytes>kRamSize)
         unsupported("unsupported HiP texture extent or sample format");
-    return unsigned(bytes);
+    return bytes;
 }
 
 inline bool source_matches() {
@@ -146,15 +147,15 @@ inline unsigned packet(unsigned chunk,unsigned index) {
     if (index>=count || count>65535) unsupported("HiP texture material selector is invalid");
     auto at=advance(chunk,16,16);
     for (unsigned i=0;i<index;++i)
-        at=advance(at,16ull*(1+(read<std::uint64_t>(at)&0x7fffu)),16);
-    const auto tag=read<std::uint64_t>(at);
-    if (((tag>>58)&3) || ((tag>>60)&15)!=1 || read<std::uint64_t>(at+8)!=14)
+        at=advance(at,16ull*(1+gif::Tag{read<std::uint64_t>(at)}.loops()),16);
+    const gif::Tag tag{read<std::uint64_t>(at)};
+    if (tag.mode() || tag.nreg()!=1 || read<std::uint64_t>(at+8)!=14)
         unsupported("HiP texture author requires its packed material record");
-    address(at,unsigned(16ull*(1+(tag&0x7fffu))));
+    address(at,unsigned(16ull*(1+tag.loops())));
     return at;
 }
 inline unsigned field(unsigned packet,unsigned reg,bool required=true) {
-    const auto count=unsigned(read<std::uint64_t>(packet)&0x7fffu);
+    const auto count=gif::Tag{read<std::uint64_t>(packet)}.loops();
     for (unsigned i=0;i<count;++i) {
         const auto at=advance(packet,16ull*(i+1),16);
         if (read<std::uint8_t>(at+8)==reg) return at;
@@ -175,20 +176,6 @@ inline Samples image(unsigned source,unsigned width,unsigned height,unsigned for
     return result;
 }
 
-// A source palette can contain fewer colors than its index format addresses.
-// Keep only a proven contiguous range; unused entries remain invalid in the
-// immutable palette. An image which actually reads one is rejected by decode.
-template<class SourceIndex>
-inline void palette_entries(Samples &out,unsigned required,SourceIndex index) {
-    bool missing=false;
-    for (unsigned k=0;k<required;++k) {
-        const auto sample=index(k);
-        if (sample<0) { missing=true;continue; }
-        if (missing) unsupported("HiP palette author leaves a noncontiguous undefined palette");
-        out.entries.push_back(unsigned(sample));
-    }
-    if (out.entries.empty()) unsupported("HiP palette author supplies no colors");
-}
 inline scene_source::PaletteSource palette_selection(const Samples &palette,std::uint64_t tex0) {
     if (!palette.id) return {};
     const auto cpsm=unsigned((tex0>>51)&15u);
@@ -244,13 +231,8 @@ inline void prepare_embedded(Cpu &c) {
             pal=image(unsigned(cursor+32+image_size),read<std::uint16_t>(cursor+28),read<std::uint16_t>(cursor+30),
                       unsigned((tex0>>51)&15u),unsigned(palette_size),id);
             pal.id.part=1;
-            if (pal.format!=0 && pal.format!=1 && pal.format!=2 && pal.format!=10)
-                unsupported("HiP embedded palette has an invalid color format");
-            const auto four=gs::is_four(record.levels[0].format);
-            palette_entries(pal,four ? 16u : 256u,[&](unsigned k)->int {
-                const auto [x,y]=gs::csm1_position(k,!four);
-                return x<pal.width && y<pal.height ? int(y*pal.width+x) : -1;
-            });
+            if (!gs::color_format(pal.format))unsupported("HiP embedded palette has an invalid color format");
+            pal.entries=gs::csm1_indices(record.levels[0].format,pal.width,pal.height);
         }
         record.direct=base_material(record,tex0);record.direct.plain_record=true;
         if (packet_chunk) {
@@ -269,74 +251,34 @@ inline void prepare_embedded(Cpu &c) {
     c.r[2].d[0]=0;c.pc=c.r[31].w[0];
 }
 
-inline unsigned picture(unsigned file,unsigned selected) {
-    file=address(file,16);
-    if (read<std::uint32_t>(file)!=0x324d4954 ||
-        (read<std::uint8_t>(file+4)!=3 && read<std::uint8_t>(file+4)!=4) ||
-        read<std::uint8_t>(file+5)>1 || selected>=read<std::uint16_t>(file+6))
-        unsupported("HiP TIM2 attachment header is invalid");
-    auto at=advance(file,read<std::uint8_t>(file+5) ? 128 : 16,48);
-    for (unsigned i=0;i<selected;++i) {
-        const auto bytes=read<std::uint32_t>(at);
-        if (bytes<48) unsupported("HiP TIM2 picture extent is invalid");
-        at=advance(at,bytes,48);
-    }
-    return at;
-}
-inline Record tim2_record(unsigned source,unsigned material,unsigned pic) {
-    Record record;record.source=source;record.material=material;record.picture=pic;
-    const unsigned header=read<std::uint16_t>(pic+12),type=read<std::uint8_t>(pic+19);
-    const unsigned levels=read<std::uint8_t>(pic+17),colors=read<std::uint16_t>(pic+14);
-    const auto image_size=read<std::uint32_t>(pic+8),palette_size=read<std::uint32_t>(pic+4);
-    const auto total=read<std::uint32_t>(pic);
-    if (header<48 || type<1 || type>5 || levels<1 || levels>7 ||
-        std::uint64_t(header)+image_size+palette_size>total ||
-        (levels>1 && header<64u+4u*(levels-1))) unsupported("HiP TIM2 picture layout is invalid");
-    address(pic,total);
-    constexpr unsigned formats[]{2,1,0,0x14,0x13};
-    const auto format=formats[type-1];
-    unsigned width=read<std::uint16_t>(pic+20),height=read<std::uint16_t>(pic+22),offset=0;
-    const auto base=advance(pic,header);
+inline Record tim2_record(unsigned source,unsigned material,unsigned selected) {
+    const auto file=address(read<std::uint32_t>(source+4),16);
+    const auto pic=tim2::picture(kRamSize-file,selected,[&]<class T>(unsigned offset) {
+        return read<T>(file+offset);
+    });
+    Record record;record.source=source;record.material=material;record.picture=file+pic.offset;
     const auto base_id=identity();
+    const auto levels=pic.levels;
     for (unsigned level=0;level<levels;++level) {
-        if (level) {
-            const auto step=read<std::uint32_t>(pic+64+4*(level-1));
-            if (std::uint64_t(offset)+step>image_size) unsupported("HiP TIM2 mip extent exceeds its source image");
-            offset+=step;width/=2;height/=2;
-        }
-        const auto bytes=sample_bytes(width,height,format);
+        const auto &mip=pic.images[level];
         // 33A1E8 writes floor(bytes/16) REF quadwords. A truncated source
         // rectangle has no complete immutable image to publish.
-        if (bytes&15u) unsupported("HiP TIM2 author leaves a partial image transfer");
-        record.levels.push_back(image(advance(base,offset),width,height,format,image_size-offset,
+        if (mip.bytes&15u) unsupported("HiP TIM2 author leaves a partial image transfer");
+        record.levels.push_back(image(file+mip.offset,mip.width,mip.height,pic.format,mip.bytes,
                                       level ? identity() : base_id));
     }
     auto final_tex0=read<std::uint64_t>(field(material,6));
-    const auto tex0_mask=(0x3full<<20)|(15ull<<26)|(15ull<<30);
-    const auto tex0_value=(std::uint64_t(format)<<20)|
-        (std::uint64_t(std::bit_width(unsigned(read<std::uint16_t>(pic+20))-1u))<<26)|
-        (std::uint64_t(std::bit_width(unsigned(read<std::uint16_t>(pic+22))-1u))<<30);
+    const auto tex0_mask=gs::tex0_image_mask;
+    const auto tex0_value=gs::tex0_image(pic.images[0].width,pic.images[0].height,pic.format);
     final_tex0=(final_tex0&~tex0_mask)|tex0_value;
-    const auto clut=read<std::uint8_t>(pic+18);
     std::uint64_t palette_mask{},palette_value{};
-    if (clut) {
-        if (!gs::is_indexed(format) || !colors || colors>512 || (colors&15u))
-            unsupported("HiP TIM2 palette extent is invalid");
-        const auto color_type=clut&63u,palette_format=color_type==1 ? 2u : color_type==2 ? 1u : 0u;
-        const auto key=(unsigned(clut)<<8)|type;
-        const bool whole=key==0x105 || key==0x205 || key==0x305 || key==0x4104 || key==0x4204 || key==0x4304;
-        const bool strips=key==0x104 || key==0x204 || key==0x304 ||
-            key==0x8104 || key==0x8105 || key==0x8204 || key==0x8205 || key==0x8304 || key==0x8305;
-        if (!whole && !strips) unsupported("HiP TIM2 source has no palette upload author for this layout");
+    if (pic.colors) {
         auto &pal=record.palette;
-        pal=image(advance(base,image_size),colors,1,palette_format,palette_size,base_id);pal.id.part=1;
-        palette_entries(pal,type==4 ? 16u : 256u,[&](unsigned k)->int {
-            const auto [x,y]=gs::csm1_position(k,type!=4);
-            const auto sample=whole ? y*16+x : ((y/2)*2+x/8)*16+(y&1u)*8+(x&7u);
-            return sample<colors ? int(sample) : -1;
-        });
+        pal=image(file+pic.palette_offset,pic.colors,1,pic.palette_format,pic.palette_bytes,base_id);
+        pal.id.part=1;
+        pal.entries=pic.palette_indices();
         palette_mask=(15ull<<51)|(1ull<<55)|(31ull<<56)|(7ull<<61);
-        palette_value=std::uint64_t(palette_format)<<51|2ull<<61;
+        palette_value=std::uint64_t(pic.palette_format)<<51|2ull<<61;
         final_tex0=(final_tex0&~palette_mask)|palette_value;
     }
     record.binding=base_material(record,final_tex0);
@@ -358,8 +300,7 @@ inline void prepare_tim2(Cpu &c) {
     address(value->chunk,16+count*32);
     for (unsigned i=0;i<count;++i) {
         const auto source=value->chunk+16+i*32;
-        value->records.push_back(tim2_record(source,packet(packet_chunk,read<std::uint32_t>(source)),
-                                             picture(read<std::uint32_t>(source+4),0)));
+        value->records.push_back(tim2_record(source,packet(packet_chunk,read<std::uint32_t>(source)),0));
     }
     install(value);
     c.r[2].d[0]=0;c.pc=c.r[31].w[0];
@@ -372,8 +313,7 @@ inline void select_picture(Cpu &c) {
     if (found==assets.end() || found->second->family!=Family::tim2 || found->second->object!=object ||
         c.r[5].d[0]>=found->second->records.size()) unsupported("HiP TIM2 picture selector has no owned attachment");
     auto &previous=found->second->records[c.r[5].w[0]];
-    auto next=tim2_record(previous.source,previous.material,
-        picture(read<std::uint32_t>(previous.source+4),c.r[6].w[0]));
+    auto next=tim2_record(previous.source,previous.material,c.r[6].w[0]);
     // The retail selector only rewrites REF payloads. It never rewrites the
     // image setup or material sampler. Preserve that contract explicitly.
     const auto same_shape=[](const Samples &a,const Samples &b) {
@@ -455,7 +395,7 @@ inline Captured capture(const Samples &source) {
             result.pixels.back()&=15u;
     }
     else {
-        const auto stride=at1_tim2_transfer::transfer_bits(source.format)/8;
+        const auto stride=gs::transfer_bits(source.format)/8;
         if (!stride) unsupported("HiP palette source has no color samples");
         result.width=unsigned(source.entries.size());result.height=1;
         result.pixels.resize(result.width*stride);
@@ -571,7 +511,7 @@ inline void source_state(state::Stream &s) {
             if (v.bytes!=sample_bytes(v.width,v.height,v.format) ||
                 (v.id.part ? v.entries.empty() : !v.entries.empty())) unsupported("invalid HiP image source layout in state");
             for (const auto entry:v.entries)
-                if (std::uint64_t(entry)*at1_tim2_transfer::transfer_bits(v.format)/8>=v.bytes)
+                if (std::uint64_t(entry)*gs::transfer_bits(v.format)/8>=v.bytes)
                     unsupported("invalid HiP palette sample index in state");
         } else if (v.source || v.width || v.height || v.format || v.bytes || count)
             unsupported("invalid empty HiP image source in state");

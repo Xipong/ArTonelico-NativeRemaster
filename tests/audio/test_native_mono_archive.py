@@ -10,7 +10,7 @@ import wave
 
 import pytest
 
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native, runtime_core
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import require_retail_elf
 from benchmark_native_asset_io import make_adx, make_sse
@@ -20,8 +20,8 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 IOP = RUNTIME / 'src/iop'
 native_mono_fixture = NativeProgram(
     sources=('tests/audio/native_mono_archive_cpu.cpp', 'native/at1_game_data_layout.cpp',
-             IOP / 'at1_mono_audio.cpp', IOP / 'native_adx.cpp',
-             IOP / 'native_lossless_game.cpp', IOP / 'native_lossless_music.cpp'),
+             IOP / 'at1_mono_audio.cpp', runtime_core() / 'runtime/src/iop/native_adx.cpp',
+             IOP / 'native_lossless_game.cpp', runtime_core() / 'runtime/src/iop/native_lossless_music.cpp'),
     includes=('native', RUNTIME / 'include', IOP),
     flags=('-O1', '-g', '-pthread', *SANITIZERS),
 ).fixture()
@@ -94,14 +94,39 @@ def test_music_start_independent_of_other_live_lane(tmp_path, native_mono_fixtur
     run_mono(native_mono_fixture, '--music-start-isolation', tmp_path, phase)
 
 
-@pytest.mark.parametrize('phase', ['prefetch', 'ready', 'delay', 'error', 'short', 'remount', 'refill'])
+@pytest.mark.parametrize('phase', ['prefetch', 'ready', 'pack-prefetch', 'pack-ready',
+                                  'delay', 'error', 'short', 'remount', 'refill'])
 def test_resident_first_music_block(tmp_path, native_mono_fixture, phase):
+    if phase.startswith('pack-'):
+        # A replacement for another cue must not defer an already resident ADX.
+        with wave.open(str(tmp_path / 'other.wav'), 'wb') as sound:
+            sound.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            sound.writeframes(struct.pack('<hh', 101, -202) * 256)
+        (tmp_path / 'partial.txt').write_text(
+            'AT1_LOSSLESS_MUSIC_V3\n0 17 "other.wav" - - - -\n', encoding='utf-8')
     if phase == 'short':
         # The resident page covers the header, but not a full PCM chunk.
         windowed_music(tmp_path, first=8000)
     else:
         (tmp_path / 'music.adx').write_bytes(make_adx(16384, 2))
     run_mono(native_mono_fixture, '--first-music-block', tmp_path, phase)
+
+
+def test_music_restore_preserves_damaged_flac_handoff(tmp_path, native_mono_fixture):
+    if not (ffmpeg := shutil.which('ffmpeg')):
+        pytest.skip('ffmpeg required to encode the truncated FLAC fixture')
+    frames = 4 * 4096
+    track = make_adx(frames, 2)
+    struct.pack_into('>IIIII', track, 36, 0, 0, 0, 0, 0)
+    (tmp_path / 'music.adx').write_bytes(track)
+    flac = tmp_path / 'cue.flac'
+    subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 's16le', '-ar', '48000', '-ac', '2',
+                    '-i', 'pipe:0', '-frame_size', '4096', str(flac)], check=True, timeout=30,
+                   input=struct.pack('<hh', 101, -202) * frames)
+    flac.write_bytes(flac.read_bytes()[:-5])  # only the final page fails validation
+    (tmp_path / 'damaged.txt').write_text(
+        'AT1_LOSSLESS_MUSIC_V3\n0 61 "cue.flac" - - - -\n', encoding='utf-8')
+    run_mono(native_mono_fixture, '--damaged-handoff', tmp_path)
 
 
 @pytest.mark.parametrize('frames', [8192, 8209])

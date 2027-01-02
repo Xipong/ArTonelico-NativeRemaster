@@ -5,9 +5,8 @@ from native_fixture_build import ROOT, runtime_core
 
 def engine_sources(source_root=ROOT, *, core=None):
     scene = (core or runtime_core(source_root)) / 'engine'
-    adapter = source_root / 'upstream/runtime/engine'
     return (scene / 'vulkan_scene.cpp', scene / 'material_pipeline.cpp', scene / 'texture_resource_manager.cpp',
-            adapter / 'vulkan_effect.cpp', adapter / 'scene_renderer.cpp', adapter / 'hse_geometry.cpp')
+            scene / 'vulkan_effect.cpp', scene / 'scene_renderer.cpp', scene / 'hse_geometry.cpp')
 
 
 def scene_sources(source_root):

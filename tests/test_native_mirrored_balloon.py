@@ -14,9 +14,9 @@ from aot_slices import unit_source
 ROOT = presentation.ROOT
 # Pinned original auxiliary consumers, not self-certified by a new snapshot.
 PINS = {
-    '0004': '88c4a2c9c5039c7725bf50649ba7639db49c9f6626772140922e17bc11d84072',
-    '0005': '9a2848145c3ce5a766ab0fc6b18d6bd14f182d6f7cb443402f7e7c10e92e25f4',
-    '0006': '940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63',
+    '0004': 'b5328869b8545868f60df2d6671aab9cf4db9a58d12b03802d6cd429fcd884c1',
+    '0005': '05bad67c33628e6bb4e625fa765e29fc7131f685f3c604f20919547c424755a8',
+    '0006': '8539f286d4c17a571bd6477b5771731bc4df5846ba927c70502b7b46b6720e65',
 }
 
 

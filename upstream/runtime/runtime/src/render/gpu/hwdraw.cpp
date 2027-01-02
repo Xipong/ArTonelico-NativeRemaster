@@ -69,14 +69,12 @@ static void reset_world_storage() {
     using namespace live;
     world_geometry_pages.reset();
     world_material_buffers.clear();
-    world_material_cursor={};
     world_material_device=nullptr;
     world_materials.reset();
     world_parameters.reset();
     world_floor_polygons.reset();
     world_identity_roster.reset();
     world_camera_leases={};
-    next_world_camera=last_world_camera=0;
     world_cameras.reset();
     world_models.reset();
     field_model_parameters={};
@@ -96,7 +94,6 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::LV.world_images.clear();
-        live::LV.world_image_cursor={};
         live::LV.world_sample_pose_pages={};
         live::LV.world_indirect_input_pages={};
         live::LV.world_vertex_pages={};
@@ -206,7 +203,7 @@ void scene_close_visual_roster(std::int64_t game_ns) {
         entry.canvas.events=OwnedScene::canvas_event(entry.canvas.events,{},{},game_ns);
 }
 
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns,bool authored_only) {
+std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
     if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
@@ -222,7 +219,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Hand off that exact physical paint, never another bank or an already
     // published scene whose independent motion history must stay live.
     const auto &paint=sealed->source_recording;
-    if (paint && !scene.events_published && !scene.authored_frame_ns && !authored_only &&
+    if (paint && !scene.events_published &&
         !sealed->fixed_sample_ns && scene.geometry_current && paint->color()==sealed->target->color() &&
         paint->generation()==sealed->target->generation() &&
         std::ranges::any_of(scene.actions,[&](const auto &action) {
@@ -236,16 +233,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
         sealed->source_pixels_current=true;
         return std::exchange(sealed,std::nullopt);
     }
-    // The full-rate map already authored this exact simulation step.
-    // Bind only a fresh composition, never turn a previously live or
-    // dormant bank into a new snapshot at the later selector's timestamp.
-    if (authored_only && !sealed->fixed_sample_ns && !scene.events_published &&
-        !scene.authored_frame_ns && scene.picture==picture) {
-        scene.authored_frame_ns=game_ns;
-        scene_close_visual_roster(game_ns);
-    }
-    if (scene.authored_frame_ns) sealed->fixed_sample_ns=scene.authored_frame_ns;
-    if(!scene.events_published && !scene.authored_frame_ns) {
+    if(!scene.events_published) {
         if(!sealed->fixed_sample_ns)scene.publish_events(game_ns);
         else if(!scene.fixed_lifetimes) {
             // Bind even unregistered physical actions before a reader gets the
@@ -265,9 +253,9 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // only when the complete tape starts at its own clear. A materialized
     // seed can contain pixels from an independently authored scene time.
     sealed->source_pixels_sample_invariant=scene.geometry->raster_only && !scene.seed;
-    if (sealed->fixed_sample_ns && !scene.authored_frame_ns) {
+    if (sealed->fixed_sample_ns) {
         if (!scene.fixed_publication) {
-            auto snapshot=live::acquire_composition();
+            auto snapshot=acquire_scene(live::LV.visual_compositions);
             snapshot->capture_fixed(scene);
             scene.fixed_publication=std::move(snapshot);
         }
@@ -370,14 +358,14 @@ void scene_submitted() {
     LV.applied_raster={};
     // The tape and its bank-specific inputs can retire together. The exact
     // setup range, sampler and immutable texture still identify a reusable set.
-    source_scene_bindings().release_surface_inputs(LV.dummy_depth);
+    source_scene_bindings().release_surface_inputs([](const auto &key){return key.depth!=LV.dummy_depth;});
     scene_dialogue_cancel();
     // The async source owner drains this handoff before encoding the next
     // source. Visual evaluation submits or discards its encoder while its
     // scene is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
-    for (auto &slot:LV.feedback_resources.slots) if (slot.storage) slot.handed_off=true;
-    for (auto &slot:LV.canvas_storage.slots) if (slot.ink) slot.handed_off=true;
+    LV.feedback_resources.handoff();
+    LV.canvas_storage.handoff();
     LV.prepared = false;
     scene_portrait_discard(PortraitDiscard::All);
     ++scene_portraits.recording;
@@ -403,7 +391,7 @@ void scene_submitted() {
     LV.runs.clear();
     // Keep repeated extents warm across idle frames. A resize or budget
     // pressure reclaims idle slots, and encoded commands retain those views.
-    ++LV.shadow_recording;
+    LV.feedback_cache.next_recording();
     // Invalid targets have no remaining draw or scanout proof. Encoded work
     // and the alias bridge retain their own references.
     const auto registered=surface_owners.size();
@@ -465,11 +453,9 @@ void scene_submitted() {
         g.pointer_geometry.reset();
         g.pointer_roster={};
     };
-    std::uint64_t pooled_bytes=0;
-    for (const auto &spare:LV.recycled) if (spare) {
-        if (spare.get()!=SC.selection) release_history(*spare);
-        pooled_bytes+=bytes(*spare);
-    }
+    LV.recycled.visit([&](Gen &spare){
+        if (&spare!=SC.selection) release_history(spare);
+    });
     for (auto &retired:LV.retired) {
         if (!retired) continue;
         if (retired->obsolete_extent) continue;
@@ -494,21 +480,8 @@ void scene_submitted() {
             retired->depth_owner.reset();
             retired->depth=nullptr;
         }
-        const auto retired_bytes=bytes(*retired);
-        if (retired_bytes>pool_limit) continue;
-        auto slot=std::ranges::find_if(LV.recycled,[](const auto &spare){ return !spare; });
-        // Replace older spares under pressure even when a slot is empty.
-        // Leases own their own references if their spare is evicted.
-        while (slot==LV.recycled.end() || pooled_bytes+retired_bytes>pool_limit) {
-            slot=std::ranges::min_element(LV.recycled,[](const auto &a,const auto &b){
-                return a && (!b || a->id<b->id);
-            });
-            pooled_bytes-=bytes(**slot);
-            slot->reset();
-        }
         retired->motion.reset();
-        *slot=std::move(retired);
-        pooled_bytes+=retired_bytes;
+        LV.recycled.offer(retired,pool_limit,bytes);
     }
     LV.retired.clear();
 }
@@ -540,9 +513,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.source_depth.reset(); LV.source_depth_initialization={};
     LV.source_color.reset(); LV.source_color_initialization={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
-    LV.shadows.clear();
-    for (auto &slot:LV.free_sources) slot.storage.reset();
-    LV.last_shadow=nullptr;
+    LV.feedback_cache.clear();
     SC.detach();native_targets.clear();withdrawn_targets.clear();
     registered_display.reset();source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
     SC.target().gen.reset(); SC.selection=nullptr; SC.on=SC.target().valid=false;

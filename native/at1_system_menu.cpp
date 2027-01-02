@@ -905,16 +905,9 @@ void prepare_pc_font(const std::filesystem::path &root) {
         const auto glyph = face.rasterize_pixels(scalar, profile.em);
         const int x = 1 + glyph.x, y = profile.baseline + glyph.y;
         tile.advance = (glyph.advance + 32) / 64;
-        if (tile.advance < 1 || tile.advance > 24 || x < 0 || y < 0 ||
-            x + int(glyph.width) > 24 || y + int(glyph.height) > 24)
+        if (tile.advance < 1 || tile.advance > 24 ||
+            !ps2::font::pack_alpha4<24>(glyph.bitmap(), x, y, tile.alpha4))
             throw std::runtime_error(profile.file + ": settings glyph exceeds its tile");
-        for (unsigned row = 0; row < glyph.height; ++row) {
-            for (unsigned col = 0; col < glyph.width; ++col) {
-                const auto alpha = (glyph.alpha[row * glyph.width + col] * 15 + 127) / 255;
-                const auto px = x + col;
-                tile.alpha4[(y + row) * 12 + px / 2] |= std::uint8_t(alpha << ((px & 1) * 4));
-            }
-        }
     }
 #else
     throw std::runtime_error(profile.file + ": window build lacks its settings font inventory");
@@ -935,16 +928,9 @@ void prepare_pc_font(const std::filesystem::path &root) {
         for (unsigned i = 0; i < atlas->size(); ++i) {
             const auto glyph = outline.rasterize_pixels(at1::caption_outline::scalar(i), profile.em*density);
             const int x = density + glyph.x, y = profile.baseline*density + glyph.y;
-            if (x < 0 || y < 0 || x + int(glyph.width) > side || y + int(glyph.height) > side)
-                throw std::runtime_error("settings outline exceeds its tile");
             auto high = std::make_shared<at1::native_ui::HighGlyph>();
-            for (unsigned row = 0; row < glyph.height; ++row) {
-                for (unsigned col = 0; col < glyph.width; ++col) {
-                    const auto alpha = (glyph.alpha[row*glyph.width+col]*15+127)/255;
-                    const auto px = x+col;
-                    (*high)[(y+row)*(side/2)+px/2] |= std::uint8_t(alpha<<((px&1)*4));
-                }
-            }
+            if (!ps2::font::pack_alpha4<side>(glyph.bitmap(), x, y, *high))
+                throw std::runtime_error("settings outline exceeds its tile");
             (*atlas)[i].high = std::move(high);
         }
     } catch (const std::exception &error) {
@@ -1114,11 +1100,30 @@ void prepare_root_scene(SceneScale &scale,const PageBinding &b,const PreparedPag
         auto geometry=fixed(r);
         const auto begin=out.size();
         switch(element.kind) {
-        case PaintKind::sprite:
+        case PaintKind::sprite: {
             geometry={x+16*(r.x+s.x),y+16*(r.y+s.y),s.width*16,s.height*16};
+            // The sound mode combines a logo and a caption. Split only an
+            // installed translation, in the transparent gap between them.
+            // The original atlas still owns the logo, tint, scale and fade.
+            if(element.variant_setting>=0 && at1_texture_labels::system_caption) {
+                const auto source=element.source+variant*unsigned(sizeof(s));
+                const auto band=at1_texture_labels::system_caption(source);
+                const int top=int(band.preserve_top);
+                if(top>0 && top<s.height && int(band.width)==s.width) {
+                    auto logo=s,caption=s;
+                    logo.height=std::int16_t(top);logo.v1=std::int16_t(s.v0+top-1);
+                    caption.height-=logo.height;caption.v0+=logo.height;
+                    auto upper=geometry,lower=geometry;
+                    upper.height=top*16;lower.y+=upper.height;lower.height-=upper.height;
+                    out.push_back({logo,upper,pc::SpriteMode::ordinary,additive});
+                    out.push_back({caption,lower,pc::SpriteMode::ordinary,additive,source});
+                    break;
+                }
+            }
             out.push_back({s,geometry,pc::SpriteMode::ordinary,additive,
                 element.target>=0 && element.target<6?element.source:0u});
             break;
+        }
         case PaintKind::mirror:
             geometry={16*((x>>4)+r.x+s.x),16*((y>>4)+r.y+s.y),scale(s.width)*16,scale(s.height,true)*16};
             out.push_back({s,geometry,pc::SpriteMode::mirrored,additive});
@@ -1184,8 +1189,8 @@ void prepare_root_scene(SceneScale &scale,const PageBinding &b,const PreparedPag
         pc::Rect hit=geometry;
         // A localized System caption can have a wider canvas than its source
         // sprite. Untranslated, missing and legacy labels keep their own width.
-        if(element.kind==PaintKind::sprite && element.target<6 && at1_texture_labels::system_caption_width) {
-            const auto width=at1_texture_labels::system_caption_width(element.source);
+        if(element.kind==PaintKind::sprite && element.target<6 && at1_texture_labels::system_caption) {
+            const auto width=at1_texture_labels::system_caption(element.source).width;
             if(width)hit.width=16*int(width);
         }
         if(element.kind==PaintKind::panel) {

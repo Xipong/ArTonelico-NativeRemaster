@@ -11,7 +11,7 @@ import struct
 from artonelico_resources import TextRecord, parse_evd
 from compile_native_text_overlay import (
     BINDING, MAGIC, MAX_EVENTS, MAX_EVD, MAX_PACKAGE, MAX_TARGETS,
-    RUSSIAN, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
+    RUSSIAN, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION, DIALOGUE_QUOTES, PROSE_GLYPHS, nested_prose,
     choice_edit_bounds, choice_literal, layout, story_control,
 )
 
@@ -21,7 +21,7 @@ ROW_HEADER = struct.Struct('<5I32s')
 MAX_EDITS = 4 << 20  # Native read_edits file bound.
 # Mirrors the portable native edit alphabet. All other guest glyphs are
 # read-only anchors, just like controls. Decode aliases to their canonical form.
-EDITABLE = {wire: scalar for scalar, wire in (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION).items()}
+EDITABLE = {wire: scalar for scalar, wire in (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION | DIALOGUE_QUOTES).items()}
 EDITABLE.update({scalar.encode('cp932'): scalar for scalar in RUSSIAN + '　‘’“”―×○'})
 COMMENTS = (
     '# Русский сюжет. Изменяйте текст после второго знака табуляции.',
@@ -154,11 +154,37 @@ def story_rows(package):
         yield row.id, row.source.raw, row.translated, row.source.kind == 'choice'
 
 
+def _validate_quote_roles(text, is_choice, key):
+    # Check actual token boundaries: a CP932 trail and the next lead can
+    # resemble a private pair. Never accept a stock “ as a typed closer.
+    if not any(wire in text for wire in DIALOGUE_QUOTES.values()):
+        return
+    at = 0
+    chars = []
+    typed = False
+    allowed = not is_choice
+    while at < len(text)-1:
+        if text[at] < 128:
+            kind, length, _ = story_control(text, at)
+            allowed &= kind in ('newline', 'color')
+            at += length
+        else:
+            pair = text[at:at+2]
+            typed |= pair in DIALOGUE_QUOTES.values()
+            scalar = EDITABLE.get(pair, '')
+            allowed &= PROSE_GLYPHS.get(scalar) == pair
+            chars.append(scalar)
+            at += 2
+    if typed and not (allowed and nested_prose(''.join(chars))):
+        raise ValueError('invalid typed dialogue quotes: ' + key)
+
+
 def export_edits(package: bytes) -> str:
     lines = [f'AT1TEXT1\t{hashlib.sha256(package).hexdigest()}', *COMMENTS]
     edits_size = sum(len(line.encode('utf-8')) + 1 for line in lines)
     for key, source, text, is_choice in story_rows(package):
         layout(text, 13)
+        _validate_quote_roles(text, is_choice, key)
         literal = choice_literal(source) if is_choice else b''
         try:
             cursor, edit_end = choice_edit_bounds(text, literal)

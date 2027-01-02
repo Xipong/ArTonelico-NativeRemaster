@@ -187,17 +187,21 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
     st64(sp-80+40,base);st64(sp-80+64,0x116940);
     Cpu c{};c.r[29].d[0]=sp;c.r[31].d[0]=0x1163f4;c.r[6].d[0]=x0;
     check(patch.begin_frame(frame()),"open real camp layout frame");
+    at1_widescreen::Patch classic;
     for(const float scale:{1.f,0.8333333f,0.75f,0.5714286f}) {
         ::at1::camera::publish_x_scale(scale);
         c.r[5].d[0]=base+2*48;
         const auto timer_origin=patch.camp_timer_x(c);
-        if(scale==1.f) check(timer_origin==x0,"classic timer moved");
-        else {
+        if(scale==1.f)check(classic.camp_timer_x(c)==timer_origin,"scene-only camp lost timer clearance");
+        // The camp may retain the authored gauge on the scene instead of
+        // moving it to the window edge. Neither owner may cover the clock.
+        for(const auto anchor:{coords::Anchor::center,coords::Anchor::right}) {
             const auto displacement=double(std::int64_t(timer_origin)-x0)/16.0;
             const auto digit_right=coords::wide_x(624+displacement,coords::Anchor::center,scale);
-            const auto gauge_left=coords::wide_x(436,coords::Anchor::right,scale);
+            const auto gauge_left=coords::wide_x(436,anchor,scale);
             const auto gap=gauge_left-digit_right;
             check(gap>=16*scale-0.01 && timer_origin<=x0,"timer separation from the visible gauge");
+            check(448+displacement>=0,"camp timer left the footer");
         }
         for(unsigned row=2;row<=6;++row) {
             c.r[5].d[0]=base+row*48;
@@ -230,6 +234,7 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
         }
         c.r[29].d[0]=sp;c.r[5].d[0]=base+2*48;
         const auto ordinary_origin=patch.camp_timer_x(c);
+        check(classic.camp_timer_x(c)==x0,"scene-only ordinary timer moved");
         if(scale==1.f)check(ordinary_origin==x0,"classic field timer moved");
         else {
             const auto displacement=double(std::int64_t(ordinary_origin)-x0)/16.0;

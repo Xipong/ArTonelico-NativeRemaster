@@ -42,7 +42,7 @@ void schedule(std::uint64_t at, const Job &job) {
 }
 
 #include "stretch.hpp"
-#include "native_lossless_music.hpp"
+#include "ps2/native_lossless_music.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -50,7 +50,9 @@ void schedule(std::uint64_t at, const Job &job) {
 #include <cstring>
 #include <utility>
 #include <iostream>
+#include <filesystem>
 #include <fstream>
+#include <string_view>
 #include <vector>
 std::vector<std::int16_t> captured;
 std::atomic<std::size_t> written{0};
@@ -61,13 +63,21 @@ void observe(void*userdata,Uint8*stream,int length){
  if(at>captured.size()||count>captured.size()-at){overflow=true;return;}
  std::memcpy(captured.data()+at,stream,count*2);written.store(at+count,std::memory_order_release);
 }
+#ifdef _WIN32
+int wmain(int argc,wchar_t**argv){
+ assert(argc==4);const std::wstring_view lane=argv[3];
+ const bool adma=lane==L"adma";
+ assert(adma||lane==L"direct");
+#else
 int main(int argc,char**argv){
- assert(argc==4);const bool adma=std::strcmp(argv[3],"adma")==0;
- assert(adma||std::strcmp(argv[3],"direct")==0);
+ assert(argc==4);const std::string_view lane=argv[3];
+ const bool adma=lane=="adma";
+ assert(adma||lane=="direct");
+#endif
  SDL_setenv("SDL_AUDIODRIVER","dummy",1);assert(SDL_Init(SDL_INIT_AUDIO)==0);
  using namespace ps2::iop::native_music;LosslessMusicCatalog catalog;assert(catalog.add({0,5},argv[1]));
  const auto d=catalog.describe({0,5});assert(d&&d->frame_count==2304&&d->sample_rate==48000);
- std::ifstream expected_file(argv[2],std::ios::binary);std::vector<std::int16_t> expected(2304*2);expected_file.read((char*)expected.data(),expected.size()*2);assert(std::size_t(expected_file.gcount())==expected.size()*2);
+ std::ifstream expected_file(std::filesystem::path(argv[2]),std::ios::binary);std::vector<std::int16_t> expected(2304*2);expected_file.read((char*)expected.data(),expected.size()*2);assert(std::size_t(expected_file.gcount())==expected.size()*2);
  for(unsigned core=0;core<(adma?2u:1u);++core)for(unsigned buffer:{256u,1024u})for(unsigned mode=0;mode<4;++mode){
   ps2sound::PipeConfig config;config.stretch=false;ps2sound::SoundPipe pipe(config);g_pipe=&pipe;
   std::vector<std::int16_t> left(2304,321),right(2304,-123),interleaved(4608);
@@ -121,4 +131,5 @@ int main(int argc,char**argv){
   for(std::size_t i=0;i<written;++i){int sample=(mode==2||i>=interleaved.size())?0:interleaved[i];if(mode==1){const int gain=std::max(0,239-int(i/2));const int value=sample*gain;sample=(value+(value>=0?120:-120))/240;}if(captured[i]!=sample){std::cerr<<"mode="<<mode<<" buffer="<<buffer<<" i="<<i<<" got="<<captured[i]<<" expected="<<sample<<" pushed="<<pipe.stats().pushed<<" dropped="<<pipe.stats().dropped<<"\n";std::abort();}}
  }
  SDL_Quit();std::cout<<(adma?"HD PCM through actual ADMA/mixer and host callbacks":"HD PCM to actual host callbacks")<<": direct exact stereo, mute drain, discontinuity and supplied fallback PASS\n";
+ return 0;
 }

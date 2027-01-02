@@ -172,12 +172,10 @@ bool init_scene(Context &ctx) {
         !limits.minUniformBufferOffsetAlignment)
         return false;
     g_gpu.raster_view_alignment=std::max(4u,limits.minUniformBufferOffsetAlignment);
-    LV.last_shadow=nullptr;
-    LV.shadows.clear();
-    release_idle_source_snapshots();
+    LV.feedback_cache.clear();
     LV.replay_scratch={}; LV.source_replay.reset();
     LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
-    LV.world_images.clear();LV.world_image_cursor={};
+    LV.world_images.clear();
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
     g_native_color_state=at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DynamicColorState);
@@ -195,16 +193,7 @@ bool init_scene(Context &ctx) {
     if (!native_depth_sync.initialize(ctx.device)) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
     LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
-    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
-    td.size = {1, 1, 1};
-    td.mipLevelCount = 1;
-    td.format = At1VkTextureFormat_RGBA8Unorm;
-    td.usage = At1VkTextureUsage_Sampled | At1VkTextureUsage_Storage;
-    LV.dummy_tex = at1VkDeviceCreateTexture(ctx.device, &td);
-    td.format = At1VkTextureFormat_R32Uint;
-    td.usage = At1VkTextureUsage_Sampled;
-    LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
-    return LV.dummy_buf && LV.dummy_tex && LV.dummy_depth;
+    return scene_fallback_images(ctx.device,LV.dummy_tex,LV.dummy_depth) && LV.dummy_buf;
 }
 
 bool internal::prepare_scene_utilities(Context &ctx) {

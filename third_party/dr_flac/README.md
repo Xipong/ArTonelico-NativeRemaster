@@ -1,14 +1,5 @@
 # dr_flac decoder
 
-The [runtime reader](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
-derives from [dr_flac 0.13.5 at c2d31fed](https://github.com/mackron/dr_libs/blob/c2d31fed078120f67263fd36237c0dcaae6bc07b/dr_flac.h).
-
-- Original SHA-256 `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`
-- Runtime SHA-256 `efc28d7145cafea8e4c83f60c2b5f282d1b503056bc089e7478d8fd1e17fc18e`
-
-The catalog admits 16- or 24-bit stereo FLAC at 48 kHz with a known sample count.
-Decode and seek validate each frame with the same header and CRC parser. Scalar,
-SSE2 and NEON write PCM16 directly, rounding PCM24 to nearest even. Wide LPC
-prediction remains available when the coefficients require it.
-
-Use the upstream MIT-0 option. The header preserves both license notices. [LICENSE](LICENSE)
+The native lossless audio reader is now owned by the pinned TKTE Core. See
+[Core provenance](../../upstream/runtime/core/licenses/runtime/dr_flac-README.md)
+and [MIT-0 license](../../upstream/runtime/core/licenses/runtime/dr_flac-LICENSE.txt).

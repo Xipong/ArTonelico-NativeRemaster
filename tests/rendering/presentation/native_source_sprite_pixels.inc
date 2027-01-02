@@ -274,6 +274,9 @@ static void hse_chart_events() {
     const auto after=field(600);
     const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
     const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
+    need(returning.select(549).chart_since==old_world.select(549).chart_since &&
+         returning.select(600).chart_since==600,
+         "a delayed chart keeps its activation time across a roster gap");
     need(old_world.select(549).node && !old_world.select(550).node && returning.select(549).node &&
          !returning.select(550).node && !returning.select(599).node && returning.select(600).node,
          "a complete physical source ends the roster and a returning guest owner starts at the new publication");
@@ -304,6 +307,8 @@ static void hse_chart_events() {
             OwnedScene::Execution prior(revised,649),now(revised,650);
             need(prior.world(0).node==returning.object.get() && now.world(0).node==guest.get(),
                 "same-time edits leave the preceding resource interval unchanged");
+            need(prior.world(0).chart_since==600 && now.world(0).chart_since==650,
+                "the selected chart and its start come from the same interval");
         }
         OwnedScene::Execution reader(pinned,650);
         need(reader.world(0).node==superseded.lock().get(),"a held scene keeps its own cel");
@@ -783,16 +788,20 @@ static void retained_sprite_damage_pixels() {
         LOp seal{};
         seal.g=bank.get();seal.picture=80;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         publish_visual_scene(seal);
-        const auto authored=take_visual_scene(seal.picture,layout,1,true);
-        need(authored && authored->fixed_sample_ns==1 && authored->scene==source &&
-             source->authored_only() && !source->events_published,
-             "an exact authored step retains the fresh tape without rebuilding live events");
-        need(paint(*source,nullptr,false,1)==full,"exact authored selection preserves Screen color and depth");
+        const auto live=take_visual_scene(seal.picture,layout,1);
+        need(live && !live->fixed_sample_ns && live->scene==source &&
+             !source->authored_only() && source->events_published,
+             "a fresh selectable bank publishes live events on the first field");
+        need(paint(*source,nullptr,false,1)==full,"first field preserves Screen color and depth");
+        const auto revision=source->roster_revision;
         ++seal.picture;
         publish_visual_scene(seal);
-        const auto repeat=take_visual_scene(seal.picture,layout,2,false);
-        need(repeat && repeat->fixed_sample_ns==1 && repeat->scene==authored->scene,
-             "later selection cannot retime a previously authored tape");
+        const auto repeat=take_visual_scene(seal.picture,layout,2);
+        need(repeat && !repeat->fixed_sample_ns && repeat->scene==live->scene &&
+             source->roster_revision==revision && paint(*source,nullptr,false,2)==full,
+             "second field shares the live tape without republishing its events");
+        // The next fixture starts before these canvas owners exist.
+        LV.canvas_roster.clear();
     }
     {
         auto source=with_canvas(15,near_ink);
@@ -818,8 +827,9 @@ static void retained_sprite_damage_pixels() {
              "fixed roster leases frozen Screen geometry without another raster payload");
         ++seal.picture;
         publish_visual_scene(seal);
-        const auto repeated=take_visual_scene(seal.picture,layout,1);
-        need(repeated && repeated->scene==fixed->scene,"repeated selection retains the same fixed roster");
+        const auto repeated=take_visual_scene(seal.picture,layout,2);
+        need(repeated && repeated->fixed_sample_ns==1 && repeated->scene==fixed->scene,
+             "later selection retains the same fixed roster and its original time");
         // A SceneFork can transfer an open tape to a sibling while the bank
         // still holds its pending source. Append a legal framebuffer snapshot.
         LOp copy{};copy.rect[2]=width;copy.rect[3]=height;

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "includes.hpp"
+#include "raster_compiler.hpp"
+#include "descriptor_cache.hpp"
+#include "scene_buffers.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live { extern TextureDecoder native_texture_decoder; }
@@ -228,32 +231,6 @@ constexpr unsigned shader_world_path(WorldPath path) {
     return path==WorldPath::none ? 4u : unsigned(path);
 }
 
-// Draw-time PC pipeline index. Encoders alternate between few materials, so a
-// direct-mapped front answers repeated selections without a bucket division or
-// chain walk. The map owns every pipeline; clear() drops both views together.
-class PcPipelineCache {
-    struct Slot { std::uint64_t key{}; At1VkRenderPipeline pipeline{}; };
-    std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines_;
-    std::array<Slot,64> recent_{};
-    static unsigned slot(std::uint64_t key) noexcept {
-        return unsigned((key*0x9e3779b97f4a7c15ull)>>58);
-    }
-public:
-    At1VkRenderPipeline find(std::uint64_t key) {
-        auto &recent=recent_[slot(key)];
-        if (recent.pipeline && recent.key==key) return recent.pipeline;
-        const auto found=pipelines_.find(key);
-        if (found==pipelines_.end() || !found->second) return nullptr;
-        recent={key,found->second};
-        return found->second;
-    }
-    void emplace(std::uint64_t key,At1VkRenderPipeline pipeline) {
-        if (pipelines_.emplace(key,pipeline).second) recent_[slot(key)]={key,pipeline};
-    }
-    auto begin() {return pipelines_.begin();}
-    auto end() {return pipelines_.end();}
-    void clear() {pipelines_.clear();recent_={};}
-};
 
 struct Gpu {
     Context *ctx = nullptr;
@@ -305,7 +282,7 @@ struct Gpu {
     std::array<std::unordered_map<std::uint64_t,At1VkRenderPipeline>,world_path_count> world_pipelines;
     const char *pc_color_entry{};
     const char *pc_depth_entry{};
-    PcPipelineCache pc_pipelines;
+    RasterPipelineIndex pc_pipelines;
     bool pc_dual_source{};
     At1VkPipelineLayout screen_pair_layout{};
     At1VkShaderModule screen_pair_module{};
@@ -386,52 +363,16 @@ struct RasterProgramKey {
     std::uint32_t colors{},streams{};
     bool operator==(const RasterProgramKey &) const = default;
 };
-// Vulkan consumes descriptors synchronously. A startup request owns every
-// pointed-to value until its compiler lane joins; shader/layout owners remain
-// retained by the scene initialization scope.
-struct RasterProgramSource {
-    At1VkRenderPipelineDescriptor descriptor;
-    At1VkFragmentState fragment;
-    At1VkDepthStencilState depth{};
-    std::array<At1VkColorTargetState,2> colors{};
-    std::array<At1VkVertexBufferLayout,2> streams{};
-    static constexpr auto attribute_capacity=std::max({screen_stream.attributeCount,
-        effect_morph_stream.attributeCount,effect_perspective_stream.attributeCount,effect_camera_stream.attributeCount});
-    std::array<std::array<At1VkVertexAttribute,attribute_capacity>,2> attributes{};
-    explicit RasterProgramSource(const At1VkRenderPipelineDescriptor &source)
-        : descriptor(source),fragment(*source.fragment) {
-        assert(fragment.targetCount<=colors.size() && source.vertex.bufferCount<=streams.size());
-        descriptor.fragment=&fragment;fragment.targets=colors.data();
-        for(unsigned i=0;i<fragment.targetCount;++i) {
-            colors[i]=source.fragment->targets[i];
-        }
-        if(source.depthStencil) {depth=*source.depthStencil;descriptor.depthStencil=&depth;}
-        descriptor.vertex.buffers=streams.data();
-        for(unsigned i=0;i<source.vertex.bufferCount;++i) {
-            streams[i]=source.vertex.buffers[i];
-            assert(streams[i].attributeCount<=attributes[i].size());
-            std::copy_n(streams[i].attributes,streams[i].attributeCount,attributes[i].begin());
-            streams[i].attributes=attributes[i].data();
-        }
-    }
-};
-struct RasterProgram {
-    RasterProgramKey key;
-    At1VkRenderPipeline pipeline{};
-    std::unique_ptr<RasterProgramSource> source;
-};
+using RasterProgram=raster_compiler::Program<RasterProgramKey>;
 extern std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
 
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
-At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
+At1VkRenderPipeline raster_material(const At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use);
 
-// This executor exists only during initialization. Bounded compiler lanes
-// interleave shader families; publication waits for every required program.
-unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
-std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
+unsigned raster_lane_override(const char *text);
 bool prepare_scene_utilities(Context &ctx);
 bool compile_scene_programs();
 
@@ -459,8 +400,6 @@ At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDesc
 At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
         std::span<const At1VkDescriptorSetEntry> entries,At1VkText label=At1VkText{});
 
-At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups);
-
 inline constexpr unsigned field_batch_max=16;
 inline constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
@@ -468,59 +407,25 @@ using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 extern NativeParameterArena<std::tuple_size_v<FieldMetadata>, At1VkBufferUsage_Storage> field_params;
 extern NativeParameterArena<8, At1VkBufferUsage_Uniform> canvas_replay_params;
 
-struct FieldMetadataBinding {
-    At1VkDescriptorSet group{};
-    std::uint32_t offset{};
-    explicit operator bool() const {return group!=nullptr;}
-    void reset() {
-        at1VkDescriptorSetRelease(group);
-        *this={};
-    }
-};
+using FieldMetadataBinding=PageDescriptorBinding;
 
 class FieldMetadataGroups {
-    At1VkBuffer page_{},samples_{};
-    At1VkDescriptorSetLayout layout_{};
-    std::uint64_t page_range_{};
-    At1VkDescriptorSet page_group_{};
+    PageDescriptorCache pages_;
 public:
-    FieldMetadataGroups()=default;
-    FieldMetadataGroups(const FieldMetadataGroups &)=delete;
-    ~FieldMetadataGroups() { reset(); }
-    void reset() {
-        if (page_group_) at1VkDescriptorSetRelease(std::exchange(page_group_,nullptr));
-        page_=samples_=nullptr;
-        layout_=nullptr;
-        page_range_=0;
-    }
-
+    void reset() { pages_.reset(); }
     FieldMetadataBinding bind(const FieldMetadata &words) {
-        auto &c=*g_gpu.ctx;
-        return bind(field_params.upload(c.device,words));
+        return bind(field_params.upload(g_gpu.ctx->device,words));
     }
-
     FieldMetadataBinding bind(NativeBufferSlice meta) {
-        if (!meta.buffer) return {};
-        auto &c=*g_gpu.ctx;
-        const bool use_page=g_gpu.field_dynamic_meta && meta.offset<=UINT32_MAX;
-        if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size &&
-            samples_==g_gpu.field_samples && layout_==g_gpu.field_layout) {
-            at1VkDescriptorSetAddRef(page_group_);
-            return {page_group_,static_cast<std::uint32_t>(meta.offset)};
-        }
-        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
-        meta.bind(entries[0]);
-        if (use_page) entries[0].offset=0; // actual slice selected at bind time
-        entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
-        const auto group=make_group(c.device,g_gpu.field_layout,entries,sv("native field metadata"));
-        if (!group || !use_page) return {group,0};
-        // Cache holds the page's exact buffer reference. An older group is
-        // still pinned by an admitted or encoded batch across rollover.
-        if (page_group_) at1VkDescriptorSetRelease(page_group_);
-        page_=meta.buffer; page_range_=meta.size; page_group_=group;
-        samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
-        at1VkDescriptorSetAddRef(group);
-        return {group,static_cast<std::uint32_t>(meta.offset)};
+        if(!meta.buffer)return {};
+        return pages_.bind({meta.buffer,g_gpu.field_samples,g_gpu.field_layout,meta.size,field_sample_bytes},
+                           meta.offset,g_gpu.field_dynamic_meta,[&](bool dynamic) {
+            At1VkDescriptorSetEntry entries[2]{};
+            meta.bind(entries[0]);
+            if(dynamic)entries[0].offset=0;
+            entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
+            return make_group(g_gpu.ctx->device,g_gpu.field_layout,entries,sv("native field metadata"));
+        });
     }
 };
 

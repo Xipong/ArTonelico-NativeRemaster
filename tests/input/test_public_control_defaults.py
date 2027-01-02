@@ -14,8 +14,39 @@ def test_control_defaults_preserve_physical_actions(tmp_path):
     source=tmp_path/'defaults.cpp'
     source.write_text(r'''
 #include "at1_host_input.hpp"
+#include "keymap_file.hpp"
 #include <cassert>
-int main(){
+int main(int argc,char **argv){
+    assert(argc==2);
+    // Giving an unbound action the only menu key leaves nothing to swap
+    // back. Keep the menu accessible, including after Controls reopens.
+    {
+        const auto path=std::filesystem::path(argv[1])/"keys.ini";
+        const std::string file="triangle = F10\nr2 = none\nsquare = Tab\n";
+        auto keys=keymap::defaults();
+        std::vector<std::string> problems;
+        keymap_file::commit(path,{},file);
+        const auto initial=keymap_file::read(path);
+        keymap::parse(initial.bytes,keys,problems);
+        assert(problems.empty() && keys.inputs[keymap::R2].empty());
+        std::vector<int> changed;
+        assert(keymap::assign_input(keys,keymap::R2,SDL_SCANCODE_F10,changed));
+        keymap_file::commit(path,initial,keymap::edited_file_text(initial.bytes,keys,changed));
+        auto loaded=keymap::defaults();
+        keymap::parse(keymap_file::read(path).bytes,loaded,problems);
+        assert(problems.empty() && loaded==keys);
+        const auto button=[&](int input) {
+            desktop_input::Snapshot down;down.set(input);
+            return desktop_input::project_source_pad(desktop_input::resolve_actions(loaded,down));
+        };
+        assert(button(SDL_SCANCODE_F10)==keymap::pad_bit(keymap::R2));
+        assert(button(SDL_SCANCODE_TAB)==keymap::pad_bit(keymap::Square));
+        assert(button(SDL_SCANCODE_T)==keymap::pad_bit(keymap::Triangle));
+        // Explicitly disabling the menu in keys.ini remains intentional.
+        keymap::parse("triangle = none\n",loaded,problems);
+        assert(keymap::assign_input(loaded,keymap::R2,SDL_SCANCODE_M,changed));
+        assert(problems.empty() && loaded.inputs[keymap::Triangle].empty());
+    }
     const auto expected=keymap::defaults();
     auto fresh=keymap::Config{};
     std::vector<std::string> fresh_problems;
@@ -52,4 +83,4 @@ int main(){
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'upstream/runtime/core/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),*flags,
                     str(source),str(HOST/'keymap.cpp'),*libs,'-o',str(exe)],check=True)
-    subprocess.run([str(exe)],check=True)
+    subprocess.run([str(exe),str(tmp_path)],check=True)

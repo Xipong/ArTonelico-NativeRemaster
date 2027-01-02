@@ -1,11 +1,11 @@
 #include "session.hpp"
 #include "controls_internal.hpp"
-#include <algorithm>
+#include "input/binding_edits.hpp"
 #include <cstdio>
 
 namespace host_window {
 
-std::vector<int> g_pending_key_lines;
+static keymap::BindingEdits g_pending_key_lines;
 
 void refresh_cursor() {
     if(g_window)g_cursor.update(g_window);
@@ -14,9 +14,13 @@ void refresh_cursor() {
 void publish_key_bindings() {
     at1_host_input::publish(g_keys);
     const bool showing_bindings = g_notice_text == kStartNotice;
-    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
-        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
-        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]";
+    const auto hint = [](int action, const char *english, const char *russian) {
+        return std::string(quickmenu::player_text(english, russian)) + " [" + keymap::keys_text(g_keys, action) + "]";
+    };
+    kStartNotice = hint(keymap::R2, "Map", "Карта") + "  "
+        + hint(keymap::Cross, "Jump / Back", "Прыжок / Назад") + "  "
+        + hint(keymap::Circle, "Confirm", "Подтвердить") + "  "
+        + hint(keymap::Triangle, "Game menu", "Меню игры");
     if (showing_bindings) g_notice_text = kStartNotice;
 }
 
@@ -35,17 +39,12 @@ void load_keys(bool create_if_missing) {
 bool write_key_lines(const std::vector<int> &actions) {
     // A failed swap is still live. Retry both rows even if the player
     // picks the same key again (no new changes), or edits another binding.
-    for (int action : actions)
-        if (std::find(g_pending_key_lines.begin(), g_pending_key_lines.end(), action) == g_pending_key_lines.end())
-            g_pending_key_lines.push_back(action);
-    publish_key_bindings();
-    const bool saved = rewrite_keys_file(
-        [&](const std::string &text) {
-            return keymap::edited_file_text(text, g_keys, g_pending_key_lines);
-        },
-        "new keys");
-    if (saved) g_pending_key_lines.clear();
-    return saved;
+    return g_pending_key_lines.commit(actions, [](const auto &rows) {
+        publish_key_bindings();
+        return rewrite_keys_file([&](const std::string &text) {
+            return keymap::edited_file_text(text, g_keys, rows);
+        }, "new keys");
+    });
 }
 
 bool controller_input(const SDL_Event &event) {

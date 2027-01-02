@@ -21,7 +21,7 @@ def scene_binary(tmp_path_factory):
         return build_linux_fixture(
             tmp_path_factory.mktemp('visual-scene') / 'visual-scene-vulkan', sdk,
             [Path(__file__).with_name('visual_scene_vulkan.cpp'), runtime_core() / 'engine/visual_scene.cpp',
-             ENGINE / 'effect_wave.cpp', *engine_sources(), runtime_core() / 'runtime/src/os.cpp'],
+             ENGINE.parent / 'core/engine/effect_wave.cpp', *engine_sources(), runtime_core() / 'runtime/src/os.cpp'],
             includes=(ENGINE / 'include', runtime / 'include', runtime / 'src/render/gpu'),
             flags=('-Wall', '-Wextra', '-Werror'), timeout=120)
     return build

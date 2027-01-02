@@ -7,6 +7,7 @@
 #include "window/session.hpp"
 #include "window/audio_state.hpp"
 #include "presentation.hpp"
+#include "ps2/os.hpp"
 #include "../runtime/src/render/gpu/gpu.hpp"
 #include "../runtime/src/render/gpu/overlay.hpp"
 #include <fstream>
@@ -81,7 +82,8 @@ void set_video_options(std::uint32_t){}
 bool card_ok=true;
 unsigned flushes=0,halts=0;
 bool flush_memory_card(bool){++flushes;return card_ok;}
-bool memory_card_write_failed() noexcept{return false;}
+bool memory_card_write_failed() noexcept{return !card_ok;}
+bool quick_notice(QuickNotice &){return false;}
 bool halted() { return halts != 0; }
 void halt(const std::string&){++halts;}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
@@ -346,6 +348,23 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::apply) && page::snapshot.preview && !fullscreen());
     assert(send(page::Command::cancel) && fullscreen());
     assert(at1_player_settings::read_player(g_settings.path)==kept_full);
+    // Auto starts fullscreen without a fullscreen key. Editing the restore
+    // size and turning fullscreen back on replaces auto with a custom profile.
+    g_settings.path=std::filesystem::path(argv[1])/"auto-player.ini";
+    const at1_player_settings::Settings automatic{{"profile","auto"},{"language","japanese"}};
+    at1_player_settings::atomic_ini(g_settings.path,automatic);
+    assert(send(page::Command::begin) && send(page::Command::display) && page::snapshot.fullscreen);
+    assert(send(page::Command::fullscreen) && send(page::Command::resolution,-1));
+    const auto restore=dimensions();
+    assert(restore!=windowed && send(page::Command::fullscreen));
+    assert(send(page::Command::apply) && page::snapshot.preview && fullscreen());
+    assert(at1_player_settings::read_player(g_settings.path)==automatic);
+    assert(send(page::Command::apply) && !page::snapshot.preview && fullscreen());
+    auto custom=automatic;
+    custom["profile"]="custom";custom["fullscreen"]="1";
+    custom["width"]=std::to_string(restore.first);custom["height"]=std::to_string(restore.second);
+    assert(at1_player_settings::read_player(g_settings.path)==custom);
+    assert(send(page::Command::cancel));
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(!send(page::Command::apply) && !page::snapshot.preview && observed_fps()==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));
@@ -376,6 +395,54 @@ void settings_scenario(int argc,char **argv){
     assert(observed_fps()==target && at1_player_settings::read_player(g_settings.path)==external);
     assert(send(page::Command::cancel));
     std::cout<<"PASS actual host bridge, preview/keep/cancel/focus/load and persistence\n";
+}
+
+void wide_quick_scenario(const std::filesystem::path &directory) {
+    using C=page::Command;
+    ps2::g_options.widescreen=true;
+    g_gpu_present=true;
+    g_settings.path=directory/"player-settings.ini";
+    g_settings.current.widescreen=true;
+    g_settings.boot=g_live_video=g_settings.current;
+    const auto initial=at1_player_settings::video_patch(g_live_video);
+    at1_player_settings::atomic_ini(g_settings.path,initial);
+    assert(send(C::begin) && send(C::advanced) && send(C::aspect));
+    assert(page::snapshot.widescreen && !page::snapshot.next_widescreen);
+    assert(send(C::display) && send(C::render_percent));
+    for(bool preview:{false,true}) {
+        if(preview)assert(send(C::apply) && applied_render_percent==125);
+        const auto calls=configure_calls;
+        assert(handle_hotkey(SDL_SCANCODE_F8));
+        service_system_settings();
+        assert(g_system_settings && page::snapshot.section==Section::display);
+        assert(page::snapshot.preview==preview && page::snapshot.render_percent==125);
+        assert(page::snapshot.aspect_pending && !page::snapshot.next_widescreen);
+        assert(!ps2::loads && configure_calls==calls && overlay_visible);
+        assert(at1_player_settings::read_player(g_settings.path)==initial);
+    }
+    assert(send(C::apply) && !page::snapshot.preview && send(C::cancel));
+    auto saved=initial;saved["render_percent"]="125";saved["widescreen"]="0";
+    assert(at1_player_settings::read_player(g_settings.path)==saved);
+    assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
+}
+
+void language_scenario(const std::filesystem::path &directory,bool japanese) {
+    using C=page::Command;
+    g_settings.path=directory/"player-settings.ini";
+    g_settings.current.language=at1_player_settings::language(ps2::os::env("PS2_PLAYER_LANGUAGE"));
+    g_settings.boot=g_live_video=g_settings.current;
+    g_settings.russian_available=true;
+    assert(send(C::begin) && send(C::advanced));
+    assert(page::snapshot.japanese==japanese && page::snapshot.next_russian==!japanese);
+    const auto caption=[] {return at1::pc_settings::build(page::snapshot,0).rows[0];};
+    const auto before=caption();
+    assert(before.starts_with(japanese?U"> 画面比率: ":U"> Формат: "));
+    assert(send(C::language) && page::snapshot.language_pending && page::snapshot.next_russian==japanese);
+    assert(page::snapshot.japanese==japanese && caption()==before);
+    assert(send(C::apply) && page::snapshot.language_pending && !page::snapshot.preview);
+    assert(at1_player_settings::read_player(g_settings.path).at("language")== (japanese?"ru-opening":"japanese"));
+    assert(send(C::cancel) && send(C::begin) && send(C::advanced));
+    assert(page::snapshot.japanese==japanese && caption()==before && page::snapshot.language_pending);
 }
 
 void start_edges(const keymap::Config &keys,SDL_Scancode start) {
@@ -545,22 +612,68 @@ void keymap_scenario(const std::filesystem::path &directory) {
     assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);
     start_edges(g_keys,SDL_SCANCODE_P);
+    quickmenu::use_font(nullptr,true);
+    g_notice_text=kStartNotice;
+    assert(send(C::begin) && send(C::controls));
+    bind(keymap::Cross,SDL_SCANCODE_RETURN);
+    assert(g_notice_text==kStartNotice && kStartNotice==
+        "Карта [M]  Прыжок / Назад [Enter]  Подтвердить [Keypad Enter, Space, E, Middle Mouse, Left Ctrl, Right Ctrl, Backspace]  Меню игры [Tab, T]");
+    namespace pc=at1::pc_settings;
+    const auto selected=pc::build(page::snapshot,2);
+    assert(selected.rows[2].starts_with(U"> Действие/ОК: KPENT"));
+    assert(pc::key_details(selected)==U"KPENT, SPACE, E, M3, LCTRL, RCTRL, BKSP");
+    assert(pc::build(page::snapshot,1).note==U"Назначение сохранено");
+    load_keys();
+    assert(keymap::keys_text(g_keys,keymap::Circle)=="Keypad Enter, Space, E, Middle Mouse, Left Ctrl, Right Ctrl, Backspace");
+    // A long but valid file assignment must remain inspectable in both directions.
+    write(initial+"\ncircle = A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z\n");
+    assert(send(C::controls_back) && send(C::controls));
+    std::string joined;
+    const auto parts=page::snapshot.controls_parts;
+    assert(parts>1);
+    for(unsigned part=0;part<parts;++part) {
+        assert(page::snapshot.controls_page==0 && page::snapshot.controls_part==part);
+        if(part)joined+=", ";
+        joined+=page::snapshot.key_rows[2].keys.data();
+        assert(send(C::key_page));
+    }
+    assert(joined=="A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z");
+    assert(page::snapshot.controls_page==1 && send(C::key_page,-1));
+    assert(page::snapshot.controls_page==0 && page::snapshot.controls_part==parts-1);
+    bind(keymap::Circle,SDL_SCANCODE_U);
+    assert(page::snapshot.controls_part==0 && page::snapshot.controls_parts==1);
+    assert(send(C::controls_back) && send(C::cancel));
 }
 
 static unsigned card_errors=0;
-extern "C" int __wrap_SDL_ShowSimpleMessageBox(Uint32 flags,const char *,const char *,SDL_Window *window) {
+static std::string card_message;
+extern "C" int __wrap_SDL_ShowSimpleMessageBox(Uint32 flags,const char *,const char *message,SDL_Window *window) {
     assert(window==g_window && (flags & SDL_MESSAGEBOX_ERROR));
+    card_message=message;
     ++card_errors;
     return 0;
 }
 void quit_scenario() {
     using C=page::Command;
+    // A failed background write warns once, without exiting. A successful
+    // retry must rearm that warning if a later save fails again.
+    quickmenu::use_font(nullptr,true);
+    for(unsigned failure=1;failure<=2;++failure) {
+        ps2::card_ok=false;
+        show_notice();show_notice();
+        assert(card_errors==failure && !ps2::halts && !ps2::flushes);
+        assert(card_message.starts_with("Ошибка записи карты памяти"));
+        ps2::card_ok=true;show_notice();
+    }
+    card_errors=0;
     assert(send(C::begin) && !send(C::quit_to_desktop) && send(C::cancel));
     g_desktop.set_focus(false);
     assert(!send(C::quit_to_desktop) && !ps2::flushes && !ps2::halts);
     g_desktop.set_focus(true);
     ps2::card_ok=false;
     assert(!send(C::quit_to_desktop) && ps2::flushes==1 && !ps2::halts && card_errors==1);
+    show_notice();
+    assert(card_errors==1 && card_message.starts_with("Не удалось записать карту памяти"));
     ps2::card_ok=true;
     page::current=false; // withdrawn while the card was being flushed
     assert(!send(C::quit_to_desktop) && ps2::flushes==2 && !ps2::halts);
@@ -603,16 +716,18 @@ void text_scenario(const std::filesystem::path &directory) {
     std::u32string line;assert(at1::pc_settings::russian_line(0,pc_settings_source_oracle::build({},0),line,&*installed) && line==U"Native options");
 
     installed.reset();
+    // Check the link with the same accepted bytes, not the oversized input
+    // below, which would be rejected even if the host followed the link.
+    std::filesystem::copy_file(file,directory/"original"/"pc-settings.lang");
+    assert(std::filesystem::equivalent(file.parent_path()/"original"/"pc-settings.lang",
+                                       directory/"linked"/"pc-settings.lang"));
+    load_pc_settings_text(directory/"linked"/"player-settings.ini");
+    assert(!installed);
     {
         std::ofstream out(file, std::ios::binary);
         out << "AT1-PC-SETTINGS-LANG 1\nsettings.title = Native options\n"
             << std::string(at1::pc_settings_text::max_catalog_bytes, 'x');
     }
-    load_pc_settings_text(settings);
-    assert(!installed);
-    const auto destination = settings.parent_path() / "other.lang";
-    std::filesystem::rename(file, destination);
-    std::filesystem::create_symlink(destination, file);
     load_pc_settings_text(settings);
     assert(!installed);
 }
@@ -769,6 +884,9 @@ int main(int argc,char **argv) {
     else if(std::string_view(argv[2])=="catalog")text_scenario(argv[1]);
     else if(std::string_view(argv[2])=="recovery")recovery_scenario(argv[1]);
     else if(std::string_view(argv[2])=="monitor")monitor_scenario(argv[1]);
+    else if(std::string_view(argv[2])=="wide-quick")wide_quick_scenario(argv[1]);
+    else if(std::string_view(argv[2])=="selected-jp")language_scenario(argv[1],true);
+    else if(std::string_view(argv[2])=="selected-ru")language_scenario(argv[1],false);
     else settings_scenario(argc,argv);
     SDL_DestroyWindow(g_window);g_window=nullptr;
     SDL_Quit();

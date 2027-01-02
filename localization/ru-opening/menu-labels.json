@@ -401,6 +401,34 @@
           "minimum_font_size": 10,
           "align": "left",
           "padding": 0
+        },
+        {
+          "ja": "EXP",
+          "ru": "Опыт",
+          "rect": [
+            23,
+            0,
+            35,
+            14
+          ],
+          "font_size": 14,
+          "minimum_font_size": 11,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "NEXT",
+          "ru": "До ур.",
+          "rect": [
+            59,
+            0,
+            48,
+            14
+          ],
+          "font_size": 14,
+          "minimum_font_size": 10,
+          "align": "left",
+          "padding": 0
         }
       ]
     },
@@ -409,6 +437,11 @@
       "style": "menu",
       "native_preset": "menu-gradient",
       "text_regions": [
+        {"ja": "Magic", "ru": "Магия", "rect": [0, 25, 62, 21], "font_size": 16, "minimum_font_size": 13, "align": "center"},
+        {"ja": "Dive Point", "ru": "Очки погружения", "rect": [0, 71, 111, 18], "font_size": 14, "minimum_font_size": 11, "align": "center"},
+        {"ja": "Item", "ru": "Вещь", "rect": [62, 25, 50, 18], "font_size": 15, "minimum_font_size": 12, "align": "center"},
+        {"ja": "Skill", "ru": "Навык", "rect": [68, 43, 50, 18], "font_size": 15, "minimum_font_size": 12, "align": "center"},
+        {"ja": "Change", "ru": "Смена", "rect": [0, 89, 83, 21], "font_size": 16, "minimum_font_size": 13, "align": "center"},
         {
           "ja": "装備",
           "ru": "Снаряжение",
@@ -781,6 +814,21 @@
           "minimum_font_size": 12,
           "padding": 0,
           "align": "center"
+        },
+        {
+          "ja": "Page",
+          "ru": "Стр.",
+          "native_preset": "menu-gradient",
+          "rect": [
+            169,
+            21,
+            45,
+            17
+          ],
+          "font_size": 14,
+          "minimum_font_size": 12,
+          "align": "center",
+          "padding": 0
         }
       ]
     },
@@ -920,6 +968,20 @@
           "minimum_font_size": 10,
           "align": "left",
           "padding": 0
+        },
+        {
+          "ja": "TOTAL",
+          "ru": "Итого",
+          "rect": [
+            84,
+            14,
+            44,
+            13
+          ],
+          "font_size": 12,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
         }
       ]
     },
@@ -928,6 +990,7 @@
       "style": "menu",
       "native_preset": "menu-gradient",
       "text_regions": [
+        {"ja": "No.", "ru": "№", "rect": [100, 0, 28, 15], "font_size": 14, "minimum_font_size": 13, "align": "right"},
         {
           "ja": "Page",
           "ru": "Страница",
@@ -941,6 +1004,86 @@
           "font_size": 14,
           "minimum_font_size": 14,
           "align": "right",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2553-m6",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "Page",
+          "ru": "Стр.",
+          "rect": [
+            0,
+            22,
+            44,
+            15
+          ],
+          "font_size": 14,
+          "minimum_font_size": 12,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "LV CHANGE",
+          "ru": "Смена ур.",
+          "rect": [
+            23,
+            37,
+            63,
+            15
+          ],
+          "font_size": 13,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
+        },
+        {
+          "ja": "TOTAL",
+          "ru": "Итого",
+          "rect": [
+            23,
+            51,
+            44,
+            13
+          ],
+          "font_size": 12,
+          "minimum_font_size": 10,
+          "align": "center",
+          "padding": 0
+        }
+      ]
+    },
+    {
+      "id": "r2553-m7",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {"ja": "グラスメルクレシピカード", "ru": "Рецепт синтеза", "rect": [101, 0, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"},
+        {"ja": "人物カード", "ru": "Карта персонажа", "rect": [101, 32, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"},
+        {"ja": "モンスターカード", "ru": "Карта монстра", "rect": [101, 16, 155, 15], "font_size": 13, "minimum_font_size": 11, "align": "center"}
+      ]
+    },
+    {
+      "id": "r2406-m2",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "Stereo mode",
+          "ru": "Режим стерео",
+          "rect": [
+            0,
+            36,
+            127,
+            26
+          ],
+          "font_size": 17,
+          "minimum_font_size": 14,
+          "align": "left",
           "padding": 0
         }
       ]

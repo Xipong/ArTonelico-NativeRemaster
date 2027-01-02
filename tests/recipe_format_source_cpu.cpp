@@ -19,7 +19,7 @@ void bad_entry(Cpu &,std::uint32_t pc) {throw std::runtime_error("bad entry "+st
 void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth) {call(c,c.pc,depth);}
 void call(Cpu &c,std::uint32_t target,std::uint32_t depth) {
     if(target==0x1750000 && c.r[31].w[0]==0x13cd18) {c.r[2].w[0]=0;c.pc=c.r[31].w[0];return;}
-    if(target==0x315b3c) {gen::unit_0085(c,gen::entries_0085[(target-0x314000)/4],depth);return;}
+    if(target==0x315b3c || target==0x315968) {gen::unit_0085(c,gen::entries_0085[(target-0x314000)/4],depth);return;}
     if(target>=0x3d0000&&target<0x3d4000) {gen::unit_00B4(c,gen::entries_00B4[(target-0x3d0000)/4],depth);return;}
     if(target>=0x3d4000&&target<0x3d8000) {gen::unit_00B5(c,gen::entries_00B5[(target-0x3d4000)/4],depth);return;}
     if(target>=0x3d8000&&target<0x3dc000) {gen::unit_00B6(c,gen::entries_00B6[(target-0x3d8000)/4],depth);return;}
@@ -34,9 +34,9 @@ void unit_0001(ps2::Cpu &c,unsigned entry,unsigned) { // controlled scheduler ti
     if(entry!=391)throw std::runtime_error("unexpected scheduler entry");
     c.pc=c.r[31].w[0];
 }
-void unit_0087(ps2::Cpu &c,unsigned entry,unsigned) { // controlled inventory amount feeding retail number conversion
-    if(entry!=372)throw std::runtime_error("unexpected inventory entry");
-    ps2::set32(c.r[2],static_cast<std::uint32_t>(-312));c.pc=c.r[31].w[0];
+void unit_0009(ps2::Cpu &c,unsigned entry,unsigned) { // speaker portrait lookup, unrelated to text
+    if(entry!=95)throw std::runtime_error("unexpected portrait entry");
+    ps2::set32(c.r[2],0);c.pc=c.r[31].w[0];
 }
 }
 using namespace ps2;
@@ -64,7 +64,8 @@ bool allocate_text_blob(Cpu &,std::uint32_t pc,std::uint32_t size,
 }
 void prepare_popup(Cpu &c) {
     const auto sp=c.r[29].w[0];
-    check(c.r[16].w[0]==6&&((ld64(sp+104)==0x13f3d8 &&
+    const bool speaker=ld64(sp+104)==0x13f4ac && ld64(sp+128)==0x13f4d4 && ld64(sp+144)==0x315994;
+    check(speaker ? c.r[16].w[0]==ld16(owner+0x2eb50) : c.r[16].w[0]==6&&((ld64(sp+104)==0x13f3d8 &&
           ((ld64(sp+112)==0x314544 && ld64(sp+40)==owner) ||
            (ld64(sp+112)==0x315b7c && ld64(sp+136)==0x13cca4 && ld64(sp+128)==owner))) ||
           (ld64(sp+104)==0x13f4ac && ld64(sp+128)==0x13f4f8 && ld64(sp+144)==0x315834)),
@@ -81,7 +82,8 @@ void post_copy(Cpu &c) {
     stock_copy=bounded(popup+244,234);
     const auto sp=c.r[29].w[0];
     const auto saved_caller=ld64(sp+112);
-    const auto frame_slot=c.r[30].w[0]==result_dst?(ld64(sp+104)==0x13f4ac?144u:176u):112u;
+    const auto frame_slot=ld64(sp+128)==0x13f4d4?208u:
+        c.r[30].w[0]==result_dst?(ld64(sp+104)==0x13f4ac?144u:176u):112u;
     const auto correct_frame=ld64(sp+frame_slot);
     if(drift==Drift::wrong_frame)st64(sp+frame_slot,0x3145ec);
     if(drift==Drift::copied_byte)st8(popup+244,ld8(popup+244)^1);
@@ -104,6 +106,17 @@ void post_copy(Cpu &c) {
 void capture_draw_bytes(Cpu &c) {
     check(c.r[31].w[0]==0x132378,"stock widget→draw→font handoff");
     drawn=bounded(c.r[4].w[0],512);
+    if(!ui::detail::state.composed_saved.empty()) {
+        const auto widget=c.r[21].w[0],object=c.r[16].w[0],plate=widget-48;
+        const auto cell=ld16(object+22);
+        const auto count=unsigned(drawn.size()/2);
+        // Every injected glyph advances half a cell in this fixture.
+        const int left=int(ld32(object+8))-int(count*cell/2);
+        const int right=left+(count-1)*(cell/2)+cell;
+        const int edge=ld16(plate+4)*16;
+        check(left>=edge && right<=edge+284*16 && ld16(object+24)==18*16,
+              "crafting heading exceeded the plate or changed font height");
+    }
     c.pc=c.r[31].w[0];
 }
 #include "recipe_exact_slices.inc"
@@ -123,6 +136,8 @@ std::string_view target_for(unsigned source) {
     case 0x9bde70:return reinterpret_cast<const char*>(target_9bde70);
     case 0x9be878:return reinterpret_cast<const char*>(target_9be878);
     case 0x9bfb40:return reinterpret_cast<const char*>(target_9bfb40);
+    case 0x9bf130:return reinterpret_cast<const char*>(target_9bf130);
+    case 0x9bfc78:return reinterpret_cast<const char*>(target_9bfc78);
     default:return {};
     }
 }
@@ -141,6 +156,9 @@ int main(int argc,char **argv) {try {
     text::attempted=true;std::string why;
     if(!ui::configure(argv[2],elf,text::Mode::present,{},why))throw std::runtime_error(why);
     ui::detail::state.proportional=true; // Supply synthetic Core metrics on Linux.
+    for(auto ch:ui::detail::state.glyphs)
+        ui::detail::state.metrics.emplace_back(text::translated_glyph_cp932(ch),text::NativeGlyphMetrics{12,12});
+    std::ranges::sort(ui::detail::state.metrics,{},&decltype(ui::detail::state.metrics)::value_type::first);
     for(unsigned id:{119u,133u,163u}) {
         const auto name=ld32(0x70f088+(id-119)*64);
         auto c=cold();c.r[17].w[0]=owner;c.r[15].w[0]=0x20000;
@@ -209,6 +227,32 @@ int main(int argc,char **argv) {try {
     }
     drift=Drift::none;
 
+    // The two mode-10 producers retain neither the item-name pointer nor
+    // the speaker table row in the copy ABI. Exercise all eight formats.
+    for(unsigned row=0;row<4;++row)for(bool made:{false,true}) {
+        const unsigned id=119,name=ld32(0x70f088),format=ld32(0x8bbfa8+row*36+(made?28:0));
+        st16(owner+0x2f08a,id);st8(0xd26fb0+3*id+2,0);st16(owner+0x2f514,row-1);
+        st16(owner+0x2eb50,row?1:6);st16(owner+0xe7c0+434,1);st16(owner+0xe7c0+128+156,12);
+        st32(owner+8,owner);st16(owner,7);st32(owner+1032,0);st32(owner+28,10);
+        auto init=cold();init.r[4].w[0]=owner;init.r[5].w[0]=0x315968;init.r[6].w[0]=ctrl;
+        gen::unit_000F(init,123,0);
+        for(auto control:{Drift::none,Drift::wrong_frame,Drift::copied_byte,Drift::operand_byte,Drift::skip_copy}) {
+            auto result=cold();result.r[16].w[0]=0x20000;result.r[made?20:18].w[0]=owner;
+            publication=0;drift=control;
+            if(made)gen::recipe_made(result,0);else gen::recipe_missing(result,0);
+            const std::string number="\x82\x50\x82\x51";
+            const std::array args{at(name),number};
+            check(stock_copy==expand(at(format),std::span(args).first(made?2:1)) && at(result_dst)==stock_copy &&
+                  ld32(owner+0x2eb64)==result_dst,"speaker format, resolved item and quantity must stay original");
+            check(bool(publication)==(control==Drift::none) && !ui::detail::state.recipe.owner,
+                  "speaker recipe publication/refusal or retirement");
+            if(publication)check(at(publication).find(target_for(name))!=std::string::npos &&
+                                 (!made || at(publication).find(number)!=std::string::npos),"translated name or number missing");
+        }
+    }
+    drift=Drift::none;
+    std::cout<<"PASS four speakers: missing ingredients and result count through original mode-10 copy\n";
+
     // 2D8350 resolves the selected variant; it is not the card-name resolver.
     st16(owner+0x2eb50,6);
     st16(owner+0x2f08a,119);
@@ -266,8 +310,8 @@ int main(int argc,char **argv) {try {
         {gen::recipe_craft_0,86,0xa5fee8,0x4275f0,0x31ecf8,target_a5fee8},
         {gen::recipe_craft_1,1100,0xa5fef8,0x426d50,0x31f6fc,target_a5fef8},
         {gen::recipe_craft_2,436,0xa5ff18,0x427f20,0x31fdf4,target_a5ff18},
-    }}) {
-        const auto source=owner+route.source_offset,name=0x9bde70u;
+    }})for(const auto name:{0x9bde70u,0x9bf130u,0x9bfc78u}) {
+        const auto source=owner+route.source_offset;
         const auto jp=expand(at(route.format),std::array{at(name)});
         const auto ru=expand(reinterpret_cast<const char*>(route.target),
                              std::array{std::string(target_for(name))});

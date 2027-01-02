@@ -1,5 +1,5 @@
 #include "at1_archive_io.hpp"
-#include "at1_archive_residency.hpp"
+#include "ps2/archive_residency.hpp"
 #include "ps2/disc.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 
@@ -71,7 +71,7 @@ auto events=std::make_shared<Events>();
 struct Mount {
     std::uint64_t revision;
     std::shared_ptr<Events> log=events;
-    at1::archive_residency::Cache cache{names.size(),64};
+    archive_residency::Cache cache{names.size(),64};
     std::array<std::atomic<unsigned>,names.size()> validations{};
     std::array<std::atomic<bool>,names.size()> valid{};
     std::array<std::shared_ptr<Gate>,names.size()> gates{};

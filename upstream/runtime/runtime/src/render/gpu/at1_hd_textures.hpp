@@ -15,11 +15,15 @@
 #include "at1_resource_identity.hpp"
 #include "at1_image_data.hpp"
 #include "replacement_name.hpp"
+#include "replacement_residency.hpp"
+#include "texture_region.hpp"
 
 namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Texture; }
 
 namespace at1::asset_input { class File; }
-namespace ps2::renderer::gpu::replacement { template<class Source, class Intake> class Worker; }
+namespace ps2::renderer::gpu::replacement {
+template<class Image,class Source,void (*Describe)(Image &,const Source &)> struct PackedIntake;
+}
 
 namespace at1::hd {
 struct Request {
@@ -67,10 +71,7 @@ using image::BlockPayload;
 struct Image : image::Data {
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
 };
-struct TextureRect {
-    std::uint32_t x = 0, y = 0, width = 0, height = 0;
-    bool operator==(const TextureRect &) const = default;
-};
+using ps2::renderer::gpu::hw::native_image::TextureRect;
 // Immutable, owned material for native UI composition. Pixels are 0xAABBGGRR,
 // with raw GS alpha: 0x80 is unity and values above it remain representable.
 // TEXA/AEM and the selected palette have been applied exactly as by gs.wgsl;
@@ -106,21 +107,15 @@ struct SourceMatch {
 // not infer semantic identity or select a replacement from a global catalog.
 bool source_matches_native(const Request &,const ps2::renderer::gpu::hw::native_image::Texture &,
                            const at1::resources::SourceAsset &);
-struct Stats {
+struct Stats : ps2::renderer::gpu::replacement::BudgetStats {
     // Filename-only misses are not refusals. Incoherent/unsupported count
     // attempted compatible hashes, not requests prefiltered by the names.
-    // dds_read_bytes counts bytes returned to header/base-level consumers,
-    // including partial failed reads; it is not an OS/physical disk I/O counter.
-    std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
-                  incoherent = 0, unsupported = 0, bad_dds = 0, io_errors = 0, evict = 0,
-                  cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
-    // Completed serializations of an owned pixel region for an external filename.
-    std::uint64_t streamed = 0, queue_full = 0, pixel_digest_scans = 0;
+    std::uint64_t lookup{}, hit{}, draw{}, incoherent{}, unsupported{};
+    std::uint64_t pixel_digest_scans{}; // completed filename digests
     std::uint64_t source_shape_filtered = 0; // no compatible filename or AssetId of this shape
     // Publication observations do not acquire another shared owner while the
     // same catalog remains current. Null publications acquire no catalog.
     std::uint64_t source_observations = 0, source_acquisitions = 0;
-    std::size_t cachebytes = 0; // resident payload bytes, not the sum over logical keys
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
 Image parse_dds(std::span<const std::uint8_t> bytes); // throws on corrupt/unsupported input
@@ -178,109 +173,29 @@ public:
         const ps2::renderer::gpu::hw::native_image::Texture &, SnapshotStatus * = nullptr);
     std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, TextureRect required, SnapshotStatus * = nullptr);
-    void count_draw(std::uint64_t n) { stats_.draw += n; }
-    void refuse() { ++stats_.reject; }
-    const Stats &stats() const { return stats_; }
+    void count_draw(std::uint64_t n) { cache_.stats.draw += n; }
+    void refuse() { ++cache_.stats.reject; }
+    const Stats &stats() const { return cache_.stats; }
     std::size_t indexed() const { return overrides_.indexed(); }
     // Valid until configure. This identifies an override, never a guessed game asset.
     const OverrideSource *override_source(const std::string &key) const { return overrides_.resolve(key); }
     void report() const;
 private:
-    struct Cached;
-    // Cache residency belongs to immutable bytes, not a filename or layer.
-    // Entry addresses are stable in unordered_map; Cached removes its own
-    // membership before destruction. This index never retains a GPU source.
-    struct Payload {
-        BlockPayload blocks;
-        std::vector<Cached *> users;
-        std::uint64_t digest{}, used{};
-        Payload *older{}, *newer{};
-        bool startup_resident = false;
-        void reserve_user();
-        bool evictable() const;
-    };
-    using PayloadIndex = std::unordered_multimap<std::uint64_t,std::weak_ptr<Payload>>;
-    struct Cached {
-        std::shared_ptr<Image> image;
-        std::shared_ptr<Payload> payload;
-        std::size_t user_index{}; // position in payload->users while attached
-        const OverrideSource *source{};
-        bool pending = false;
-        // Only OS failures retry on a later publication. Invalid DDS and
-        // profiles remain refused until the directory is reconfigured.
-        unsigned retry_delay{};
-        std::uint64_t retry_frame{};
-        // Pin pressure is retried when residency permits admission.
-        std::size_t waiting_for_bytes = 0;
-        std::uint64_t waiting_payload_revision = 0;
-        Cached() = default;
-        Cached(const Cached &) = delete;
-        Cached &operator=(const Cached &) = delete;
-        Cached(Cached &&) = delete;
-        Cached &operator=(Cached &&) = delete;
-        ~Cached() {
-            if (!payload) return;
-            auto &users = payload->users;
-            users[user_index] = users.back();
-            users[user_index]->user_index = user_index;
-            users.pop_back();
-        }
-    };
-    struct Intake;
-    using Worker = ps2::renderer::gpu::replacement::Worker<OverrideSource, Intake>;
+    static void describe(Image &,const OverrideSource &);
+    using Intake=ps2::renderer::gpu::replacement::PackedIntake<Image,OverrideSource,describe>;
+    using Budget=ps2::renderer::gpu::replacement::ResidentBudget<OverrideSource,Image,Intake,BlockPayload,Stats>;
+    static void report_load(const OverrideSource &,Budget::Notice,
+                            const ps2::renderer::gpu::replacement::BudgetStats &) noexcept;
     using NativeKey = std::array<std::uint64_t,7>;
     using NativeSourceKey = std::array<std::uint64_t,4>;
     struct NativeHash {
         std::size_t operator()(const NativeKey &) const noexcept;
         std::size_t operator()(const NativeSourceKey &) const noexcept;
     };
-    // Stable unordered_map nodes also carry the recency links: no second
-    // allocation, key copy, or retained texture lease. Admit before eviction
-    // so an allocation failure cannot discard the current working set.
-    template<class Key,class Value> class MemoTable {
-        struct Node {
-            Value value{};
-            const Key *key{};
-            Node *older{}, *newer{};
-        };
-        std::unordered_map<Key,Node,NativeHash> entries_;
-        Node *oldest_{}, *newest_{};
-        void touch(Node &n) noexcept {
-            if (newest_==&n) return;
-            if (n.older) n.older->newer=n.newer;
-            else if (oldest_==&n) oldest_=n.newer;
-            if (n.newer) n.newer->older=n.older;
-            n.older=newest_; n.newer=nullptr;
-            if (newest_) newest_->newer=&n;
-            else oldest_=&n;
-            newest_=&n;
-        }
-    public:
-        MemoTable()=default;
-        MemoTable(const MemoTable &)=delete;
-        MemoTable &operator=(const MemoTable &)=delete;
-        void clear() noexcept { entries_.clear(); oldest_=newest_=nullptr; }
-        Value *find(const Key &key) {
-            const auto it=entries_.find(key);
-            if (it==entries_.end()) return nullptr;
-            touch(it->second);
-            return &it->second.value;
-        }
-        Value &get(const Key &key) {
-            auto [it,inserted]=entries_.try_emplace(key);
-            Node &n=it->second;
-            if (inserted) n.key=&it->first;
-            touch(n);
-            if (inserted && entries_.size()>2048) {
-                const auto old=entries_.find(*oldest_->key);
-                oldest_=oldest_->newer; oldest_->older=nullptr;
-                entries_.erase(old);
-            }
-            return n.value;
-        }
-    };
+    template<class Key,class Value> using MemoTable =
+        ps2::renderer::gpu::replacement::LeaseMemo<Key,Value,
+            ps2::renderer::gpu::hw::native_image::ImagePixels,NativeHash,2048>;
     struct NativeMemo {
-        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
         std::string key, source_key;
         SourceMatch match;
         bool compatible_ready{}, source_ready{};
@@ -291,31 +206,11 @@ private:
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Texture> texture;
     };
     std::array<SelectedOverride,64> selected_overrides_{};
-    struct NativeSourceMemo {
-        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
-        std::uint64_t digest{};
-    };
     bool enabled_ = false;
-    const std::size_t budget_, locale_cap_;
-    std::size_t locale_extra_ = 0; // charged only after atomic startup admission
-    std::uint64_t clock_ = 0, generation_ = 0;
-    // Lookup retries protect the completed frame too: their draw order must
-    // not repeatedly queue an image before a visible resident is requested.
-    std::uint64_t frame_clock_ = 0, previous_frame_clock_ = 0;
-    bool frame_requested_ = false; // empty Vblanks keep the last visible set
+    const std::size_t locale_cap_;
+    std::uint64_t generation_{};
     OverrideResolver overrides_;
-    // configure() joins the worker and retires all entries before replacing
-    // this immutable directory. Its selected records are stable cache keys.
-    std::unordered_map<const OverrideSource *,Cached> cache_;
-    std::uint64_t publication_{};
-    PayloadIndex payloads_;
-    // Recency belongs to the entire byte group. An access through any alias
-    // refreshes every name. Permanently pinned startup groups never join.
-    Payload *oldest_{}, *newest_{};
-    void unlink(Payload &) noexcept;
-    void touch(Payload &) noexcept;
-    std::uint64_t payload_revision_ = 0;
-    std::unique_ptr<Worker> worker_;
+    Budget cache_; // joins readers before destroying stable directory records
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
     ps2::PublishedLease<at1::resources::SourceCatalog>::Observer source_observer_;
     struct Tim2Candidate {
@@ -333,8 +228,7 @@ private:
     // Pixel digests survive palette changes; complete selections also cache
     // negative and ambiguous source-catalogue evidence for the same leases.
     MemoTable<NativeKey,NativeMemo> native_memo_;
-    MemoTable<NativeSourceKey,NativeSourceMemo> native_sources_;
-    Stats stats_;
+    MemoTable<NativeSourceKey,std::uint64_t> native_sources_;
     static NativeSourceKey native_source_key(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::string native_hash(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     void resolve_native_source(NativeMemo &, const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
@@ -345,10 +239,5 @@ private:
     std::shared_ptr<const Image> lookup_resolved(const OverrideSource &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
-    static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
-    static std::shared_ptr<Payload> create_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
-    static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
-    bool can_fit(std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
-    bool finish_intake(Cached &, const OverrideSource &, Intake);
 };
 } // namespace at1::hd

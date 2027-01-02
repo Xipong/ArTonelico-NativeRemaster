@@ -118,6 +118,7 @@ int main(int argc, char **argv) { try {
         select_terrain(7);
         project_actor(1900.f);
         const auto past = save("past.state");
+        check(past.size() < kRamSize, "sparse fixture still contains a full EE dump");
 
         const auto current = display_owner.initialize(0xade9c0,scene_source::world_epoch.load(),display_spec,scanout);
         display_owner.turn(99,{true,0x80665544,0});
@@ -125,6 +126,14 @@ int main(int argc, char **argv) { try {
         project_actor(2000.f);
         const auto future = save("future.state");
         auto restore = [](const auto &bytes) { return load_state(bytes.data(),bytes.size()); };
+        // A bad page map must fail preflight, before retiring any live owner.
+        auto bad_directory = past;
+        constexpr auto first_bit = 12 + (8 + 4 + 64 + 64 * 24) + 8 + sizeof(Cpu) + 16;
+        bad_directory.at(first_bit) ^= 1;
+        check(!restore(bad_directory), "bad EE page directory accepted");
+        check_display(current,0x80665544);
+        check_projection(2000);
+        check(terrain_height()==field::source_height_step(12), "bad directory replaced live RAM");
         check(restore(past), "valid past checkpoint rejected");
         check_display(history,0x80332211);
         check_projection(1900);

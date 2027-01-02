@@ -12,6 +12,7 @@ from native_fixture_build import NativeProgram, ROOT, run_native
 sys.path.insert(0, str(ROOT / 'tools'))
 from artonelico_resources import parse_evd
 from game_source_bindings import ElfImage
+import program_image
 
 
 def test_memorial_event_sources():
@@ -19,7 +20,7 @@ def test_memorial_event_sources():
     if not installed:
         pytest.skip('installed Japanese EVD and field data required')
     source = Path(installed) / 'assets/rpk'
-    image = ElfImage((Path(installed) / 'boot.elf').read_bytes())
+    image = ElfImage(program_image.read_directory(Path(installed)))
     assert image.data.count(struct.pack('<I', 0x7fbef8)) == 1
 
     def stream(event):

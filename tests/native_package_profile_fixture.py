@@ -62,7 +62,7 @@ def install(test, port, project, put, json_put):
         'Invented authored-target rows for exporter fixtures; not retail-derived text.\n')
     for name in ('config/native-resource-profile.json', 'config/ui-layout.json', build.UI_PROFILE_SOURCE,
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
-                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
+                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md', *port.JAPANESE_PACK):
         put(test.project, name, (project / name).read_bytes())
     resource_tools = build.resource_profile(test.project)
     resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_RUNTIME_ADAPTERS)
@@ -71,14 +71,19 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
                  *build._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
-                 'host/main.cpp', 'host/music_capture_file.hpp'):
+                 'host/main.cpp', 'core/host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
-    put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
+    for member in (port.CORE_SCENE_CMAKE, port.ADAPTER_SCENE_CMAKE):
+        put(test.runtime, member, (runtime / member).read_bytes())
+    put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n'
+        'add_subdirectory(engine EXCLUDE_FROM_ALL)\n'
+        'add_library(ps2runtime STATIC $<TARGET_OBJECTS:at1_engine_objects>)\n'
+        'ps2_attach_effect_renderer(ps2runtime)\n' +
         '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
-                          if n.endswith('.cpp')}
-                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\n')
+                          if n.endswith('.cpp') and not n.startswith('core/')}
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\nps2_attach_runtime(ps2runtime)\nps2_attach_audio_sources(ps2runtime)\n')
     put(test.runtime, 'core/engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in inventory.CANONICAL_SOURCES}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
@@ -137,7 +142,7 @@ def install(test, port, project, put, json_put):
             adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-                          'at1_audio_codec.hpp', 'at1_audio_trace.hpp',
+                          'at1_audio_trace.hpp',
                           'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
                           'at1_adx_decoder.cpp', 'at1_mono_audio.hpp')})
             if mode == 'audio':

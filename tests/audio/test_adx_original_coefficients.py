@@ -8,7 +8,7 @@ from retail_audio_probe import original_span, probe, retail_image
 
 def original_coefficients(generated, elf):
     table = retail_image(Path(elf).read_bytes()).read(0xa75c2c, 32)
-    builder = original_span(generated, '00A6', 0x39a578, 0x39a6d8, '4d82ed2c3a5bb167bef99ab0510203eed858241502bf609aa45eb0d107df7745')
+    builder = original_span(generated, '00A6', 0x39a578, 0x39a6d8, '51d07ecc2fc0156471a20df8e500ba8eef73ae4625cf04f61267c46f39f1ad04')
     cosine = original_span(generated, '00B2', 0x3cae98, 0x3caf48, 'd37ca4d361ce7f3587999c06a25ef982556eba5a797804ea1e4210a9507b1f22')
     polynomial = original_span(generated, '00B3', 0x3cf198, 0x3cf2e8, 'b6c0e169a680ff28814c281748e2e11e0ff29f141511e551de73e98a469c292e')
     code = r'''

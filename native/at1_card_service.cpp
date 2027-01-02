@@ -268,15 +268,20 @@ void open(Cpu &cpu) {
 }
 
 void close(Cpu &cpu) {
+    // A request still waiting for its callback can be cancelled. Once the
+    // mounted card changed, close must report the writer's actual outcome.
+    auto &pending = service.pending;
+    if (pending.applied) (void)settle_persistence(pending, service.persistence, true);
+    const auto status = pending.result < 0 ? pending.result : 0;
     service.opened = false;
-    service.pending = {};
-    service.persistence={};
-    finish(cpu, 0);
+    pending = {};
+    service.persistence = {};
+    finish(cpu, status);
 }
 
 void stop(Cpu &cpu) {
+    close(cpu);
     reset();
-    finish(cpu, 0);
 }
 
 void submit(Cpu &cpu, Operation operation) {

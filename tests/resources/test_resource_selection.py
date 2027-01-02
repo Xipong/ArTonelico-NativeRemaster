@@ -9,7 +9,7 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-from native_fixture_build import core_includes
+from native_fixture_build import core_includes, runtime_core
 
 class ResourceSelection(unittest.TestCase):
     def test_complete_source_choices_and_bounded_pack(self):
@@ -19,6 +19,7 @@ class ResourceSelection(unittest.TestCase):
             work=Path(temporary);binary=work/'selection'
             subprocess.run([compiler,'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),
+                '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
                 str(ROOT/'tests/resources/resource_selection_cpu.cpp'),'-o',str(binary)],check=True,timeout=90)
             result=subprocess.run([str(binary),str(work/'pack')],text=True,capture_output=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -55,7 +56,7 @@ class ResourceSelection(unittest.TestCase):
                 '-fsanitize=undefined','-fno-sanitize-recover=all',
                 *['-I'+str(path) for path in (ROOT/'native',ROOT/'src',runtime/'include',runtime/'src/iop',runtime/'src/render/gpu',*core_includes())],
                 str(ROOT/'tests/resources/resource_pack_consumers_cpu.cpp'),str(ROOT/'upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'),
-                str(ROOT/'native/at1_text_bootstrap.cpp'),str(runtime/'src/iop/native_lossless_music.cpp'),
+                str(ROOT/'native/at1_text_bootstrap.cpp'),str(runtime_core()/'runtime/src/iop/native_lossless_music.cpp'),
                 '-o',str(binary)],check=True,timeout=180)
             result=subprocess.run([str(binary),str(pack)],text=True,capture_output=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

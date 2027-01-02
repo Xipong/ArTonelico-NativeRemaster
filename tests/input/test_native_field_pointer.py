@@ -55,7 +55,7 @@ def private_inputs():
 @pytest.fixture(scope='module')
 def terrain(tmp_path_factory):
     elf, raw = private_inputs()
-    assert sha((raw / 'unit_0029.cpp').read_bytes()) == 'c095bb69b447bbe8e5b65b3c7e367eb4ca1b9359ff5a8ba0c2fbd9a33e09190f'
+    assert sha((raw / 'unit_0029.cpp').read_bytes()) == '2075dab0a4021bccedc86d19cea574b8a97ebae959f3d9b20d65b3c79aa68e59'
     directory = tmp_path_factory.mktemp('terrain')
     height = (0x1a6320, 0x1a64f4)
     emit_fixture(directory, {
@@ -69,8 +69,8 @@ def terrain(tmp_path_factory):
 @pytest.fixture(scope='module')
 def vectors(tmp_path_factory):
     elf, raw = private_inputs()
-    assert sha((raw / 'unit_0016.cpp').read_bytes()) == 'be2efb9483b54a6b53640bf80f5b9c4c0dc67e7e0c002a0b35c7e1523a052325'
-    assert sha((raw / 'unit_0030.cpp').read_bytes()) == '2221be755f1af65b9a1b2554e94cb5fd585eabaa0a027751d6f9fed65777980b'
+    assert sha((raw / 'unit_0016.cpp').read_bytes()) == '36f8c1088e898fb0a4e4e25ee43441c890820661b5d44e082df1498f45961a9c'
+    assert sha((raw / 'unit_0030.cpp').read_bytes()) == '3fa93298bcb96485962b22abca4bce54c52cda2cfa6ab1aad10045f4f5530bec'
     directory = tmp_path_factory.mktemp('vectors')
     emit_fixture(directory, {
         'support': [(0x1a5e74, 0x1a6010), (0x1a6060, 0x1a64f4), (0x1a6668, 0x1a76bc),

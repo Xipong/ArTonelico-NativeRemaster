@@ -6,6 +6,7 @@ import configparser
 import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,54 @@ def image(imports=(), delayed=()):
             data[name_at:name_at + len(encoded)] = encoded
             name_at += len(encoded)
     return bytes(data)
+
+
+class InstalledProgramTests(unittest.TestCase):
+    def test_program_zip_keeps_the_logical_source_and_checks_every_physical_bank(self):
+        # Exercise the importer and archive reader without Linux-only staging
+        # or a retail disc. Only the identity pins and output streams change.
+        cd = port.component_tools(PROJECT)
+        cd.write_new = zipfile.ZipFile.writestr
+        cd.synced_output = lambda archive, name: archive.open(name, 'w')
+        producers = {name: port.binding(PROJECT / name) for name in (*port.COMPONENT_TOOLS, *port.COMPONENT_READERS)}
+        canonical = {name: producers[name]['sha256'] for name in (*port.COMPONENT_READERS, port._NATIVE_SOURCES.PROGRAM_BANK_TOOL, port._NATIVE_SOURCES.MEDIA_TOOL)}
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+        for size in (72, 9_974_324):
+            elf = (bytes(range(251)) * (size // 251 + 1))[:size]
+            tail = bytes(-size % cd.SECTOR)
+            disc = elf + tail
+            cd.ELF_SHA256, cd.ISO_BYTES, cd.ISO_SHA256 = sha(elf), len(disc), sha(disc)
+            plan = [cd.Extent(0, size, 'boot.elf'), cd.Extent(size, len(tail), '_disc/gap-0.bin')]
+            layout = (f'AT1LAY01\n{len(disc)}\t{sha(disc)}\n0\t{size}\t{sha(elf)}\tboot.elf\n'
+                      f'{size}\t{len(tail)}\t{sha(tail)}\t_disc/gap-0.bin\n').encode()
+            cd.SOURCE_INDEX_SHA256 = sha(layout)
+            with zipfile.ZipFile(io.BytesIO(), 'w') as stage:
+                cd._write_components(stage, plan, lambda at, n: disc[at:at + n])
+                files = {path: stage.read(path) for path in stage.namelist()}
+            expected = {'system/memory.at1data'} if size == 72 else set(cd.program_image.PATHS)
+            self.assertEqual(set(files), expected | {'disc.at1layout', 'manifest.json', '_disc/gap-0.bin'})
+            self.assertEqual(files['disc.at1layout'], layout)
+
+            def verify():
+                with zipfile.ZipFile(io.BytesIO(), 'w') as archive:
+                    bindings = {}
+                    for path, body in files.items():
+                        member = 'game-data/' + path
+                        archive.writestr(member, body)
+                        bindings[member] = {'size': len(body), 'sha256': sha(body)}
+                    provenance = {'accepted_elf_sha256': sha(elf), 'canonical_native_sources': canonical}
+                    record = {'logical_bytes': len(disc), 'producer_sources': producers, 'files': bindings}
+                    with mock.patch.object(port, 'component_verifier', return_value=cd):
+                        port.verify_component_game_data(archive, {'provenance': provenance}, record, set(bindings))
+
+            verify()
+            target = 'system/memory.at1data' if size == 72 else 'database/skills.at1db'
+            files[target] = files[target][:-1] + bytes([files[target][-1] ^ 1])
+            with self.assertRaisesRegex(ValueError, 'reconstructed boot ELF'):
+                verify()  # The attacker also replaced the outer file hashes.
 
 
 class ExportTests(unittest.TestCase):
@@ -169,7 +218,7 @@ class ExportTests(unittest.TestCase):
                                'runtime_revision': self.runtime_identity['revision'], 'runtime_source': self.runtime_identity,
                                'elf_sha256': port.RESOURCE_ELF_SHA, 'build_profile': 'at1-native-pc-v1',
                                'entrypoint': dict(port.EMBEDDED_PLAYER_ENTRY),
-                               'entrypoint_game_data': {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']},
+                               'entrypoint_game_data': {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']},
                                'entrypoint_source_files': {n: port.digest(self.project / n) for n in port.EMBEDDED_ENTRY_SOURCES},
                                'canonical_native_sources': {'native/at1_player_settings.hpp': port.digest(self.project / 'native/at1_player_settings.hpp')}, 'payload': {n: port.binding(self.nb / n) for n in port.RUNTIME_FILES},
                                'build_driver': {'path': '/historical/build_windows.py', **port.binding(self.project / 'tools/build_windows.py')}}
@@ -264,10 +313,13 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(result['membership_crc_sha256_verified'])
         self.assertFalse(result['game_launched'])
         self.assertEqual(result['provenance']['producer_receipts']['runtime'], port.binding(self.nb / 'build-receipt.json'))
+        self.assertIn('native/at1_program_image.hpp', result['provenance']['project_build_inputs']['launcher_sources'])
         self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob('*')} - before, {self.destination.name})
         with zipfile.ZipFile(self.destination) as archive:
             names = set(archive.namelist())
             self.assertTrue({*port.RUNTIME_FILES, *self.native_receipt['font_assets'], 'NOTICES.md'} <= names)
+            for name in ('Japanese.at1pack', 'localization/ja/crystal-help.lang'):
+                self.assertEqual(archive.read(name), (PROJECT / name).read_bytes())
             self.assertNotIn('gs/pcsx2gs.pdb', names)
             self.assertFalse(any(Path(n).suffix.lower() in {'.at1ru', '.at1ui'} for n in names))
             manifest = json.loads(archive.read('package-manifest.json'))
@@ -411,19 +463,24 @@ class ExportTests(unittest.TestCase):
     def test_complete_slice_profile_refuses_source_or_receipt_downgrade(self):
         # The former dependency selector was test-only. Exercise the actual
         # SOURCE/PLAYER admission, including self-consistently removed hints.
-        owners = {'at1_audio_codec.hpp': 'audio', 'at1_surface_resources.hpp': 'resource',
+        owners = {'at1_adx_decoder.cpp': 'audio', 'upstream/runtime/core/runtime/include/at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
                   'at1_resource_file.cpp': 'resource'}
         for source in (False, True):
             self.call(source=source)
             for name, mode in owners.items():
-                public = 'native/' + name
-                changes = {public: None} if source else {}
+                public = name if name.startswith('upstream/') else 'native/' + name
+                runtime_member = public.startswith('upstream/runtime/')
+                changes = {public: None} if source and not runtime_member else {}
                 with self.subTest(source=source, member=public):
                     if source:
                         # Honest membership omission with the canonical pin retained.
-                        self.reject_rewritten({public: None}, 'required archive inventory missing')
+                        reason = ('archive complete runtime source inventory mismatch' if runtime_member
+                                  else 'required archive inventory missing')
+                        self.assertIn(public, self.reject_rewritten({public: None}, reason))
 
+                    # Core membership is checked before the canonical pin. Keep
+                    # its bytes here so the second mutation reaches that gate.
                     def erase_evidence(manifest):
                         p = manifest['provenance']
                         p['canonical_native_sources'].pop(public)
@@ -466,7 +523,7 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
             self.assertEqual({n for n in names if n.startswith('localization/')},
                              {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE,
-                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md',
+                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md', 'localization/ja/crystal-help.lang',
                               'localization/ru-opening/menu-labels.json',
                               'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                               'localization/ru-opening/typeface/OFL.txt'})
@@ -474,6 +531,7 @@ class ExportTests(unittest.TestCase):
     def test_source_keeps_scoped_instructions_without_ci_or_game_data(self):
         allowed = {'.github/AGENTS.md', 'game-data/AGENTS.md'}
         excluded = ('.github/workflows/ci.yml', '.github/notes.md', 'game-data/boot.elf',
+                    'game-data/system/memory.at1data', 'game-data/database/items.at1db',
                     'game-data/disc.at1layout', 'game-data/manifest.json', 'game-data/notes.md')
         for name in excluded:
             put(self.project, name, b'must-not-ship')
@@ -603,6 +661,10 @@ class ExportTests(unittest.TestCase):
             for name, contents in expected.items():
                 self.assertEqual(archive.read(name), contents)
             self.assertFalse(set(excluded) & set(archive.namelist()))
+            self.assertEqual(archive.read(port.FLAC_NOTICE),
+                             (self.runtime / 'core' / port.FLAC_NOTICE).read_bytes())
+            self.assertEqual(archive.read('upstream/runtime/core/' + port.FLAC_NOTICE),
+                             archive.read(port.FLAC_NOTICE))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
 
@@ -746,7 +808,8 @@ class ExportTests(unittest.TestCase):
         self.call(source=True)
         for name in ('localization/ru-opening/opening.at1ru', 'localization/ru-opening/basic-ui.at1ui',
                      'localization/retail-catalog.json', 'localization/ru-opening/basic-ui-ru.source-bound.json',
-                     'native/unit_00AF.cpp', 'upstream/runtime/table.cpp', 'original.elf', 'RPK.BIN'):
+                     'native/unit_00AF.cpp', 'upstream/runtime/table.cpp', 'original.elf', 'RPK.BIN',
+                     'system/memory.at1data', 'database/skills.at1db', 'fonts/retail.at1font'):
             with self.subTest(name=name):
                 message = ('archive complete runtime source inventory mismatch'
                            if name.startswith('upstream/runtime/') else 'non-source archive member')

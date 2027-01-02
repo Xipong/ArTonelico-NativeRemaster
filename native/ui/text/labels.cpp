@@ -1,7 +1,7 @@
 #include "labels.hpp"
 #include "../../at1_crafting_pointer.hpp"
 #include "../../at1_story_controls.hpp"
-#include "../../at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include <charconv>
 #include <cstdio>
@@ -47,7 +47,7 @@ std::u32string_view system_label_edit(std::uint32_t source) {
 
 void parse_label_edits(std::string_view input) {
     if(input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
-    require(::at1::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
+    require(::ps2::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
     const auto line=[&]() {
         const auto end=input.find('\n');
         auto part=input.substr(0,end);
@@ -64,7 +64,7 @@ void parse_label_edits(std::string_view input) {
         require(eq!=std::string_view::npos,"native label edit requires key=value");
         auto &value=label_edit_row(next,row.substr(0,eq));
         require(value.empty(),"duplicate native label edit ID");
-        require(::at1::utf8::decode(row.substr(eq+1),21,value)==::at1::utf8::Error::none &&
+        require(::ps2::utf8::decode(row.substr(eq+1),21,value)==::ps2::utf8::Error::none &&
                 std::any_of(value.begin(),value.end(),[](char32_t ch){return ch!=U' ' && ch!=0x3000;}),
                 "invalid UTF-8, empty or overlong native label edit");
         require(std::all_of(value.begin(),value.end(),[](char32_t ch) {
@@ -93,9 +93,10 @@ void load_label_edits() {
         std::fprintf(stderr,"[at1-ui] native-labels.at1text rejected: %s\n",e.what());
     }
 }
-const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
+static const ui::Canvas *prepare_cached_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
-                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended,bool fit_speaker) {
+                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended,bool fit_speaker,
+                                const ::at1::text_renderer::LabelColumn *column) {
     if(color>0xffffffu || !opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
@@ -103,8 +104,10 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     // Narrow action plates and inventory rows can shrink or vertically
     // clamp the ink. When even full cells fit around the baseline, integer
     // translation alone must reuse the same immutable coverage.
-    bool fit_row=role==ui::LabelRole::centered_choice;
-    if(role==ui::LabelRole::inventory_translation && !cell && text.size()<=ui::label_glyph_limit(role)) {
+    // A proportional column and a fixed-cell label never share geometry.
+    const int cell_key=column ? -column->cell*16 : cell;
+    bool fit_row=column || role==ui::LabelRole::centered_choice;
+    if(!column && role==ui::LabelRole::inventory_translation && !cell && text.size()<=ui::label_glyph_limit(role)) {
         const auto style=ui::label_style(role);
         const auto baseline=origin_y+style.baseline;
         fit_row=clip.left>origin_x || clip.right<origin_x+int(text.size())*style.cell+(phase_x!=0) ||
@@ -123,7 +126,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
-            return entry.matches(text,role,phase_x,phase_y,cell,clip_key,fit_speaker);
+            return entry.matches(text,role,phase_x,phase_y,cell_key,clip_key,fit_speaker);
         });
         if(found!=prepared_labels.end()) {
             scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
@@ -132,16 +135,23 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
             return visible()?&scratch:nullptr;
         }
     }
-    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded,fit_speaker) ||
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded,fit_speaker,column) ||
        !visible())return nullptr;
     scratch.ink_opacity=opacity;
     if(reusable) {
         auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
-        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,clip_key,fit_speaker,
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell_key,clip_key,fit_speaker,
             std::move(local),label_renderer.generation()});
         while(prepared_labels.size()>32)prepared_labels.pop_back();
     }
     return &scratch;
+}
+
+const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
+                                coordinates::Rect clip,std::uint32_t color,unsigned opacity,
+                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended,bool fit_speaker) {
+    return prepare_cached_label(text,role,x,y,clip,color,opacity,scratch,cell,speaker_width_exceeded,
+                                speaker_extended,fit_speaker,nullptr);
 }
 
 std::span<const std::uint8_t> menu_source_bytes(const MenuLabel &label,std::array<std::uint8_t,17> &original) {
@@ -263,6 +273,30 @@ const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translate
 }
 constexpr unsigned menu_draw_caller=0x117640;
 
+// Measure the actual retained outlines (96 units), not the separate guest
+// 24px glyph table. No line command is written back into the item name.
+static std::size_t inventory_break(const Target &target,std::u32string_view text,
+    std::span<const ui::LabelLayout::Placed> glyphs,int cell,int width) {
+    std::array<flow::Token,ui::label_glyph_limit(ui::LabelRole::inventory_translation)> storage;
+    auto tokens=std::span(storage).first(text.size());
+    for(unsigned i=0;i<text.size();++i) {
+        const auto &g=glyphs[i].glyph;
+        const auto pair=std::uint16_t(target.target[2*i]*256u+target.target[2*i+1]);
+        const bool join=text[i]==U'\u00a0';
+        auto &token=tokens[i];
+        token=flow::glyph(2*i,pair,join?U' ':text[i],std::max(ui::label_font_units,g.advance*cell),
+                          g.ink.x0<g.ink.x1?g.ink.x1*cell:0);
+        token.join_space=join;
+    }
+    flow::mark_russian_links(tokens,[&](unsigned at){return text[at/2];});
+    flow::Layout plan;
+    if(flow::plan(target.target,tokens,width,plan,flow::Wrap::readable,2)!=flow::Error::none &&
+       (target.join_offsets.empty() || flow::plan(target.target,tokens,width,plan,flow::Wrap::readable_flexible,2)!=flow::Error::none))
+        return text.size();
+    for(unsigned i=0;i<plan.offsets.size();++i)if(plan.offsets[i]!=2*i)return i;
+    return text.size();
+}
+
 // Plain field Items row names. The same type-15 leaf is used by other lists;
 // only accept the ranged draw from this item menu and its live row command.
 int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
@@ -347,7 +381,6 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
         return refuse("name-position");
     const auto submit=ui::submitter.load();
     require(submit && label_font_ready(),"owned native Items renderer is unavailable");
-    // The localised name may fit its square font to the remaining row.
     // The right-aligned quantity retains all of its original digit cells.
     const int left=int(x-ox)/16, top=int(y-oy)/16;
     const auto quantity=w+widget_size, amount=ld32(command+12);
@@ -362,12 +395,22 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     // each of the ten bound 40ce90 digit descriptors is exactly 12 px.
     unsigned digits=1;
     for(auto value=amount;value>=10;value/=10) ++digits;
-    const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
-    const int bottom=top+24;
+    const int reserve=localized ? 3*12+4 : int(12*digits);
+    const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-reserve;
+    // Centre the 24px pitch about the retail 18px run. The same 147px
+    // column is available for every amount, from zero through 127.
+    const int row_top=localized ? std::max(0,top-3) : top;
+    const coordinates::Rect clip{left,row_top,right,row_top+24};
     ui::Canvas canvas;
     const auto color=retail_rgb(ld8(object+16))|(retail_rgb(ld8(object+17))<<8)|(retail_rgb(ld8(object+18))<<16);
-    const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
-                                      {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
+    // Restore authored joins to the cache key; the face paints an ordinary blank.
+    if(localized)for(auto at:localized->join_offsets)if(at/2<n)text[at/2]=U'\u00a0';
+    const std::u32string_view name{text.data(),n};
+    const ::at1::text_renderer::LabelColumn column{16,12,[&](auto glyphs,int cell,int width){
+        return inventory_break(*localized,name,glyphs,cell,width);
+    }};
+    const auto *prepared=prepare_cached_label(name,localized?ru_role:stock_role,int(x-ox),int(y-oy),
+        clip,color,ld8(object+19),canvas,localized?0:cell16,nullptr,false,false,localized?&column:nullptr);
     require(prepared,"owned native Items layout refused");
     canvas.visual_owner={ui::VisualProducer::inventory_label,w,0};
     require(submit(*prepared),"owned native Items submission refused");
@@ -501,7 +544,11 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
                 return prepare_label(value,ui::LabelRole::centered_choice,
                     cx*16,cy*16,clip,color,opacity,canvas);
             }
-            const coordinates::Rect clip{left+10,top,left+int(width)-10,top+int(height)};
+            // Type 25 stretches the middle only. Its 64px right cap has
+            // a diagonal across the last 40px of the lettering band, on
+            // both the normal and highlighted plates, regardless of width.
+            constexpr int bevel=40;
+            const coordinates::Rect clip{left+10,top,left+int(width)-bevel,top+int(height)};
             return prepare_label(value,ui::LabelRole::inventory_translation,
                 clip.left*16,(top+2)*16,clip,color,opacity,canvas);
         };
@@ -698,7 +745,8 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
             return 0;
         }
         const unsigned actor=ld16(card+112),source=ld32(w+24);
-        if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
+        const auto name=db::actor_names.find(live_database(),actor);
+        if(actor>=items_names.size() || !name || name->text()!=source || items_names[actor].source!=source ||
            ld32(object)!=source || !context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
         const auto x=ld32(card+52), y=ld32(card+56);
         if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||

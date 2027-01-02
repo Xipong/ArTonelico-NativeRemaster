@@ -368,12 +368,36 @@ void native_display_resource_pixels() {
     caption.rgba[0]=0x8028709au;
     caption.retain_caption();
     caption.tint=0x80404080u; // source sample becomes exactly 0x8014389a before filtering
-    need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit source caption crossing the viewport");
-    caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;
-    need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit a fully clipped source caption");
-    gpu::wait_idle();
+    AdmissionWork cold;
+    {
+        const AdmissionMeasure measure(cold);
+        need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit source caption crossing the viewport");
+        caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;
+        need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit a fully clipped source caption");
+        gpu::wait_idle();
+    }
+    need(cold.canvas_data_bytes==16*sizeof(unsigned),"upload the immutable caption exactly once");
     sampled[plane-2]=sampled[plane-1]=sampled[plane-width-1]=0x745871u;
     sampled[plane-width-2]=0x14389au;
     need(current()==sampled,"clip the source caption with its original pixel origin and preserve depth");
+    // Repeat the same raster across a real submission, this time in two
+    // positions with different color modulation. Count Vulkan writes, not
+    // just the display owner's own byte totals.
+    AdmissionWork warm;
+    {
+        const AdmissionMeasure measure(warm);
+        for(unsigned tint:{0x80808080u,0x80804040u}) {
+            caption.x-=4;caption.source_paint->x0-=64;caption.source_paint->x1-=64;
+            caption.tint=tint;
+            need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"reuse source caption with live tint");
+            for(unsigned y=0;y<2;++y)for(unsigned x=0;x<4;++x) {
+                const auto color=x||y ? (tint==0x80808080u ? 0xe8b071u : 0xe85838u) :
+                                         (tint==0x80808080u ? 0x28709au : 0x28384du);
+                sampled[(caption.y+y)*width+caption.x+x]=color;
+            }
+        }
+        gpu::wait_idle();
+    }
+    need(!warm.canvas_data_bytes && current()==sampled,"reuse unmodified caption pixels across tints and submissions");
     std::puts("Native display surfaces: both banks, shared exact Z, disabled clears, delayed colors and clipped captions match original RGBA/raw/float planes.");
 }

@@ -2,13 +2,25 @@
 import hashlib
 import re
 
-PINS={'0005': '9a2848145c3ce5a766ab0fc6b18d6bd14f182d6f7cb443402f7e7c10e92e25f4', '0006': '940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63', '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc', '0008': '96b3b8e562ef843868ce30e038c567854266a5f0356b40022dc65a6c0d437d36', '0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61', '0071': 'eea6adf30f10041c0fb5c7f04641c263511e62f7d61b0fedc57a2bd2f63e067d'}
+PINS={'0005': '05bad67c33628e6bb4e625fa765e29fc7131f685f3c604f20919547c424755a8', '0006': '8539f286d4c17a571bd6477b5771731bc4df5846ba927c70502b7b46b6720e65', '0007': 'a7e35d84fc6f3eccc2f523aac20c06242fa34f31c38dd222d53d0fb545faecd4', '0008': '99e4664914f5371bc1ef7b85ccf6f7707712c9377708cf827c5bd4f9f98f5a61', '0010': '4af80ac8b551d8dcaa085c2fdcfc2f48b15c252545be0818b79d86353f7dca81', '0071': 'b9a2026f4998716ad673e0400a03c1b2e52b7651eb009ccfff2505414afd77f0'}
 def part(text,lo,hi):return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
 def wrap(name,body,endpoint=''):
     labels=set(re.findall(r'^(L_[0-9A-F]+):',body+endpoint,re.M))
     missing=set(re.findall(r'goto (L_[0-9A-F]+);',body))-labels
     traps=''.join(f'{l}:throw std::runtime_error("unselected native edge {l}");\n' for l in sorted(missing))
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}{traps}}}\n'
+
+
+def bind_selector_operand(body, expression, *, cancel=False):
+    # Confirm (0x11e870) and Cancel (0x11e900) read the same folded address.
+    # Match the following mask so another pad read cannot consume this pulse.
+    mask = 0x4000 if cancel else 0x2000
+    read = '    set32(c.r[15], ld32(0x00ADEA30u));'
+    original = ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
+                f'{read}\n'
+                f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;\n')
+    assert body.count(original) == 1, f'Expected one selector read before mask {mask:#x}'
+    return body.replace(original, original.replace(read, f'    set32(c.r[15],{expression});'))
 
 
 def list_render_bodies(src):
@@ -32,7 +44,7 @@ def original_list_bodies(elf, generated):
     for unit, text in src.items():
         assert hashlib.sha256(text.encode()).hexdigest() == PINS[unit], f'original Items unit {unit} drift'
     a=src['0007']
-    confirm=part(a,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],fixture_operand);',1)
+    confirm=bind_selector_operand(part(a,0x11e830,0x11efbc), 'fixture_operand')
     mapping=part(src['0071'],0x2c4ca8,0x2c4cf0)
     pattern=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
     mapping, matches = re.subn(pattern, '{ c.pc=c.r[15].w[0];return; }', mapping)

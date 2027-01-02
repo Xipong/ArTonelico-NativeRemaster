@@ -58,10 +58,11 @@
 #include "ps2/crc32.hpp"
 #include "ps2/system.hpp"
 #include "ee/events.hpp"
-#include "ee/boot_image.hpp"
+#include "ee/program_memory.hpp"
 #include "quick_files.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_ui_text.hpp"
 #include "at1_retail_elf.hpp"
 #include "at1_sha256.hpp"
 #include "at1_texture_labels.hpp"
@@ -133,9 +134,14 @@ namespace {
 
 bool boot_started = false;
 struct InstalledRestart {
-    std::vector<std::uint8_t> image;
+    disc::AssetBytes image;
+    ee::BoundImage initial;
     std::string program;
     std::optional<disc::Entry> entry;
+    std::vector<at1_ui_text::CrystalHelp> help;
+    void show_help(bool present) const {
+        if(!help.empty())at1_ui_text::present_crystal_help(help,*image,present);
+    }
 };
 InstalledRestart installed_restart;
 bool native_labels_cold_boot() {
@@ -217,23 +223,6 @@ struct VideoHooks {
     }
     static void publish_cadence() { at1_game_cadence::publish(hw::graphics_status()); }
 };
-
-} // namespace
-
-bool advance_cadence_wait(Cpu &c) {
-    if(!at1_game_cadence::parked(c,kernel::current_thread()))return false;
-    // The waiting EE thread still owns its runnable slot. Advance only to
-    // the same device/slice horizon that its former active loop observed.
-    const auto at=now();
-    const auto slice=c.budget>0 ? std::min<std::int64_t>(c.budget,kMaxSlice) : kMaxSlice;
-    g_base=std::max(at,std::min(g_events.next(),at+std::uint64_t(slice)));
-    g_given=0;
-    c.budget=0;
-    return true;
-}
-
-namespace {
-
 
 // This format belongs to a live, already admitted widescreen RU session.
 // It is deliberately *not* a boot/replay PS2STATE file, even at the same
@@ -354,9 +343,19 @@ void retire_native_timeline(bool replacing_elf) {
 
 struct MachineCheckpoint {
     const WideQuickProfile *profile;
-    MachineCheckpoint(const WideQuickProfile *wide=nullptr) : profile(wide) {}
+    std::string_view *read_failure;
+    MachineCheckpoint(const WideQuickProfile *wide=nullptr, std::string_view *failure=nullptr)
+        : profile(wide), read_failure(failure) {}
     const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
+    static state::MemorySeed memory_seed() {
+        // Only arm_installed_restart binds this immutable, digest-checked SLPS.
+        // Standalone machines have no initializer and use a zero baseline.
+        if (!installed_restart.image) return {};
+        const auto &region = installed_restart.initial.regions.front();
+        return {region.at, region.initial};
+    }
     void resources(state::Stream &s, bool restore) const {
+        s.use_memory_pages();
         if (profile) {
             auto saved = *profile;
             s.fields(saved.text, saved.labels);
@@ -368,8 +367,16 @@ struct MachineCheckpoint {
         if (restore && s.loading()) retire_native_timeline(false);
         at1_native_resources::session().state(s, restore);
     }
-    void before_memory(bool loading) const {
+    // Machine checkpoints carry original strings, not the current pack. The
+    // EE owner is paused here; restore even if the state writer throws.
+    bool resume_help=false;
+    ~MachineCheckpoint() { if(resume_help)installed_restart.show_help(true); }
+    void before_memory(bool loading) {
         at1_scene_capture::retire_for_guest_reset(loading);
+        if(!loading && !installed_restart.help.empty()) {
+            resume_help=true;
+            installed_restart.show_help(false);
+        }
         if (loading) {
             reset_native_input();
             // The native route admits only post-opening play. Never rearm a
@@ -377,6 +384,7 @@ struct MachineCheckpoint {
             if (!profile) at1_fastboot::session().cancel();
         }
     }
+    static void restored() { installed_restart.show_help(true); }
     static void restored_clock() {
         // Use restored time only to open the next wide frame. Each restore
         // (including rollback) issues a fresh generation for pointer ACKs.
@@ -436,43 +444,74 @@ struct MachineCheckpoint {
         }
     }
 };
+
+// Only preflight has a Reader. The shared Stream implementation remains the
+// authority for admission, writing, full restore and rollback.
+void checkpoint_prefix(state::Reader &, const MachineCheckpoint &, bool);
 } // namespace
 
 #include "ee/checkpoint.inl"
+
+namespace {
+void checkpoint_prefix(state::Reader &s, const MachineCheckpoint &layout, bool restore) {
+    auto header = s;
+    try {
+        checkpoint_prefix<MachineCheckpoint>(s, layout, restore);
+    } catch (const std::runtime_error &) {
+        // Diagnose only a complete version after the expected magic, never
+        // mislabel a wrong profile, corrupt section or missing resource.
+        header.tag(layout.magic());
+        std::uint32_t version{};
+        header.pod(version);
+        if (version == state::current_version) throw;
+
+        // Before v71 the input latched between VBlank and the game's poll
+        // was absent. Neutral controls cannot reconstruct that tick.
+        std::string message = std::string(layout.magic()) + " v" + std::to_string(version) +
+            " is incompatible; expected v" + std::to_string(state::current_version) +
+            ". Load an in-game save from the memory card.";
+        if (layout.read_failure) {
+            // QuickNotice borrows static text. Bound the table to previous
+            // formats; future IDs keep their exact number in the English log.
+            static const auto previous = [] {
+                std::array<std::string, state::current_version> text;
+                for (std::size_t i = 0; i < text.size(); ++i)
+                    text[i] = "Снимок v" + std::to_string(i) + " несовместим с v" + std::to_string(state::current_version) +
+                              ". Загрузите игру с карты памяти.";
+                return text;
+            }();
+            *layout.read_failure = version < previous.size() ? std::string_view(previous[version])
+                : "Снимок несовместим. Загрузите игру с карты памяти.";
+        } else {
+            message += " If needed, open this snapshot in its original build and save in-game first.";
+        }
+        throw std::runtime_error(message);
+    }
+}
+} // namespace
 
 #include "quick_controls.inl"
 
 namespace {
 struct Boot {
-    bool replacing{};
-
-    bool admit_image() const {
-        if (replacing) return true;
+    static bool admit_overlay() {
         if (const auto *error = timeline_admission_error(TimelineOperation::elf)) {
             std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
             return false;
         }
         return true;
     }
-    void prepare_image(std::span<const ee::Segment> segments) const {
+    static void before_image() {
         reset_native_input();
         at1_scene_capture::retire_for_guest_reset();
         at1_desktop_pointer::session().cancel();
         if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
             at1_fastboot::session().cancel();
-        // The validated overlay owns these bytes. Only the surviving ranges
-        // can require a capture from the retiring graphics timeline.
-        if (replacing) ram_overwrite(0, kRamSize);
-        else for (const auto &segment : segments)
-            if (!segment.scratch) ram_overwrite(segment.at, std::max(segment.filesz, segment.memsz));
-        retire_native_timeline(true);
-        if (replacing) {
-            fill_ram(0, 0, kRamSize);
-            std::memset(g_spr, 0, kScratchpadSize);
-        }
     }
+    static void retire_image() { retire_native_timeline(true); }
     static void retire_heap() { at1_text::retire_replaced_heap(); }
-    void prepare() const {
+    static void prepare(ee::ImageMode mode) {
+        const bool replacing = mode == ee::ImageMode::replace;
         // The native host already mounted and checked its layout before loading
         // the ELF. Keep those exact component handles through guest boot.
         if (!g_options.game_data_dir.empty() && !disc::is_open())
@@ -491,24 +530,43 @@ struct Boot {
         boot_started = true;
         at1_native_resources::session().reset();
     }
-    void before_kernel() const {
-        if (replacing) kernel::retire_replaced_heap();
+    static void before_kernel(ee::ImageMode mode) {
+        if (mode == ee::ImageMode::replace) kernel::retire_replaced_heap();
     }
     static void started() {
+        installed_restart.show_help(true);
         // Publish the same nonzero timeline to the visual clock, wide
         // frame owner and pointer receipts before the first VBlank.
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
     }
 };
+
 } // namespace
 
-bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program) {
+bool arm_installed_restart(const RetailElf &retail, ee::BoundImage initial, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
     // before guest execution. Normal load_elf/load_state keep their admission.
-    if (boot_started || installed_restart.entry || RetailElf(image).bytes().empty()) return false;
+    if (boot_started || installed_restart.entry) return false;
+    auto image = disc::program_image();
+    if (!image || retail.bytes().empty() || retail.bytes().data() != image->data()) return false;
+    // The title's content bindings and checkpoint seed require the same
+    // single authenticated initializer as the one installed by the AOT host.
+    if (initial.regions.size() != 1) return false;
+    const auto &region = initial.regions.front();
+    if (region.scratch || region.at != RetailElf::guest_base || region.initial.data() != retail.initialized().data() ||
+        region.initial.size() != retail.initialized().size()) return false;
     const auto entry = disc::find(program);
-    if (!entry || entry->directory || !entry->component || entry->size != image.size()) return false;
-    installed_restart = {std::move(image), program, entry};
+    if (!entry || entry->directory || !entry->component || entry->size != image->size()) return false;
+    std::vector<at1_ui_text::CrystalHelp> help;
+    if(os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS")=="1") {
+        try {
+            help=at1_ui_text::load_crystal_help(os::path(os::env("PS2_AT1_CRYSTAL_HELP")),retail);
+        } catch(const std::exception &error) {
+            std::fprintf(stderr,"[at1-text] crystal_help: %s\n",error.what());
+            return false;
+        }
+    }
+    installed_restart = {std::move(image), std::move(initial), program, entry, std::move(help)};
     return true;
 }
 
@@ -537,9 +595,9 @@ bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
 static void restart_installed_machine() {
     g_restart_pending = false;
     if (installed_restart.entry->mount != disc::mount_revision() ||
-        RetailElf(installed_restart.image).bytes().empty())
+        installed_restart.image != disc::program_image())
         throw std::runtime_error("installed restart lost its authenticated source");
-    replace_process(installed_restart.image, {installed_restart.program}, Boot{true});
+    replace_process(installed_restart.initial.program(), {installed_restart.program}, Boot{});
 }
 
 namespace {
@@ -549,8 +607,9 @@ struct MachineHooks {
         restart_installed_machine();
         return true;
     }
-    static bool parked(Cpu &c) {
-        return c.pc == at1_game_cadence::wait_resume && (g_state_request || advance_cadence_wait(c));
+    static bool parked(const Cpu &c, bool state_requested) {
+        return c.pc == at1_game_cadence::wait_resume &&
+               (state_requested || at1_game_cadence::parked(c, kernel::current_thread()));
     }
     static void before_dispatch(Cpu &c) {
         if (at1_effect_graph_cut::pending())

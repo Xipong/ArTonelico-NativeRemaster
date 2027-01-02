@@ -833,9 +833,19 @@ void check_hierarchy_and_attachment() {
         auto c=call_pose(object);
         c.r[5].w[0]=descriptor; c.r[6].w[0]=position;
         c.r[7].w[0]=position+16; c.r[8].w[0]=position+32;
+        for(unsigned i=16;i<=21;++i) c.r[i].d[0]=0x1234567800000000ull+i;
+        c.r[31].w[1]=0xabcdef01u;
         return c;
     };
     auto c=invocation();
+    for(unsigned pc:{0x154474u,0x154480u,0x15454cu,0x1546c0u}) {
+        auto retired=c;
+        retired.pc=pc;
+        bool trapped=false;
+        try { native_attachment::run(retired,pc); }
+        catch(const std::runtime_error &error) { trapped=std::string_view(error.what()).starts_with("Retired "); }
+        check(trapped && retired.pc==pc && retired.budget==c.budget,"retired attachment resume traps before execution");
+    }
     check(!hip_pose::query_attachment(c),"cold attachment resolves source payloads");
     hip_pose::owner<hip_pose::Attachment>(graph,32).bind(pose_joints,pose_clips);
     for (const auto &angles:{Vector{0,0,0,0},Vector{.29f,-.79f,.17f,0},Vector{1.7f,.13f,-.5f,0}}) {
@@ -851,19 +861,35 @@ void check_hierarchy_and_attachment() {
             at1_geometry::world_resources.release(graph,32);
             store(position,Vector{}); store(position+16,Vector{0,0,0,43.f}); store(position+32,Vector{});
             c=invocation();
+            const auto caller=c;
             yield_attachment_lookups=suspend;
             native_attachment::run(c,0x1543a8);
             if(suspend) {
                 for(const auto &[callee,continuation]:std::array{
                         std::pair{0x33b7a8u,0x154468u},std::pair{0x33b9b0u,0x1546b4u}}) {
                     check(c.pc==(callee|kUnwind) && c.r[31].w[0]==continuation,"attachment lookup suspends before its source continuation");
+                    check(c.budget==caller.budget-(continuation==0x154468u ? 48 : 75),"attachment charges through each lookup only");
                     model_call(c,callee);
                     check(c.pc==continuation,"attachment lookup returns its source continuation");
+                    // An observed final LD must see the pre-export budget even
+                    // when the decoder groups all seven stack restores.
+                    bool observed_ra=false;
+                    if(continuation==0x1546b4u) {
+                        const auto ra=c.r[29].w[0]+208;
+                        publish_ram_probe(ra,8,[&,saved=ld64(ra)](std::uint8_t *out) {
+                            std::memcpy(out,&saved,sizeof(saved));
+                            observed_ra=c.budget==caller.budget-75;
+                        });
+                    }
                     native_attachment::run(c,c.pc);
+                    if(continuation==0x1546b4u) check(observed_ra,"attachment charges only after the final LD");
                 }
             }
             yield_attachment_lookups=false;
-            check(c.pc==0x123450 && c.r[29].w[0]==sp,"cold native attachment returns to caller");
+            check(c.pc==0x123450 && c.r[29].w[0]==sp && c.budget==caller.budget-75-12,
+                  "cold native attachment restores the stack and charges the entire export/return block");
+            for(unsigned i:{16u,17u,18u,19u,20u,21u,31u})
+                check(c.r[i].d[0]==caller.r[i].d[0],"attachment restores each saved 64-bit register");
             const auto result=hip_pose::read<std::array<Vector,3>>(position);
             check(result[0]==original[0] && result[2]==original[2],"cold native attachment position and scale");
             check(result[1][3]==43.f,"cold attachment preserves caller W");
@@ -873,7 +899,9 @@ void check_hierarchy_and_attachment() {
             }
         }
         c=invocation();
-        check(hip_pose::query_attachment(c) && c.pc==0x123450,"warm attachment queries typed binding");
+        const auto budget=c.budget;
+        native_attachment::run(c,0x1543a8);
+        check(c.pc==0x123450 && c.budget==budget && c.r[29].w[0]==sp,"warm attachment returns before the prologue");
         const auto result=hip_pose::read<std::array<Vector,3>>(position);
         check(result[0]==original[0] && result[2]==original[2],"native attachment position and scale");
         check(result[1][3]==43.f,"attachment preserves caller W");

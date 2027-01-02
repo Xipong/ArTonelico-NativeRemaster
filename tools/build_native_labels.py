@@ -38,6 +38,10 @@ CAPTION_ROLES = {
     'formation': (8, 12, True),
     'shop-category': (6, 8, True),
     'shop-page': (5, 4, True),
+    'song-page': (5, 4, True),
+    'song-level': (4, 6, True),
+    'song-total': (4, 6, True),
+    'battle-total': (4, 6, True),
 }
 # These source sheets contain captions now produced by native owners. Match
 # the source member so all storage-format variants disappear from delivery.
@@ -76,7 +80,7 @@ UNUSED_TEXTURE_MEMBERS = {
     'res/TIM/battle/A7_RESULT2.tm2.lzr': (7, 'c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3'),
     'res/TIM/battle/A7_RESULT3.tm2.lzr': (8, 'f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c'),
 }
-SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451]
+SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451, 0x2116]
 CAPTION_ROW = struct.Struct('<III6iI')  # preset, layout, sprite, em/minimum/align/pad/width/height, text length
 SUPPORTED_REGION_FIELDS = {'ja', 'ru', 'rect', 'render', 'ui_form_note', 'font_size',
     'minimum_font_size', 'align', 'padding', 'native_preset', 'native_layout'}
@@ -109,6 +113,13 @@ def profile(path=PROFILE):
         raise ValueError('native caption resident ink must be a boolean')
     for row in p['labels']:
         sibling_anchor(row)
+        top = row.get('preserve_top', 0)
+        if 'preserve_top' in row:
+            width, height = row['size']
+            integer(top, 1, height-1, 'preserved rows')
+            u, v = row['uv'][:2]
+            if not row.get('resident_ink') or row['rect'] != [u, v+top, width, height-top]:
+                raise ValueError('native System caption band drift')
     return p, sha(raw)
 
 def sibling_anchor(source):
@@ -161,10 +172,11 @@ def binding_header(elf, p, digest):
         paint = s.get('paint', 'menu').replace('-', '_')
         resident_ink = 'true' if s.get('resident_ink', False) else 'false'
         anchor = sibling_anchor(s)
-        native_anchor = '' if not anchor else (
+        native_anchor = ',{}' if not anchor else (
             f',{{ps2::at1_texture_labels::SiblingOwner::{anchor[0]},{anchor[1]},{anchor[2]}}}')
         lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) +
-                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + native_anchor + '},')
+                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + native_anchor +
+                     f",{s.get('preserve_top', 0)}" + '},')
     lines += ['};', 'inline constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}', 'using ps2::label_binding::at1_texture_label_binding;']
     return '\n'.join(lines) + '\n'
 
@@ -210,7 +222,7 @@ def font_asset(path, sizes):
         report.append(dict(em=em, ascent=ascent, descent=descent, glyphs=len(glyphs)))
     return raw, faces, dict(sha256=sha(raw), format='TrueType', bytes=len(raw), faces=report,
         pillow_version=pillow_version, freetype_version=ImageFont.core.freetype2_version,
-        preflight='Pillow/FreeType; runtime coverage generated from contours by stb_truetype')
+        preflight='Pillow/FreeType per-row fit; PLAYER selects the common size and baseline for peer captions from stb_truetype contours')
 
 
 
@@ -221,7 +233,7 @@ def caption_fields(region, source, asset):
         raise ValueError('native_preset: menu-gradient is required for every bound row')
     text = region.get('render', region.get('ru'))
     if (not isinstance(text, str) or not 1 <= len(text) <= 120 or not text.strip()
-            or not all(32 <= ord(c) <= 126 or 0x410 <= ord(c) <= 0x44f or c in 'Ёё' for c in text)):
+            or not all(ord(c) in SCALARS for c in text)):
         raise ValueError('menu-gradient requires one bounded ASCII/Cyrillic heading')
     preferred = integer(region.get('font_size', 24), 8, 32, 'font_size')
     minimum = integer(region.get('minimum_font_size', 24), 8, preferred, 'minimum_font_size')
@@ -238,6 +250,9 @@ def caption_fields(region, source, asset):
     if adjacent and (not anchor or align != 'right'):
         raise ValueError('before-sibling requires a bound sibling and right alignment')
     width, height = (154, 32) if shared else ((anchor[1], source['size'][1]) if adjacent else source['size'])
+    if 'preserve_top' in source:
+        if layout != 'original': raise ValueError('System caption band requires original layout')
+        height -= source['preserve_top']
     if source.get('paint') == 'system-option' and not shared:
         # Six staggered System rows have the same space before the selector,
         # regardless of the Japanese text's width on the source atlas.
@@ -333,7 +348,8 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
         row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'before-sibling')[layout],
             admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
-            layout_policy=('System caption column' if row['paint'] == 'system-option' else 'original sprite bounds',
+            layout_policy=('System caption column' if row['paint'] == 'system-option' else
+                           'System caption band below original artwork' if height != row['admitted_extent'][1] else 'original sprite bounds',
                            'exact parent/caller guarded shared title only',
                            'authored width before the authenticated sibling')[layout],
             runtime_outcome='eligible (draw guards still required)')

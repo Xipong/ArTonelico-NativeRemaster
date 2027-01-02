@@ -461,8 +461,14 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
         // Read Vulkan's completed prefix directly. Staging may overlap a post
         // handoff and must not mutate the LiveSubmissions owner's counters.
         const auto completed=pooled ? at1VkDeviceGetCompletedSubmissionIndex(g_device) : 0;
-        auto payload=pooled ? g_window_payload_pool.acquire(draw_bytes,atlas_bytes,completed) : nullptr;
-        if (!payload) {
+        auto payload=pooled ? g_window_payload_pool.acquire(completed,[&](const WindowLayer::Payload &gpu) {
+            return gpu.draw_capacity>=draw_bytes && gpu.atlas_capacity>=atlas_bytes;
+        }) : nullptr;
+        if (payload) {
+            // Reuse storage, not the previous packet's upload receipt or pixels.
+            payload->initialization={};
+            payload->initialized=false;
+        } else {
             payload=std::make_shared<WindowLayer::Payload>();
             auto &gpu=*payload;
             const auto capacity=[&](std::size_t bytes,std::size_t floor) {
@@ -479,7 +485,10 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
             gpu.group=bind_group(g_window_layout,{buffer_binding(0,gpu.surface),buffer_binding(1,gpu.draws),
                                                   buffer_binding(2,gpu.atlas)});
             if(!gpu.group)return false;
-            if(pooled)g_window_payload_pool.remember(payload,completed);
+            // Keep at most four warm HUD allocations (32 MiB of draw/atlas data).
+            constexpr std::size_t warm_limit=8u<<20;
+            if(pooled && gpu.draw_capacity<=warm_limit && gpu.atlas_capacity<=warm_limit-gpu.draw_capacity)
+                g_window_payload_pool.remember(payload,completed);
         }
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
@@ -577,52 +586,5 @@ void WindowLayer::use(At1VkEncoder encoder) const {
     // including when this call occurs inside its logical rendering scope.
     gpu->initialization.use(encoder);
 }
-
-bool WindowLayer::Pool::reusable(const Slot &slot,At1VkSubmissionIndex completed) {
-            return slot.payload && slot.payload.use_count()==1 && !slot.recorded &&
-                   slot.last_submit<=completed;
-        }
-
-std::shared_ptr<WindowLayer::Payload> WindowLayer::Pool::acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed) {
-            for(auto &slot:slots_)
-                if(reusable(slot,completed) && slot.payload->draw_capacity>=draws &&
-                   slot.payload->atlas_capacity>=atlas) {
-                    // This storage has no logical reader and its last GPU
-                    // reader is complete. A new packet needs its own pixels.
-                    slot.payload->initialization={};
-                    slot.payload->initialized=false;
-                    return slot.payload;
-                }
-            return {};
-        }
-
-void WindowLayer::Pool::remember(const std::shared_ptr<Payload> &payload,At1VkSubmissionIndex completed) {
-            // Animated HUDs benefit from a small warm pool. Do not retain
-            // multi-megabyte transient atlases indefinitely (32 MiB total).
-            constexpr std::size_t limit=8u<<20;
-            if(payload->draw_capacity>limit || payload->atlas_capacity>limit-payload->draw_capacity) return;
-            for(auto &slot:slots_) if(!slot.payload) {slot={payload};return;}
-            for(auto &slot:slots_) if(reusable(slot,completed)) {slot={payload};return;}
-        }
-
-bool WindowLayer::Pool::exclusive(const std::shared_ptr<const Payload> &payload) {
-            for(const auto &slot:slots_) if(slot.payload.get()==payload.get())
-                return !slot.recorded && payload.use_count()==2;
-            return payload.use_count()==1;
-        }
-
-void WindowLayer::Pool::record(const Payload *payload) {
-            for(auto &slot:slots_) if(slot.payload.get()==payload) {slot.recorded=true;return;}
-        }
-
-void WindowLayer::Pool::submitted(At1VkSubmissionIndex fence) {
-            for(auto &slot:slots_) if(slot.recorded) {
-                slot.last_submit=fence;slot.recorded=false;
-            }
-        }
-
-void WindowLayer::Pool::clear() {
-            slots_={};
-        }
 
 } // namespace ps2::renderer::gpu::detail

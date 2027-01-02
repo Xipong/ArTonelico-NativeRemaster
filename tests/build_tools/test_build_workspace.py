@@ -195,6 +195,7 @@ def native_chain(tmp_path, monkeypatch):
         return transform
     (project / 'tools').mkdir()
     for path in (*stage_api.AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
         (project / path).write_text('# test entry point')
     (project / 'tools/native_plan.py').write_text('# test plan')
     (project / 'tools/instrument_one_units.py').write_text('import helper\n')
@@ -281,6 +282,12 @@ def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain,
     monkeypatch.setattr(native_plan, 'plan_for', plan)
     monkeypatch.setattr(native_compilation, 'native_tool_imports', lambda _: nullcontext())
     monkeypatch.setattr(native_compilation, 'importlib', SimpleNamespace(import_module=instrumenters.__getitem__))
+    # This isolated cache producer emits placeholder bytes instead of C++.
+    verified = []
+    def validate_boot(files, path, digest):
+        assert path == elf and digest == sha(elf.read_bytes())
+        verified.append(files['screen.cpp'])
+    monkeypatch.setattr(native_compilation, 'validate_boot', validate_boot)
 
     def compile_once():
         events.clear()
@@ -299,6 +306,7 @@ def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain,
     consumer.write_bytes(b'new consumer')
     warm = compile_once()
     assert not events and warm.files == first.files
+    assert verified == [first.files['screen.cpp'], warm.files['screen.cpp']]
     assert warm.stages['controller']['module_sources']['native/one.hpp'] == sha(consumer.read_bytes())
     assert warm.stages['screen']['module_sources'] == {'native/one.hpp': sha(consumer.read_bytes())}
     screen_source.write_text('# revised screen transform')

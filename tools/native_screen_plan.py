@@ -67,7 +67,7 @@ def surface_geometry(plan, image):
 
 
 def cadence(plan, image):
-    world_map_timing(plan)
+    world_map_checkpoint(plan)
     header, owner = 'at1_game_cadence.hpp', 'ps2::at1_game_cadence::'
     for first, last, method, entries in (
             (0x10681c, 0x10682c, 'quota', (0x10681c,)),
@@ -93,11 +93,10 @@ def cadence(plan, image):
                  'cpu', result='jump:00183DCC', budget=2)
 
 
-def world_map_timing(plan):
-    header, owner = 'at1_world_map_timing.hpp', 'ps2::world_map_timing::'
-    # Keep the retail call and saved/restored period. Replace only the
-    # world map setup delay slot, not the general quota setter.
-    plan.instruction(0x2CEF04, 0x24050002, header, owner + 'picture_period', result='word:5')
+def world_map_checkpoint(plan):
+    # Leave map entry and its two-field quota entirely to retail. Only
+    # checkpoints already inside the old one-field loop need scaled steps.
+    header, owner = 'at1_world_map_timing.hpp', 'ps2::world_map_timing::checkpoint::'
     plan.instruction(0x2CFF2C, 0x240F0014, header, owner + 'camera_steps', result='word:15')
     plan.load(0x2CEFC0, 0x8CAD7B10, header, owner + 'gradient_steps', 'loaded')
     for pc, word in ((0x2D0570, 0x1000000D), (0x2D0598, 0x10000003)):
@@ -239,6 +238,10 @@ def callback_lines(plan, image):
 
 
 def screen_records(plan, image):
+    # Keep both retail backedges as the scalar and scheduler boundaries.
+    header, owner = 'at1_primitive_source.hpp', 'ps2::at1_primitive_source::'
+    plan.before(0x12ec3c, 0x01e47821, header, owner + 'link_empty_buckets', 'cpu')
+    plan.before(0x12ed70, 0x520002eb, header, owner + 'visit_empty_buckets', 'cpu')
     header, owner = 'at1_screen_record_source.hpp', 'ps2::screen_record_source::'
     for pc in (0x1104e8, 0x111b00, 0x123068, 0x123408):
         plan.before(pc, instruction(image, pc), header, owner + 'authenticate')

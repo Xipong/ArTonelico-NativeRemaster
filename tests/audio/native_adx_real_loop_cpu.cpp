@@ -6,7 +6,7 @@ namespace ps2 {
 bool preempt(Cpu&){throw std::runtime_error("unexpected preemption");}
 }
 #include "native_adx_real_aot.inc"
-#include "native_lossless_music.hpp"
+#include "ps2/native_lossless_music.hpp"
 int main(int argc,char**argv)try {
  using namespace ps2;using namespace ps2::iop::native_music;
  auto check=[](bool ok,const char*why){if(!ok)throw std::runtime_error(why);};

@@ -3,6 +3,7 @@
 #include "../native_ui_text_test.cpp"
 #undef main
 #include "at1_help_layout.hpp"
+#include "at1_font_raster.hpp"
 #include <functional>
 
 // Controlled raster boundary only: production configure still prewarms every
@@ -16,6 +17,14 @@ bool rasterize(char32_t scalar,const NativeFontConfig &,Tile &out,
     if(metrics)*metrics={scalar==U' '?5:int(controlled_advance),scalar==U' '?0:int(controlled_advance)};
     return true;
 }
+#ifdef _WIN32
+bool prepare_label(const NativeFontConfig &,std::string &,LabelFont) {
+    throw std::runtime_error("unexpected label font preparation in Help layout");
+}
+bool rasterize_label(char32_t,LabelTile &,std::string &,NativeGlyphMetrics &,LabelFont) {
+    throw std::runtime_error("unexpected label raster in Help layout");
+}
+#endif
 }
 
 namespace {
@@ -74,18 +83,19 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==687,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==816,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
         unsigned complete=0;
         // Render the Type-15 guest through both real row passes. The neighbouring
         // Type-20 count and first star are separate widgets, never part of text.
-        const auto label=[&](unsigned w,unsigned limit,bool list,bool front) {
+        const auto label=[&](unsigned w,unsigned limit,bool list,bool front,unsigned painter=0x31dce0) {
             const auto source=ld32(w+24);
             const auto &t=ui::state.targets.at(ui::find_source(source));
             const auto peer=ld32(w+48+16);
             const unsigned stock_cell=(ld32(w+20)?ld32(w+20):18)*16;
+            unsigned rendered_cell=0;
             for(bool jp:{false,true}) {
                 auto cached=t;
                 if(jp){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
@@ -94,43 +104,175 @@ int main(int argc,char **argv) {try {
                 Cpu c;baseline(c);const auto sp=c.r[29].w[0];
                 const auto caller=list?0x116480u:0x1163f4u;
                 st64(sp+2216,caller);st64(sp+2232,detail);
-                st64(sp+2256,list?0:0x31dce0);
+                const bool direct=painter==0x31dce0 || painter==0x31d164;
+                st64(sp+2256,list?0:direct?painter:0x11907c);
+                const bool card=painter==0x2f10ac;
+                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac || painter==0x2c6368 || card?0x11e4e8:painter);
+                if(painter==0x2cbb08)st64(sp+2224,detail);
+                if(painter==0x2c6368){st64(sp+2224,detail);st64(sp+2440,0x2c4988);}
+                st64(sp+2288,detail);
+                st64(sp+2304,0x11e430);st64(sp+2336,painter);
                 st64(sp+2280,list?(front?0x1426b8:0x142658):0);
-                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?0x31ae04:0);
+                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?(painter==0x2c6dd4 || painter==0x31bff0?painter:0x31ae04):0);
                 c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
                 const auto before=ui::stats.draws;
-                c.r[31].d[0]=caller;c.pc=0x117164;
+                const bool centered=ld32(w+12)==16;
+                c.r[31].d[0]=caller;c.pc=centered?0x11724c:0x117164;
                 for(unsigned i=0;i<10000 && c.pc!=caller;++i) {
                     c.pc&=~kUnwind;ps2::dispatch(c,0,0);
                 }
                 const auto o=help_entry.r[5].w[0];
-                check(c.pc==caller && o==sp+464 && ld32(o)==source && ld32(w+24)==source &&
+                check(c.pc==caller && o==sp+(centered?656:464) && ld32(o)==source && ld32(w+24)==source &&
                       ld32(w+48+16)==peer && ui::state.scopes.empty() &&
-                      ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
+                      ld32(o+8)==x+ld16(w+4)*16u && ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
                       ld8(o+30)==100 && ui::stats.draws==before+unsigned(!jp),"item label ownership or restore");
-                unsigned glyphs=0;
+                const bool ingredient=w>=0x422010 && w<=0x422250;
+                const bool level=source==0x9b5a38 && !list;
+                const unsigned pitch=list?24:ingredient?22:painter==0x319f04?20:level?32:card?22:stock_cell/16;
+                const unsigned centre=y+ld16(w+6)*16+stock_cell/2;
+                unsigned glyphs=0,top=~0u,bottom=0;
                 for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
                     const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
                     const auto cell=(b&65535)-(a&65535),pos=cached.ordinary.at(glyphs++);
+                    if(!jp) {
+                        if(!rendered_cell)rendered_cell=cell;
+                        check(cell==rendered_cell,"mixed glyph sizes in a single caption");
+                        if(painter==0x31bff0 && source==0x9b9de0)
+                            check(cell==16*16 && (a>>16)==y+ld16(w+6)*16+16,"song list role size or centering");
+                    }
                     const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
                     const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
-                    check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
+                    const auto height=(b>>16)-(a>>16);
+                    check(cell==height,"distorted title, list row or counter caption");
+                    top=std::min(top,a>>16);bottom=std::max(bottom,b>>16);
+                    const bool fixed_face=!jp && (list || centered || painter==0x319f04 || ingredient || level);
+                    if(fixed_face) {
+                        check(cell>=10*16 && cell<=16*16 && ((a>>16)==top || (a>>16)==top+height),
+                              "caption style or line spacing drift");
+                        if(glyphs==1 && list)check((a&65535)==x+ld16(w+4)*16,"list indent drift");
+                    }
+                    if(!jp && !centered && (painter==0x2c6dd4 || painter==0x2c65ac)) {
+                        const unsigned left=w==0x436b90?178:ld16(w+4);
+                        check((a&65535)>=x+left*16 && (!ink || (b&65535)<=x+limit*16) &&
+                              (list?cell>=12*16:height==16*16),
+                              "collection title or naming field escaped its column");
+                    } else if(!fixed_face)check(cell==height && cell<=stock_cell && cell>=9*16,"item label square cell");
                     if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
-                    if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>y+ld16(w+6)*16u+stock_cell))
+                    if(!jp && centered && ink) {
+                        const unsigned left=2*ld16(w+4)-limit;
+                        if((a&65535)<x+left*16 || (b&65535)>x+limit*16)
+                            throw std::runtime_error("heading escaped its plate: source="+std::to_string(source)+
+                                " glyph="+std::to_string(glyphs)+" left16="+std::to_string((a&65535)-x)+
+                                " right16="+std::to_string((b&65535)-x)+" expected="+std::to_string(limit*16));
+                    }
+                    if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>centre+pitch*8 || (a>>16)<centre-pitch*8))
                         throw std::runtime_error("item label overlaps neighbour source="+std::to_string(source));
+                }
+                if(!jp && glyphs) {
+                    check(top+bottom<=2*centre && top+bottom+1>=2*centre,"caption block off centre");
+                    if(source==0x9c3a50 && list)check(bottom-top==2*rendered_cell,"long recipe must wrap");
                 }
                 check(glyphs==cached.ordinary.size(),"item label glyph loss");
                 ++complete;
             }
+            return rendered_cell;
         };
+        // The last visible row on the second singer used to paint right
+        // through the current / maximum counters. Rebind every row and pass.
+        st32(detail,0x41c880);st32(detail+12,10);st32(detail+16,6);st32(detail+20,7);
+        for(unsigned row=0;row<10;++row) {
+            const auto w=0x41ca00+row*7*48;
+            for(unsigned source:{0x9bb4d8u,0x9bb650u,0x9b9de0u,0x9bc3f0u}) {
+                st32(w+24,source);
+                for(bool front:{false,true})label(w,197,true,front,0x31bff0);
+            }
+        }
+        // The scrolling list rebinds each slot to different sources; the number
+        // ends at x=45, the divider at x=249, the scroll arrows start at x=257.
+        st32(detail,0x41fd00);st32(detail+12,10);st32(detail+16,6);st32(detail+20,4);
+        for(unsigned i=0;i<108;++i) {
+            const auto w=0x41fe20+(i%10)*192;
+            st32(w+24,ld32(0x6eab24+16*i));st32(w+48+16,i+1);
+            for(bool front:{false,true})label(w,249,true,front,0x2c6dd4);
+            // The preview reuses the list source on the 165px artwork.
+            st32(0x436530+24,ld32(w+24));
+            label(0x436530,161,false,false,0x2f10ac);
+        }
+        st32(detail,0x436a70);st32(detail+96,1);
+        for(unsigned source:{0x9c3e58u,0x9c3a50u,0x9c3a60u}) {
+            st32(0x436b30+24,source);
+            label(0x436b30,254,false,false,0x2c65ac);
+        }
+        for(unsigned i=0;i<8;++i) {
+            st32(0x436b90+24,ld32(0x6f2028+4*i));
+            label(0x436b60,174,false,false,0x2c65ac);
+            label(0x436b90,250,false,false,0x2c65ac);
+        }
+        // The flat selected slot (11:47, area 20) shares its descriptors
+        // with the projected carousel, but uses an independent text painter.
+        for(unsigned w:{0x42b190u,0x42b760u}) {
+            st32(w+24,ld32(0x844418+20*4));st32(w+96+16,11);
+            label(w,ld16(w+48+4)-12,false,false,0x30d5e8);
+            label(w+48,ld16(w+96+4)-24-12,false,false,0x30d5e8);
+        }
+        constexpr unsigned equipment=0x436e90;
+        st32(equipment+2*48+24,ld32(0x711d90+3*112));
+        label(equipment+2*48,310,false,false,0x319f04);
+        // Both song painters use level rows with a separate right-aligned GD amount.
+        for(unsigned list:{0x42e670u,0x42f420u,0x4301d0u,0x41be30u}) {
+            const bool battle=list==0x41be30;
+            if(!battle) {
+                st32(detail,list);
+                const auto w=list+8*48;
+                for(unsigned source:{0x9bb650u,0x9b9de0u}) {
+                    st32(w+24,source);
+                    check(label(w,269,false,false,0x2cbb08)==16*16,"song heading size");
+                }
+            }
+            for(unsigned row=0;row<4;++row) {
+                const auto w=list+(battle?16+row*8:46+row*7)*48;
+                constexpr int costs[]={-3,12,3,-12};
+                constexpr unsigned widths[]={24,24,12,36};
+                st32(w+24,0x9b5a38);st32(w+48+16,static_cast<unsigned>(costs[row]));
+                label(w,ld16(w+48+4)-widths[row]-4,false,false,battle?0x31d164:0x2cbb08);
+            }
+        }
+        // Mode 4 synthesis has five widgets per row and a right-aligned
+        // quantity. The unknown title has extra punctuation on both sides.
+        st32(detail,0x41f070);st32(detail+12,10);st32(detail+16,6);st32(detail+20,5);
+        for(unsigned row=0;row<10;++row) {
+            const auto w=0x41f190+row*240;
+            st32(w+24,0x9c3780);
+            check(label(w,210,true,true)==16*16,"ordinary synthesis name not at the shared size");
+            unsigned long_cell=0;
+            for(unsigned count:{0u,3u,42u,127u}) {
+                st32(w+24,count?0x9c3a50:0x9c3a60);st32(w+48+16,count);
+                const auto cell=label(w,250-12*(count<10?1:count<100?2:3)-4,true,row==0);
+                if(count==3)long_cell=cell;
+                if(count)check(cell==long_cell,"synthesis name changed size with quantity");
+            }
+        }
+        st32(detail,0x421920);st32(detail+112,0x421920);st32(detail+96,1);
+        for(unsigned source:{0x9c3e58u,0x9c3a50u,0x9c3a60u}) {
+            st32(0x421b00+24,source);
+            label(0x421b00,269,false,false,0x2c6368);
+        }
+        label(0x421bf0,230,false,false,0x2c6368);
+        for(unsigned w=0x422010;w<=0x422250;w+=192) {
+            st32(w+24,0x9c3a50);
+            label(w,220,false,false,0x2c6368);
+        }
         constexpr unsigned table=0x41e110;
         st32(detail,table);st32(detail+12,6);st32(detail+16,6);st32(detail+20,4);
         for(unsigned i=0;i<340;++i) {
             const auto w=table+(6+(i%6)*4)*48;
             st32(w+24,ld32(0x7056c8+i*68));
+            unsigned size=0;
             for(unsigned count:{3u,99u,127u}) {
                 st32(w+48+16,count);
-                label(w,224-12*(count<10?1:count<100?2:3)-4,true,count==3);
+                const auto cell=label(w,224-12*(count<10?1:count<100?2:3)-4,true,count==3);
+                if(count==3)size=cell;
+                check(cell==size,"crystal size changed with quantity");
             }
         }
         for(unsigned w:{0x41db10u,0x41ded0u,0x428010u,0x4282e0u,0x421c80u})
@@ -174,6 +316,7 @@ int main(int argc,char **argv) {try {
                         if(!jp) {
                             const auto cell=(b&65535)-(a&65535);
                             check(cell==(b>>16)-(a>>16),"detail glyph lost aspect");
+                            check(cell==14*16 || cell==12*16,"unrecognised crystal body size");
                             const auto m=ui::glyph_metric(cached.target[offset]*256u+cached.target[offset+1]);
                             const auto ink=m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
                             if(ink && ((a&65535)+ink>x+141*16 || (b>>16)>y+(ld16(widget+6)+67)*16))
@@ -296,7 +439,7 @@ int main(int argc,char **argv) {try {
     }
     if(descriptions) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==3,"description fixture package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==6,"description fixture package");
         constexpr unsigned items=0x1900000, detail=items+25484, items_widgets=0x421920;
         constexpr unsigned item_body=0x421ec0, skill_body=0x436110;
         st32(0xc265dc,128);
@@ -351,7 +494,8 @@ int main(int argc,char **argv) {try {
             return std::pair{rect,rows.size()};
         };
         Cpu c{};
-        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u}}) {
+        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u},
+                std::pair{38u,0x9c2578u},std::pair{118u,0x9c41c8u},std::pair{214u,0x9c1650u}}) {
             baseline(c);st16(detail+100,id);c.r[21].w[0]=detail;c.r[16].w[0]=items_widgets;
             call_native(c,0x2c5d60); // real item class/table resolver and descriptor store
             check(ld32(item_body+24)==source && ld32(item_body+16)==0x040d,"retail Items descriptor producer drift");
@@ -384,7 +528,7 @@ int main(int argc,char **argv) {try {
         check(ld32(skill_body+24)==skill.source,"retail Skill descriptor producer drift");
         render(c,skill,skill_body,false,false);
         check(ui::skill_card_draw(help_entry,help_entry.r[5].w[0]),"real Skill constructor did not match card aperture");
-        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=2 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
+        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=5 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
         return 0;
     }
     check(ui::state.targets.size()==201,"complete source-bound Help package");
@@ -446,14 +590,16 @@ int main(int argc,char **argv) {try {
         } else call_native(c,pc);
         check(c.r[29].w[0]==sp+2224,"actual widget return/stack");
     };
-    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false,bool fallback=false) {
+    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false,bool fallback=false,bool raw=false) {
         ui::Target cache=t;
         if(!russian) {cache.target=t.original;cache.ordinary.clear();ui::parse(cache,true);}
         prepare_cache(cache);text_packets.clear();icon_packets.clear();
-        ui::state.mode=russian||fallback?at1_text::Mode::present:at1_text::Mode::observe_only;
+        ui::state.mode=(russian&&!raw)||fallback?at1_text::Mode::present:at1_text::Mode::observe_only;
         const auto before=ui::stats.draws, measured=ui::stats.measurements;
+        if(raw)st32(w+24,t.pointer);
         render(c,w,0x117164,help);
-        check(ui::stats.draws==before+unsigned(russian),"Help draw unexpectedly fell back to Japanese");
+        if(raw){check(ld32(w+24)==t.pointer,"raw Help pointer changed");st32(w+24,t.source);}
+        check(ui::stats.draws==before+unsigned(russian&&!raw),"Help draw unexpectedly fell back to Japanese");
         const bool derived=ui::state.proportional && t.help_page<ui::state.help_pages.size();
         check((ui::stats.measurements!=measured)==(help && russian && w==illustrated+480 && !derived),"scoped Help measure called for wrong owner or language");
         check(ui::state.scopes.empty() && ld32(w+24)==t.source,"Help draw scope/source restoration");
@@ -518,7 +664,7 @@ int main(int argc,char **argv) {try {
     check(plain_layouts==90,"ordinary+CR plain Help cold-plan census");
     check(illustrated_layouts>0,"ordinary+CR illustrated Help cold-plan census");
     ui::state.proportional=false; // retain the existing fixed-advance illustrated census
-    Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0;
+    Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0,stock_refusals=0;
     for(auto [table,topics] : {std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
         for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
             const auto record=table+80*topic+8+8*page,src=ld32(record);
@@ -543,7 +689,16 @@ int main(int argc,char **argv) {try {
             const auto &t=ui::state.targets[found];
             const auto jp=draw(c,t,false,w);
             check(jp==draw(c,t,false,w,true),"Japanese Help geometry changed");
-            const auto [ru,rows]=draw(c,t,true,w);
+            // A long translation can exceed the generic 16-bit width guard.
+            // Verify its real unscoped JP fallback, then measure stock overlap
+            // by giving the original painter the raw translated string directly.
+            const auto object=help_entry.r[5].w[0];
+            const bool raw=!ui::admission(t,object);
+            if(raw) {
+                ++stock_refusals;
+                check(jp==draw(c,t,false,w,false,true),"unscoped long page changed JP fallback");
+            }
+            const auto [ru,rows]=draw(c,t,true,w,false,false,raw);
             oversize+=ru.y1>art_rect.y0;
             const auto [fit,fit_rows]=draw(c,t,true,w,true);
             compacted+=fit!=ru || fit_rows!=rows;
@@ -569,7 +724,9 @@ int main(int argc,char **argv) {try {
     std::cout<<"stock_overlap="<<oversize<<'/'<<tested<<" fitted_overlap=0/"<<tested<<" rearranged="<<compacted
              <<" authored_inline_icons="<<inline_icons<<" (CPU packet rectangles, fixed advance)\n";
     // Current RU package on the unmodified stock path, before Help fitting.
-    check(tested==108 && oversize==96 && compacted>=oversize && inline_icons==5,"Help geometry census");
+    // At 13 columns only six stock lines fit above the art. 99 current
+    // translations cross that boundary; one also exceeds 65535 width units.
+    check(tested==108 && oversize==99 && stock_refusals==1 && compacted>=oversize && inline_icons==5,"Help geometry census");
     ui::state.proportional=true;
     // Every ordinary+CR illustrated page now takes the same measured word
     // path. Verify actual packet boundaries and full glyph order, not just

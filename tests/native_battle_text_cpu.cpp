@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     const auto installed = load(argv[1]);
     for (const auto &caption : installed.commands) assert(!caption.empty());
     for (const auto &caption : installed.names) assert(!caption.empty());
-    assert(installed.headings[0] == U"Рейватель" && installed.headings[1] == U"Команды");
+    assert(installed.headings[0] == U"Рейватейль" && installed.headings[1] == U"Команды");
     assert(installed.stats[0] == U"HP" && installed.stats[1] == U"MP");
     assert((caption_groups(&installed)==CaptionGroups{true,true,true,true}));
     assert((caption_groups(nullptr)==CaptionGroups{}));

@@ -87,7 +87,8 @@ TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                        'localization/ru-opening/typeface/OFL.txt')
 TEXTURE_LABEL_DEPENDENCIES = (
-    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py',
+    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py', 'tools/program_image.py',
+    _NATIVE_SOURCES.PROGRAM_BANK_TOOL, _NATIVE_SOURCES.MEDIA_TOOL, _NATIVE_SOURCES.DISPATCH_TOOL,
     'tools/asset_filesystem.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/native_sources.py', 'config/native-resource-profile.json',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
@@ -103,10 +104,12 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+EMBEDDED_GAME_DATA = {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']}
 EMBEDDED_ENTRY_SOURCES = (
-    'native/port_launcher.cpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
-    'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-    'upstream/runtime/core/runtime/include/ps2/scripted_input.hpp',
+    'upstream/runtime/core/runtime/include/ps2/atomic_file.hpp',
+    'native/port_launcher.cpp', 'native/at1_program_image.hpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
+    'native/at1_resource_selection.hpp', 'upstream/runtime/core/runtime/include/ps2/utf8.hpp', 'upstream/runtime/core/runtime/include/ps2/named_text.hpp',
+    'upstream/runtime/core/runtime/include/ps2/scripted_input.hpp', _NATIVE_SOURCES.PROGRAM_BANK_READER,
     'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
     'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
 )
@@ -582,8 +585,6 @@ def main() -> int:
     sdk = args.sdk_root.resolve(strict=True)
     compiler = sdk / tools.CXX
     compiler_dir = compiler.parent
-    ar = compiler_dir / 'llvm-ar.exe'
-    ranlib = compiler_dir / 'llvm-ranlib.exe'
     cmake = sdk / tools.CMAKE
     ninja = sdk / tools.NINJA
     deps = sdk / tools.DEPS
@@ -593,10 +594,10 @@ def main() -> int:
     for path in (compiler, cmake, ninja, *runtime_dlls):
         if not path.is_file():
             parser.error('missing shared dependency: ' + str(path))
-    if optimization.lto == 'thin':
-        for path in (ar, ranlib):
-            if not path.is_file():
-                parser.error('ThinLTO requires the matching LLVM archive tool: ' + str(path))
+    try:
+        archive_options = optimization.windows_archive_options(compiler, winpath)
+    except FileNotFoundError as error:
+        parser.error(str(error))
     out = Path(os.environ['AGENT_OUT_DIR'])
     build = Path(os.environ['AGENT_OBJ_DIR']) / 'w'
     build.mkdir(parents=True)
@@ -621,7 +622,7 @@ def main() -> int:
     receipt['entrypoint'] = EMBEDDED_PLAYER_ENTRY
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
     receipt['font_assets'] = font_tools.admit(project)
-    receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
+    receipt['entrypoint_game_data'] = EMBEDDED_GAME_DATA
     if 'host/at1_cursor.hpp' in source['source_files']:
         if 'cmake/embed-cursors.cmake' not in source['source_files']:
             raise ValueError('native cursor source requires the embedded cursor producer')
@@ -748,8 +749,6 @@ def main() -> int:
                                'sources': vulkan.source_binding(project)}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None
-        if optimization.generate is not None:
-            optimization.generate.mkdir(parents=True, exist_ok=True)
         planning_started = time.monotonic()
         # Keep Ninja-generated object/depfile paths short on the UNC-backed
         # native Windows build route, including temporary output names.
@@ -763,8 +762,7 @@ def main() -> int:
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DAT1_PLAYER_ASSETS=' + winpath(project / 'assets'))
         configure.extend(optimization.cmake_options(profile_snapshot, winpath))
-        if optimization.lto == 'thin':
-            configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
+        configure.extend(archive_options)
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         receipt['mapped_configure'] = configure
         plan = Path(os.environ['AGENT_OBJ_DIR']) / 'plan'

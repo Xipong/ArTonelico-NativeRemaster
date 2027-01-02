@@ -178,6 +178,24 @@ int main() {
     // the click. Native-canvas coordinates include the source letterbox.
     surface.can_hover=true;
     bridge.publish(surface);
+    // Hover updates the row under the cursor without taking the button legends
+    // away from a controller. An accepted click does switch the legends.
+    unsigned pointer_activity=0;
+    const at1_host_input::InputDispatcher::Sinks sinks{
+        [&](const PointerDispatch &p){return bridge.submit(p,21);},{},{},
+        [&](auto source,unsigned port){
+            check(source==at1_host_input::Source::pointer && port==0);
+            ++pointer_activity;
+        }};
+    bridge.hover_window(21,80,200,scene,32);
+    actions.dispatch(sinks);
+    check(bridge.take(21,78,command) && command.action==PointerAction::hover);
+    check(pointer_activity==0);
+    bridge.click_window(21,80,200,scene,32,false);
+    actions.dispatch(sinks);
+    check(bridge.take(21,78,command) && command.action==PointerAction::activate);
+    check(pointer_activity==1);
+
     bridge.hover_window(21,80,200,scene,32);
     bridge.click_window(21,40,100,scene,32,false);
     bridge.hover_window(21,50,300,scene,32);

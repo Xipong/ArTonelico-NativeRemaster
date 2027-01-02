@@ -481,6 +481,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
                       Path(__file__), helper, project/'tests/native_hd_fixture.hpp',
                       shared_gpu/'native_image_binding.hpp', shared_gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp',
                       shared_gpu/'replacement_stream.hpp', shared_gpu/'replacement_digest.hpp',
+                      shared_gpu/'replacement_intake.hpp', shared_gpu/'replacement_residency.hpp',
                       shared_gpu/'replacement_name.hpp', shared_gpu/'replacement_worker.hpp')},
                   assets=assets, rows=records)
     output.mkdir()

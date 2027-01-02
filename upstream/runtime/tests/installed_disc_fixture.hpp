@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_sha256.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 
@@ -29,15 +30,21 @@ inline void open(std::span<const std::uint8_t> resource = {},
     std::string rows;
     std::uint64_t offset = 0;
     unsigned gap = 0;
-    const auto append = [&](const std::string &name, std::span<const std::uint8_t> bytes) {
+    const auto write = [&](const std::string &name, std::span<const std::uint8_t> bytes) {
         const auto path = storage.root / name;
         fs::create_directories(path.parent_path());
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
         if (!file) throw std::runtime_error("cannot write installed fixture");
+    };
+    const auto declare = [&](const std::string &name, std::span<const std::uint8_t> bytes) {
         rows += std::to_string(offset) + '\t' + std::to_string(bytes.size()) + '\t' +
-                std::string(64, '0') + '\t' + name + '\n';
+                at1::identity::hex(at1::identity::sha256(bytes)) + '\t' + name + '\n';
         offset += bytes.size();
+    };
+    const auto append = [&](const std::string &name, std::span<const std::uint8_t> bytes) {
+        write(name, bytes);
+        declare(name, bytes);
     };
     const auto align = [&] {
         if (const auto n = (ps2::disc::kSector - offset % ps2::disc::kSector) % ps2::disc::kSector; n) {
@@ -47,10 +54,15 @@ inline void open(std::span<const std::uint8_t> resource = {},
     };
     append("system/SYSTEM.CNF", {reinterpret_cast<const std::uint8_t *>(cnf.data()), cnf.size()});
     align();
-    std::vector<std::uint8_t> elf(64);
+    constexpr std::uint8_t size = 64;
+    std::vector<std::uint8_t> elf(size);
     const std::uint8_t magic[]{0x7f, 'E', 'L', 'F', 1, 1, 1};
     std::copy(std::begin(magic), std::end(magic), elf.begin());
-    append("boot.elf", elf);
+    // A tiny program has no database extents: magic, LE size, zero count, payload.
+    std::vector<std::uint8_t> memory{'A','T','1','M','E','M','0','1', size,0,0,0, 0,0,0,0};
+    memory.insert(memory.end(), elf.begin(), elf.end());
+    write("system/memory.at1data", memory);
+    declare("boot.elf", elf);
     align();
     const std::vector<std::uint8_t> default_resource(ps2::disc::kSector);
     append("system/MODULES/FIXTURE.IRX", resource.empty() ? std::span(default_resource) : resource);

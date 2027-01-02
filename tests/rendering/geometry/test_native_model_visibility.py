@@ -79,6 +79,20 @@ def model_timing(label, seconds):
     print(f'AT1_FIXTURE_TIMING {label} {seconds:.3f}s', flush=True)
 
 
+def test_attachment_uses_decoded_restore_boundary():
+    product = compilation('authored_effect')
+    plan = product.stages['authored_effect']['native_plan']
+    # A local edge into the original LD run must not add a dispatch slot or
+    # revive the retired joint-row continuation at 1546C0.
+    assert plan['ranges']['001546B4'] == {'end': '001546CC', 'retired': 'trap'}
+    assert plan['hooks']['001546B4']['result'] == 'jump:001546CC'
+    assert plan['hooks']['001546E8']['callee'] == 'ps2::hip_pose::charge_attachment_export'
+    unit = 'unit_0015.cpp'
+    entries = rb'case (\d+)u: goto L_(00154[3456][0-9A-F]{2});'
+    original = re.findall(entries, product.original[unit])
+    assert original and re.findall(entries, product.files[unit]) == original
+
+
 @pytest.fixture(scope='module')
 def original_model_fixture(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('model-visibility')
@@ -86,16 +100,16 @@ def original_model_fixture(tmp_path_factory):
     generated, elf, _ = visibility_inputs()
     from ui_source_oracle import wide_features
     digests = {
-        '000B': 'b6c23368c56f38da1cb84d37ff4d67877edf98459dc3f5b5b7e473c1d6b4ca63',
-        '0013': 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
-        '0014': '230c92205fd601492237fc3f7bc33ed5dace0d9edc6be13f8240c5601606d2c2',
-        '0015': '4bf036b4854648f519af7c7f4dc17c58a3ec9d557f8b035e7d1190b3c45c43fc',
-        '0073': 'dde92e0b8589d2e3310715bb9aa8a27147c9584a34405314fbf3745bb82f61b8',
-        '0088': 'dc8e6623355f1dc9d2aef9d8c21dad2056f871d9091465c293416e249bda2c15',
-        '008D': '6c1863adeb356ee01f560f1993ef8bf1820401632d681312482bfcc8c8729ccf',
-        '008E': '81e984faa9eac86f048972f8658af417b5ea5cc0a2211b50c0afc5037f5681cf',
-        '008F': '66949b3070f70fe2a51d3e153eb876fed487a55cf537596688a10027421aab10',
-        '0090': 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9',
+        '000B': 'ddd7f1fef7c54f4657cd7d7d56df9d9ff3142b1f4f408ce4c3d937e7a1e0edf6',
+        '0013': 'acf31c86f16585cfd60b2ed25d1c09ea064799a6dd3e070b1da242e5ce1f10e3',
+        '0014': '9e1b766da499e055a6512ac805713ddb2ee4f7ff297f339a135caec550478d1e',
+        '0015': '936d51f887d73692be35455803eaeb91a75a3607e6471a285ba32b92b37a58a4',
+        '0073': '2ecd4ca03854848efe166ab80e2be06d0369930a8810949a50bb1875e2503556',
+        '0088': 'aa38eb94a201051dec492159906bfc11e7014a80c064a22e740392b6d103573a',
+        '008D': '4cf0e44a88872572580aad54d7ecc1d5b09dd08f1955555d7baaedb08ef7c90b',
+        '008E': '3dd366b5f9ebaaf936eef3859330526b5f172b1429b6645d6030096ffdd99756',
+        '008F': '8631c7f1b655c0dbbc5b63d1899d6e6950085a7512a3343d6a593115e6af9b97',
+        '0090': 'e16f360d3b543a198621b43c94260e583550931039251e07b4da9930d2a2e206',
     }
     raw = {}
     for unit, digest in digests.items():
@@ -162,7 +176,8 @@ def original_model_fixture(tmp_path_factory):
     # The source fit routine jumps to its first contributing model outside
     # the reduction's contiguous range. Both paths end at the same camera math.
     parts['original_field_camera_bounds'] += span(0x153e34, 0x153e64)
-    generated_attachment = graph_unit('unit_0015.cpp', raw['unit_0015.cpp'])
+    authored = compilation('authored_effect', raw=generated, elf=elf)
+    generated_attachment = authored.files['unit_0015.cpp'].decode('ascii')
     start = generated_attachment.index('L_001543A8:\n')
     end = generated_attachment.index('L_001546F0:\n', start)
     parts['native_attachment'] = generated_attachment[start:end]
@@ -172,7 +187,7 @@ def original_model_fixture(tmp_path_factory):
         'original_dynamic_blend': blend,
         'native_dynamic_blend': blend,
         'original_animation': (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0),
-        'native_attachment': (0x1543a8, 0x154468, 0x1546b4),
+        'native_attachment': (0x1543a8, 0x154468, 0x154474, 0x154480, 0x15454c, 0x1546b4, 0x1546c0),
         'native_joint_face': (0x14f924, 0x14f99c),
         'native_joint_advance': (0x14fbf8, 0x14fc78),
         'original_model_camera': camera,

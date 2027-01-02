@@ -322,6 +322,19 @@ void dma_capture_visibility() {
     constexpr unsigned dst=0x4800, tag=0x5000;
     auto pixels=std::make_shared<DmaPixels>();
     publish_device_ram(dst,64,pixels);
+    // A transfer ending at the pending capture can still group both qwords,
+    // including across the scratchpad wrap, without waiting for its pixels.
+    assert(ram_policy::group_ram_writes(dst-32,32));
+    assert(!ram_policy::group_ram_writes(dst-32,48));
+    std::fill_n(g_spr+kScratchpadSize-16,16,0x11);
+    std::fill_n(g_spr,16,0x22);
+    dmac::write(from_spr+0x10,dst-32);
+    dmac::write(from_spr+0x20,2);
+    dmac::write(from_spr+0x80,kScratchpadSize-16);
+    dmac::write(from_spr,0x100);
+    assert(dmac::read(from_spr+0x80)==16);
+    for(unsigned i=0;i<32;++i)assert(ram_access_range(dst-32+i,1)[0]==(i<16?0x11:0x22));
+    dmac::write(from_spr+0x80,0);
     std::fill_n(g_spr,16,0x33);
     dmac::write(from_spr+0x10,dst+16);
     dmac::write(from_spr+0x20,1);

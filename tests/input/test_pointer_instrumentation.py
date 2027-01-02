@@ -14,7 +14,7 @@ GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED'
 
 
 from native_compilation_fixture import compilation, compile_until, compile_sources
-from aot_stage import load_binding
+from aot_stage import load_binding, replace_once, source_block
 
 
 @pytest.fixture
@@ -40,19 +40,21 @@ def test_refuses_drift_before_creating_output(actual, tmp_path, drift):
         source = first
     else:
         path = source / 'unit_0007.cpp'
-        text = path.read_text()
+        original = path.read_text()
+        selector = source_block(original, 0x11e830, 0x11efbc)
         text = {
             'unit': lambda t: t + '// arbitrary complete-body drift\n',
             'duplicate': lambda t: t + '\nL_0018BDD0:\n',
             'missing': lambda t: t.replace('L_0011E830:', 'L_0011E831:'),
             'first': lambda t: t.replace('c.r[29].w[0] - 16u', 'c.r[29].w[0] - 32u', 1),
-            'operand': lambda t: t.replace(
-                'set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
+            'operand': lambda t: replace_once(t, selector, replace_once(selector,
+                'set32(c.r[15], ld32(0x00ADEA30u));\n'
                 '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;',
-                'set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
-                '    c.r[15].d[0] = c.r[15].d[0] & 16384ull;', 1),
-        }[drift](text)
-        path.write_text(text)
+                'set32(c.r[15], ld32(0x00ADEA30u));\n'
+                '    c.r[15].d[0] = c.r[15].d[0] & 16384ull;')),
+        }[drift](original)
+        assert text != original, f'{drift} did not mutate the translation'
+        path.write_text(text, newline='\n')
     out = tmp_path / 'refused'
     with pytest.raises((ValueError, KeyError)):
         compile_sources(source, elf, through='pointer').write(out)

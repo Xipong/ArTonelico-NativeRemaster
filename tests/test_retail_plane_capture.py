@@ -22,17 +22,24 @@ class RetailRendererArchive(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
             (tree / 'tools').mkdir()
-            for name in ('build_vulkan.py', 'build_workspace.py'):
+            for name in ('build_vulkan.py', 'build_workspace.py', 'native_sources.py'):
                 shutil.copyfile(ROOT / 'tools' / name, tree / 'tools' / name)
+            tool = Path('upstream/runtime/core/tools/tkte_vulkan.py')
+            (tree / tool).parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / tool, tree / tool)
             crate = tree / 'upstream/runtime/core/engine/vulkan'
             crate.mkdir(parents=True)
             lock = crate / 'Cargo.lock'
             lock.write_bytes(b'lock')
+            (crate / 'Cargo.toml').touch()
             cache = tree / 'cache'
             archive = cache / 'cargo/release/libat1_vulkan.a'
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b'production')
             with patch.object(subprocess, 'run') as cargo:
+                manifest = cache / 'crate-source' / crate.relative_to(tree) / 'Cargo.toml'
+                cargo.return_value.stdout = json.dumps({'reason': 'compiler-artifact',
+                    'manifest_path': str(manifest), 'filenames': [str(archive)]}).encode()
                 static, receipt = renderer_archive(tree, None, cache, 2)
                 command = cargo.call_args.args[0]
                 self.assertEqual(command[1:5], ['rustc', '--lib', '--crate-type', 'staticlib'])

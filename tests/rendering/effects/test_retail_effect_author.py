@@ -56,7 +56,7 @@ def test_retail_effect_author(tmp_path):
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n'),
     ]))
     binary = author_program(
-        'retail_effect_author_cpu.cpp', ENGINE / 'effect_wave.cpp',
+        'retail_effect_author_cpu.cpp', ENGINE.parent / 'core/engine/effect_wave.cpp',
         includes=(RUNTIME, tmp_path, 'native', ENGINE / 'include'),
         flags=('-ffp-contract=off',), timeout=None,
     ).build(tmp_path / 'retail_effect_author_cpu')

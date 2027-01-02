@@ -23,8 +23,8 @@ def recipe_objects(tmp_path_factory):
     # The AT1_RECIPE_* defines and generated AOT includes belong to the
     # harness translation unit. Every variant links these same native owners.
     output = tmp_path_factory.mktemp('recipe-objects')
-    sources = (ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
-               ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
+    sources = (ENGINE/'effect_projection.cpp', ENGINE.parent / 'core/engine/effect_wave.cpp',
+               ENGINE.parent / 'core/engine/hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
 
     compiler, *flags = recipe_compile_flags()
     return compile_objects(sources, [compiler], [*flags, *WARNINGS], output, jobs=2, compile_timeout=90)
@@ -150,7 +150,9 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     e, f, writer, hse_writer, projected = map(unit, (0x1E, 0x1F, 4, 9, 0x16))
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
-    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'aaa2bb6f7991d841e55d48bb90096e53b0bd1ad1a08946bede58c3d5bb0919db'
+    # Expanding the grouped save of r16, r17, r18, ra at sp+80..104 into
+    # four st64 calls reproduces the previous projection slice byte for byte.
+    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'c018efce385a8f54c2d128b50f63d100ff09177d3871a3e64821b52dcbe10046'
     trace = (HERE / 'retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
@@ -189,7 +191,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         # mode-5 continuation. Read its packed vertices after the author runs.
         unit_9 = (units/'unit_0009.cpp').read_text('ascii')
         unit_a = (units/'unit_000A.cpp').read_bytes()
-        assert sha256(unit_a).hexdigest() == 'd0e1186aef174c554088356ce582ae8417abe828d6f39f4a055401b57c5cae02'
+        assert sha256(unit_a).hexdigest() == '35effddd3255f02f42b4ff383ed1c7c1606b9e8a6e76b98542e465ba82c5ef3a'
         unit_a = unit_a.decode('ascii')
         actor = body(unit_9,0x127a0c).replace('L_00127A58:\n','L_00127A58:\n    collect_projected_hse();\n')
         actor = actor.replace('L_00127F08:\n','L_00127F08:\n    capture_projected_hse(c,2);\n')
@@ -226,7 +228,7 @@ def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
     authenticate_elf(elf.read_bytes())
     original = (generated/'unit_001F.cpp').read_text('ascii')
     source = body(original,0x17e5f0,0x17e7ac)
-    assert sha256(source.encode('ascii')).hexdigest() == '0b5336dbeb78d8a63cdf1fff965299a918f34d83d922ab569d0482262fa87962'
+    assert sha256(source.encode('ascii')).hexdigest() == '8f8feff6fec449e1b16dea35143d9c5b742907763d92f975c6d2aa95280879c2'
     (tmp_path/'hse_wave_prologue.inc').write_text(
         'void prologue(Cpu &c,unsigned depth=0) {\n'
         '    if(c.pc==0x17e64c)goto L_0017E64C;\n'

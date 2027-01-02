@@ -10,6 +10,7 @@ def test_atomic_key_file_failures_and_conflicts(tmp_path):
 #include "keymap_file.hpp"
 #include <cassert>
 #include <csignal>
+#include <fstream>
 #include <sys/resource.h>
 int main(int argc,char **argv){
     assert(argc==2);const auto root=std::filesystem::path(argv[1]);
@@ -52,6 +53,7 @@ int main(int argc,char **argv){
 ''')
     exe=tmp_path/'atomic'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),'-I'+str(ROOT/'native'),
+                    '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),str(source),'-o',str(exe)],check=True)
     folder=tmp_path/'data';folder.mkdir()
     subprocess.run([str(exe),str(folder)],check=True,timeout=10)

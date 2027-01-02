@@ -188,11 +188,10 @@ inline bool increment_campaign(const Cpu &c) {
 }
 
 inline void account_campaign_picture(const Cpu &c,const Finish &current) {
-    // Map pictures now close every field, but preserve the duration of a
-    // campaign tick. No extra snapshot state: the VBlank number is saved.
-    const bool map_picture=current.display==world_map_timing::graphics
-        && current.invocation.return_pc==0x13cd58u && world_map_timing::active();
-    if(!map_picture || (clock.edge&1u)==0)increment_campaign(c);
+    // Old one-field map checkpoints preserve sub-tick parity in clock.edge.
+    if((clock.edge&1u) && current.display==world_map_timing::graphics &&
+       current.invocation.return_pc==0x13cd58u && world_map_timing::checkpoint::one_field())return;
+    increment_campaign(c);
 }
 
 inline void campaign(Cpu &c,unsigned pc) {

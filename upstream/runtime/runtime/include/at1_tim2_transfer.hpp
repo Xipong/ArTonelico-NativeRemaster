@@ -2,7 +2,7 @@
 
 #include "at1_image_source.hpp"
 #include "ps2/cpu.hpp"
-#include "ps2/gs_types.hpp"
+#include "ps2/gs_image_transfer.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
 #include <array>
@@ -18,15 +18,6 @@ namespace ps2::at1_tim2_transfer {
 
 inline constexpr unsigned battle_atlas_descriptor=0xadeae0+785*320;
 
-inline unsigned transfer_bits(unsigned format) {
-    switch (format) {
-    case 0x00: return 32; // CT32
-    case 0x01: return 24; // CT24
-    case 0x02: case 0x0a: return 16; // CT16 / CT16S
-    default: return gs::is_eight(format) ? 8u : gs::is_four(format) ? 4u : 0u;
-    }
-}
-
 // A source upload is an image value, not a graphics command. The receiver
 // copies pixels before returning; a guest pointer cannot retain a revision.
 struct Upload {
@@ -34,11 +25,9 @@ struct Upload {
     std::uint32_t width{},height{},format{};
     std::span<const std::uint8_t> pixels;
     bool valid(std::size_t extent) const {
-        const auto bits=transfer_bits(format);
-        const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
-        return source && valid_image_source(source) && width && height && width<=4095 && height<=4095 &&
-            bits &&
-            bytes==extent && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
+        const auto bytes=gs::image_bytes(width,height,format);
+        return source && valid_image_source(source) && bytes && bytes==extent &&
+               (!source.part || gs::color_format(format));
     }
     bool valid() const {return valid(pixels.size());}
 };

@@ -99,7 +99,7 @@ def main():
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
     env = {key: value for key, value in os.environ.items() if not key.startswith(('AT1_', 'PS2_', 'VK_'))}
-    env.update(PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
+    env['PS2_RENDER_PERCENT'] = '100'
     for key in ('VK_LAYER_PATH', 'AT1_VK_VALIDATION'):
         if key in os.environ:
             env[key] = os.environ[key]

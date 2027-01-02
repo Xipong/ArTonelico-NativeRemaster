@@ -5,6 +5,7 @@ import argparse,hashlib,json,struct,sys
 from pathlib import Path,PurePosixPath
 from at1_iso_root import IsoReader,root_files,SECTOR,ISO_BYTES,ELF_SHA256
 import install_stream_audio as stream_audio
+import program_image
 
 def directory(reader,extent):
     off,size,isdir=extent
@@ -124,13 +125,9 @@ def source_index(path):
 
 
 def installed_source_index(root):
-    """Read the installed boot ELF and individual ADX tracks."""
+    """Read the authenticated program image and individual installed ADX tracks."""
     root = Path(root)
-    with (root / 'boot.elf').open('rb') as boot:
-        data = boot.read(9974325)
-    if len(data) != 9974324:
-        raise ValueError('unsupported installed boot executable')
-    catalog = music_hall_catalog(data)
+    catalog = music_hall_catalog(program_image.read_directory(root))
     archive = root / stream_audio.COMPONENT_PATH
     with (archive / stream_audio.COMPAT_FILE).open('rb') as stream:
         installed = stream_audio.InstalledStream(stream.read(stream_audio.COMPAT_BYTES + 1))

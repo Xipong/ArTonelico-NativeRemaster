@@ -2,6 +2,7 @@
 #include "native_display_fixture.hpp"
 #include "render/queue.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/gs_image_transfer.hpp"
 #include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
@@ -38,7 +39,7 @@ void equal(U got,U expected,const char *why) {
     if(got!=expected){std::fprintf(stderr,"%s got=%08x expected=%08x\n",why,got,expected);throw std::runtime_error(why);}
 }
 std::vector<std::uint8_t> payload(std::span<const U> samples,U format) {
-    const auto bits=ps2::at1_tim2_transfer::transfer_bits(format);
+    const auto bits=ps2::gs::transfer_bits(format);
     need(bits!=0,"fixture format unsupported");
     std::vector<std::uint8_t> result((samples.size()*bits+7)/8);
     for(std::size_t i=0;i<samples.size();++i)for(U bit=0;bit<bits;++bit)

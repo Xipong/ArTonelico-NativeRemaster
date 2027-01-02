@@ -1119,12 +1119,26 @@ struct Placement {
     bool fixed{};
     scene_source::PanoramaEdge panorama{};
 
+    // The imported descriptor identifies the original panorama band. Material
+    // selection, however, follows the record even when its mesh is unchanged.
+    Placement live_material() const {
+        auto item=*this;
+        item.descriptor=ld32(record);
+        return item;
+    }
     unsigned material_row() const {
+        if(!field_camera::span(descriptor,32))return 0;
         const auto index=std::int16_t(ld16(descriptor+8));
         const auto base=ld32(descriptor);
         if(index<0 || !field_camera::span(base,20))return 0;
         const auto row=base+20u*index;
         return field_camera::span(row,20) ? row : 0;
+    }
+    unsigned resident_row() const {
+        const auto row=material_row();
+        if(!row || (ld16(row+14)&0x100u))return 0;
+        const auto type=ld16(descriptor+12);
+        return (type==50 || type==51) && ld16(record+4)==(fixed ? 2 : 1) ? row : 0;
     }
     std::optional<at1_qmap_records::Cell> cell(unsigned row,int slot) const {
         if(!fixed || !row || slot<=4 || ld16(descriptor+12)!=50 || ld16(row)!=slot ||
@@ -1162,7 +1176,7 @@ struct Roster {
     unsigned base{},end{};
     std::vector<Placement> placements;
     std::map<std::tuple<unsigned,Role,unsigned>,DrawState> by_context;
-    bool panorama_owner{};
+    enum class Panorama { none, base, side } panorama{};
     std::shared_ptr<at1_geometry::WorldResources::InputChange> panorama_inputs;
 };
 struct MeshInput;
@@ -1242,7 +1256,7 @@ public:
     }
 
     static void refresh_panorama(Roster &roster) {
-        if(!roster.panorama_owner ||
+        if(roster.panorama==Roster::Panorama::none ||
            (roster.panorama_inputs && !roster.panorama_inputs->pending))return;
         auto input=std::make_shared<at1_geometry::WorldResources::InputChange>();
         auto &resources=at1_geometry::world_resources;
@@ -1269,7 +1283,9 @@ public:
             previous.reserve(roster.placements.size());
             for(auto &item:roster.placements)
                 previous.push_back(std::exchange(item.panorama,scene_source::PanoramaEdge::none));
-            mark_panorama(roster.placements);
+            if(roster.panorama==Roster::Panorama::side)
+                roster.placements.front().panorama=side_panel(roster.placements.front());
+            else mark_panorama(roster.placements);
             if(!std::ranges::equal(previous,roster.placements,{},{},&Placement::panorama))
                 std::erase_if(roster.by_context,[](const auto &entry){return std::get<1>(entry.first)==Role::panorama;});
         }
@@ -1278,6 +1294,28 @@ public:
 
 private:
     enum class RosterKind { layer, floor, decor };
+
+    // A parallax wall can end in its own single, upright type-0 panel.
+    // Its outer seam is independent of the sky behind it. The renderer
+    // checks the projected seam against the actual aperture at draw time.
+    static scene_source::PanoramaEdge side_panel(const Placement &item) {
+        using Edge=scene_source::PanoramaEdge;
+        const auto record=item.record,descriptor=item.descriptor;
+        if(!field_camera::span(descriptor,52) || ld32(descriptor+48) ||
+           ld32(record)!=descriptor || !ld32(descriptor) || ld16(descriptor+12)!=0 ||
+           ld16(record+4)!=1 || ld8(record+352)!=4)return Edge::none;
+        scene_source::Matrix corners;
+        std::memcpy(corners.data(),ram_access_range(record+192,sizeof corners),sizeof corners);
+        const auto &[a,b,c,d]=corners;
+        if(!(a[0]<b[0] && a[1]<0 && d[1]>0 && a[0]==d[0] && b[0]==c[0] &&
+             a[1]==b[1] && c[1]==d[1]))return Edge::none;
+        for(const auto &v:corners)
+            if(!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) ||
+               v[2]!=a[2] || v[3]!=1.f)return Edge::none;
+        if(b[0]<0)return Edge::left;
+        if(a[0]>0)return Edge::right;
+        return Edge::none;
+    }
 
     static void mark_panorama(std::span<Placement> placements) {
         using Edge=scene_source::PanoramaEdge;
@@ -1387,18 +1425,18 @@ private:
             item.descriptor=descriptor;
             if(!field_camera::span(item.descriptor,32))
                 throw std::runtime_error("Invalid authored stage descriptor");
-            const auto shape=ld16(item.record+4);
-            const auto type=ld16(item.descriptor+12);
-            const auto row=item.material_row();
-            item.fixed=kind!=RosterKind::floor && shape==2;
+            item.fixed=kind!=RosterKind::floor && ld16(item.record+4)==2;
             roster.end+=record_bytes;
-            if((type==50||type==51) && (shape==1||item.fixed) && row) {
+            if(item.resident_row()) {
                 const auto mesh=item.record+16;
                 const auto slot=std::int16_t(ld16(mesh+(item.fixed ? 144u : 340u)));
-                if(slot>4 && !(ld16(row+14)&0x100u))item.resident_run=1;
+                if(slot>4)item.resident_run=1;
             }
         }
-        roster.panorama_owner=kind==RosterKind::layer && base==stage+roster_offset;
+        if(kind==RosterKind::layer) {
+            if(base==stage+roster_offset)roster.panorama=Roster::Panorama::base;
+            else if(roster.placements.size()==1)roster.panorama=Roster::Panorama::side;
+        }
         unsigned next=0;
         for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
             next=it->resident_run ? next+1u : 0u;
@@ -1415,7 +1453,8 @@ inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot) 
     const auto record=mesh-16;
     const auto *roster=stage_lists.find(record);
     if(!roster || record==roster->end)return {};
-    const auto &item=roster->placements[(record-roster->base)/record_bytes];
+    const auto item=roster->placements[(record-roster->base)/record_bytes].live_material();
+    if(ld16(record+4)!=2)return {};
     return item.cell(item.material_row(),slot);
 }
 inline void retire_allocation(unsigned allocation) noexcept {
@@ -1484,7 +1523,7 @@ inline scene_source::PanoramaEdge edge(unsigned mesh,unsigned sp) {
     if(caller==town_return)return town_edge(mesh-16);
     if(caller!=panorama_return)return none;
     auto *roster=stage_lists.find(mesh-16);
-    if(!roster || !roster->panorama_owner || mesh-16==roster->end)return none;
+    if(!roster || roster->panorama==Roster::Panorama::none || mesh-16==roster->end)return none;
     StageLists::refresh_panorama(*roster);
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }
@@ -1496,11 +1535,12 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
     const auto &inputs=version.inputs;
     auto &last_palette_row=version.last_palette_row;
     draws.reserve(placements.size());
-    for(const auto &item:placements) {
+    for(const auto &placement:placements) {
         // A surface capture or additive bracket still executes at its
         // authored point in the ordered scene.
-        const auto row=item.material_row();
-        if(!row || (ld16(row+14)&0x100u))return false;
+        const auto item=placement.live_material();
+        const auto row=item.resident_row();
+        if(!row)return false;
         const auto record=item.record+16;
         const auto slot=std::int16_t(ld16(record+(item.fixed ? 144u : 340u)));
         if(slot<0 || slot==0 || at1_qmap_material::is_surface(slot))return false;
@@ -1536,7 +1576,7 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         }
         if(role==Role::panorama)draw.panorama_edge=item.panorama;
         const auto bytes=item.fixed ? 148u : 352u;
-        if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
+        if(!resources.watch_input<MeshInput>(item.record,16+bytes,{{item.record,6},{record+16,bytes-16}},inputs) ||
            !resources.watch_input<MaterialRowInput>(item.descriptor,32,
                {{item.descriptor,4},{item.descriptor+8,2},{item.descriptor+12,2},{item.descriptor+28,4}},inputs) ||
            !resources.watch_input<MaterialRowInput>(row,20,{{row,16}},inputs) ||

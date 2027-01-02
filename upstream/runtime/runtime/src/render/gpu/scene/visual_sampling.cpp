@@ -45,8 +45,8 @@ void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &
 }
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
-thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
-thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_samplers;
+thread_local IdleWorkspaces<OwnedScene::Execution::Storage,2> sample_storage;
+thread_local IdleWorkspaces<visual_state::SceneSampler,2> sample_samplers;
 
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
@@ -101,13 +101,7 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
             // A sealed local chart may reach the visual clock after
             // its EE author. Start at its first visible sample, so
             // buffering cannot silently skip the first part of a step.
-            auto since=&node==world.object.get() ? world.chart_since : motion->start;
-            if(&node!=world.object.get() && world.resources) {
-                const auto &past=*world.resources;
-                const auto it=std::ranges::upper_bound(past,time,{},&OwnedScene::PastResource::until_ns);
-                if(it!=past.end() && it->value.get()==&node)since=it->since_ns;
-            }
-            const auto delay=since-motion->start;
+            const auto delay=selected.chart_since-motion->start;
             const auto sample_time=time-(delay>0 && delay<motion->duration ? delay : 0);
             motion->apply_midpoint(pose.model,author.battle_layer,sample_time);
             const auto shift=motion->offset(sample_time-motion->start,visual_state::tick_ns);
@@ -132,29 +126,20 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
 }
 
 OwnedScene::Execution::Storage &OwnedScene::Execution::workspace() const {
-    if(!storage) {
-        for(auto &available:sample_storage)if(available) {
-            storage=std::move(available);break;
-        }
-        if(!storage)storage=std::make_unique<Storage>();
-    }
+    if(!storage)storage=sample_storage.acquire();
     return *storage;
 }
 
 OwnedScene::Execution::~Execution() {
     if(local_sampler) {
         local_sampler->cameras.reset();
-        for(auto &available:sample_samplers)if(!available) {
-            available=std::move(local_sampler);break;
-        }
+        sample_samplers.release(std::move(local_sampler));
     }
     if(!storage)return;
     storage->clear(); // release every sampled palette and borrowed pointer
     constexpr std::size_t capacity_limit=8u<<20;
     if(storage->capacity_bytes()>capacity_limit)return;
-    for(auto &available:sample_storage)if(!available) {
-        available=std::move(storage);break;
-    }
+    sample_storage.release(std::move(storage));
 }
 
 OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool source)
@@ -162,10 +147,7 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     if(!physical && (!authored_samples || !visual_state::smooth_animation_transitions()))
         sampler=visual_state::active_scene_sampler;
     if(!sampler) {
-        for(auto &available:sample_samplers)if(available) {
-            local_sampler=std::move(available);break;
-        }
-        if(!local_sampler)local_sampler=std::make_unique<visual_state::SceneSampler>();
+        local_sampler=sample_samplers.acquire();
         sampler=local_sampler.get();
         // Reuse storage/readers only. Every physical or standalone output
         // starts a fresh observation, including at the same game time.
@@ -217,11 +199,9 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
         const auto inputs=value.sample().model();
         const auto *program=inputs.program;
         // A sampled camera does not change model constants shared by
-        // parts of the same rigid model. Compare the resolved normal rather
-        // than restricting reuse to exact authored-time pictures.
-        const bool compare_normal=scene.authored_frame_ns || inputs.camera;
+        // parts of the same rigid model. Compare the resolved normal too.
         const bool shared=!program->uv && !program->skin && !inputs.skin &&
-            (compare_normal || (!program->joint && !inputs.normal));
+            (inputs.camera || (!program->joint && !inputs.normal));
         const bool transient=&value==&work.transient;
         const auto *last=work.last_model;
         // A retained observation must never borrow the overwriteable suffix.
@@ -381,15 +361,6 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
 #ifdef _WIN32
     if(at1_input_response::enabled())return {};
 #endif
-    // A repeat at the exact authored endpoint has no live memberships,
-    // cameras or resource history to re-evaluate. paint_for proved the
-    // tape's write generation; reusable excludes external draw operands.
-    if(!physical && this==old && authored_frame_ns==time && paint->time==time && geometry_current && !source_raster) {
-        if(scene_trace::observing())
-            scene_trace::graphics(scene_trace::Stage::reuse,
-                {scene_trace::ns(time),scene_trace::ns(paint->time),picture,old->picture,target.generation(),paint->sample.content});
-        return paint->sample;
-    }
     // Compare the ordered action stream. For raw draws the previous scene
     // lease keeps the vertex/setup bytes and decoded texture generation live.
     const bool shared_geometry=geometry_current && old->geometry_current && geometry && geometry==old->geometry;
@@ -555,7 +526,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 void reset_physical_prefix() noexcept {
     physical_prefix.reset();visual_model_prefix.reset();
     // Recycled readers must not pin authors across a source epoch reset.
-    for(auto &sampler:sample_samplers)if(sampler)sampler->reset();
+    sample_samplers.for_each([](auto &sampler){sampler.reset();});
 }
 
 scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,const TargetPaint &paint,

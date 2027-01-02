@@ -20,7 +20,7 @@ int main() {
         Picture result;
         draw_note(800,480,std::string(notice),result);
         assert(!result.rgba.empty() && result.height==(configured ? 68 : 36));
-        const auto normalized=at1::utf8::sanitize(broken);
+        const auto normalized=::ps2::utf8::sanitize(broken);
         assert(ui_width(broken)==ui_width(normalized));
         Picture malformed,sanitized;
         draw_note(1280,720,broken,malformed);
@@ -47,5 +47,16 @@ int main() {
     assert(cyrillic.width!=unknown.width || cyrillic.rgba!=unknown.rgba);
     assert(find_glyph(U'😀') == find_glyph(U'?'));
     assert(find_glyph(U'Ж') != find_glyph(U'?'));
+    // A long path must not make a failed F5 invisible in fullscreen.
+    const auto detail = std::string("Could not save: no folder ") + std::string(240,'x');
+    draw_note(640,480,detail,ui);
+    assert(fits(ui,640,480) && std::find(ui.rgba.begin(),ui.rgba.end(),kTitle)!=ui.rgba.end());
+    // At 80px there is room for Ж and three dots but not a second Ж.
+    Picture expected;
+    draw_note(80,240,"Could not load ЖЖЖ.state: cannot read the file",ui);
+    draw_note(80,240,"Could not load Ж...",expected);
+    assert(fits(ui,80,240) && ui.rgba==expected.rgba);
+    draw_note(80,10,detail,ui);
+    assert(empty(ui));
     std::cout<<"PASS native notifications: malformed UTF-8 recovery, exact fitted boundaries, bilingual text\n";
 }

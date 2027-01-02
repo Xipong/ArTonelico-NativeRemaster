@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 import artonelico_resources as ar
 import asset_registry
 import resource_profile
@@ -31,7 +32,7 @@ def test_real_b01_animation_timing(tmp_path):
     if not directory or not aot:
         pytest.skip('requires AT1_INSTALLED_GAME_DATA and AT1_SYSTEM_MENU_GENERATED')
     game_data, generated = Path(directory), Path(aot)
-    elf = (game_data / 'boot.elf').read_bytes()
+    elf = program_image.read_directory(game_data)
     profile = resource_profile.load_profile()
     resource_profile.validate_elf(elf, profile)
     roots = ar.read_elf_index(elf, ARCHIVE_BYTES)
@@ -49,7 +50,7 @@ def test_real_b01_animation_timing(tmp_path):
             path.write_bytes(data)
             assets.append(path)
     assert len(assets) == 18
-    header = 'namespace gen {\n' + source_unit(generated/'unit_000A.cpp', '000A', 0x12ae30, 0x12b000, '4c847e7768b38b29089aa74549a924cdaec4223f135d013343cc9eab58122be2') + source_unit(generated/'unit_0009.cpp', '0009', 0x125e80, 0x126328, '9318303a88ce662b07cd705add7d8f218262502cfb47c7620ae69af5c841bda0') + '}\n'
+    header = 'namespace gen {\n' + source_unit(generated/'unit_000A.cpp', '000A', 0x12ae30, 0x12b000, 'efdf2fcec25561daa42a4c5573ec6125d967c9a97a402fa552108dc6f345658d') + source_unit(generated/'unit_0009.cpp', '0009', 0x125e80, 0x126328, 'f8a59fb8e84bb6b8e04d06d3ab70f3132cd4d275e84f7a17c52a63612538f3a4') + '}\n'
     (tmp_path/'animation_consumers.hpp').write_text(header)
     binary = tmp_path/'animation_timing'
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-I'+str(tmp_path), '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'), '-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'), str(ROOT/'tests/native_animation_timing.cpp'), '-o', str(binary)], check=True)

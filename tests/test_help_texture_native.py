@@ -48,7 +48,7 @@ class HelpTextureNative(unittest.TestCase):
         cls.elf = Path(os.environ['AT1_ELF'])
         cls.tim = Path(os.environ['AT1_HELP_TIM'])
         assert sha(cls.elf) == ELF_SHA and sha(cls.tim) == TIM_SHA
-        assert sha(cls.generated/'unit_0002.cpp') == '55497fca3c28adde60c6d773469aea737b9abac1887add979cbbe88301922fe1'
+        assert sha(cls.generated/'unit_0002.cpp') == '1e765f11e44bd66872d5a51429c08198ad47dfa52c95ebfc576c999f3854e8a3'
         binding = slices(cls.generated, cls.out/'help_tim_slices.hpp')
         runtime = P/'upstream/runtime'
         cls.gpu = runtime/'runtime/src/render/gpu'

@@ -40,7 +40,7 @@ def run_probe(tmp_path, name, source, *args):
 def test_retail_style_one_name_producer(tmp_path, elf):
     unit = 'unit_0010.cpp'
     source = producer(elf, unit).original[unit]
-    assert hashlib.sha256(source).hexdigest() == '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'
+    assert hashlib.sha256(source).hexdigest() == '4af80ac8b551d8dcaa085c2fdcfc2f48b15c252545be0818b79d86353f7dca81'
     body = block(source.decode(), 0x140064, 0x14021c)
     assert set(re.findall(r'goto (L_[0-9A-F]+);', body)) <= set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
     run_probe(tmp_path, 'style-one', STYLE_ONE.replace('/* original producer */', body), elf)

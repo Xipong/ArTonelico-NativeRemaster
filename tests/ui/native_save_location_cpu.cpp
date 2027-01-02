@@ -237,9 +237,9 @@ int main(int argc,char **argv) {try {
     ui::state.proportional=true;
     seed_ui_fixture_metrics({5,0});
     const auto space=translated_glyph_cp932(U' ');
-    const auto check_spacing=[&](const std::vector<Glyph> &run,const Bytes &text) {
+    const auto check_spacing=[&](const std::vector<Glyph> &run,const Bytes &text,float right) {
         check(!run.empty() && text.size()==2*run.size()+1,"proportional save label lost characters");
-        unsigned pen=0;
+        unsigned pen=0,unwrapped=0;
         for(std::size_t i=0;i<run.size();++i) {
             const auto &g=run[i];
             if(i && g.y!=run[i-1].y)pen=0;
@@ -247,8 +247,13 @@ int main(int argc,char **argv) {try {
                   g.x==run.front().x+float(pen*g.cell)/24.f &&
                   g.z==run.front().z && g.paint==run.front().paint,
                   "projected glyph ignored its measured advance, depth or paint");
-            pen+=g.pair==space?5:at1_text::translated_glyph_scalar(g.pair)?10:24;
+            const unsigned advance=g.pair==space?5:at1_text::translated_glyph_scalar(g.pair)?10:24;
+            pen+=advance;
+            unwrapped+=i+1==run.size()?24:advance; // last quad, not just its advance
         }
+        if(run.front().x+unwrapped*18/24.f<=right)
+            check(run.front().cell==18 && run.back().y==run.front().y,
+                  "translated save label needlessly shrank or wrapped");
     };
     unsigned proportional=0;
     for(unsigned area=0;area<770;++area) {
@@ -262,8 +267,8 @@ int main(int argc,char **argv) {try {
                 const auto digits=draw_number(numeric,-2.1f);
                 const auto location=draw(widget,true,-1.9f),caption=draw(time,true,-2.f);
                 check_rails(location,caption,digits);
-                check_spacing(location,ui::state.targets.at(row).target);
-                check_spacing(caption,ui::state.targets.at(timer_row).target);
+                check_spacing(location,ui::state.targets.at(row).target,caption.front().x-12);
+                check_spacing(caption,ui::state.targets.at(timer_row).target,digits.x-12);
                 if(!hours)check(caption.front().cell==18 && caption.back().y==caption.front().y,
                                "short timer needlessly shrank the proportional caption");
                 if(proportional<8)check(draw(time,true,-2.f,true)==caption,"proportional resume drift");

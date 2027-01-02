@@ -22,10 +22,11 @@ import test_package_port as base
 # Reuse the producer suite's synthetic ISO without sharing output directories.
 disc = importer_fixture.disc
 port = base.port
-TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
-         'tools/at1_iso_root.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
+TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py', 'tools/native_sources.py',
+         'tools/at1_iso_root.py', 'tools/program_image.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
+         'upstream/runtime/core/tools/tkte_banks.py', 'upstream/runtime/core/tools/tkte_media.py')
 READERS = ('native/at1_game_data_layout.hpp', 'native/at1_game_data_layout.cpp',
-           'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
+           'native/at1_program_image.hpp', 'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
 
 
 @pytest.fixture
@@ -67,9 +68,9 @@ def component(disc, monkeypatch):
             case.native_receipt.setdefault('canonical_native_sources', {})[public] = hashlib.sha256(code).hexdigest()
         launcher_name = 'native/port_launcher.cpp'
         launcher = base.put(case.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
-        elf = port.digest(input_dir / 'boot.elf')
+        elf = hashlib.sha256(sources['boot.elf'][1]).hexdigest()
         case.native_receipt['entrypoint_source_files'][launcher_name] = port.digest(launcher)
-        for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp'):
+        for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'core/runtime/include/ps2/native_file.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
             cmake.write('add_library(layout ' + ' '.join('${AT1_NATIVE_SOURCE_DIR}/' + Path(n).name for n in READERS) + ')\n')
@@ -118,9 +119,14 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component,
     record = result['provenance']['game_data']
     assert record['format'] == 'at1-native-component-data-v1'
     assert record['files'] == files
-    assert set(record['producer_sources']) == {*TOOLS, 'native/at1_installed_rpk.hpp', 'native/at1_installed_stream.hpp'}
+    assert set(record['producer_sources']) == {*TOOLS, 'native/at1_program_image.hpp',
+                                               'upstream/runtime/core/runtime/include/ps2/program_banks.hpp',
+                                               'native/at1_installed_rpk.hpp', 'native/at1_installed_stream.hpp'}
     with zipfile.ZipFile(case.destination) as archive:
         assert {n for n in archive.namelist() if n.startswith('game-data/')} == files.keys()
+        assert 'game-data/boot.elf' not in files
+        assert archive.read('game-data/system/memory.at1data').startswith(b'AT1MEM01')
+        assert b'\tboot.elf\n' in archive.read('game-data/disc.at1layout')
         cfg = configparser.ConfigParser()
         cfg.read_string(archive.read('config/launcher-defaults.ini').decode())
         assert 'renderer' not in cfg['launcher']
@@ -206,6 +212,8 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
             for row in imported['files']} == files
     assert port.binding(iso) == before
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
+                   'tools/program_image.py', 'native/at1_program_image.hpp',
+                   'upstream/runtime/core/tools/tkte_banks.py', 'upstream/runtime/core/tools/tkte_media.py', 'upstream/runtime/core/runtime/include/ps2/program_banks.hpp',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
                    'native/at1_game_data_layout.cpp'):
         with pytest.raises(ValueError, match='required archive inventory missing|archive complete runtime source inventory mismatch'):
@@ -222,7 +230,8 @@ def test_missing_runtime_or_embedded_component_support_refuses_export(component)
     assert 'complete native producer/source inventory mismatch' in export_data(case, data, '--check', success=False)['error']
     sources['native/at1_game_data_layout.cpp'] = original
     base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    for stale in (None, {'magic': {'disc.at1layout': 'AT1LAY01', 'disc.at1pak': 'AT1PAK01'},
+    for stale in (None, {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']},
+                  {'magic': {'disc.at1layout': 'AT1LAY01', 'disc.at1pak': 'AT1PAK01'},
                          'requires': ['boot.elf', 'disc.at1layout or disc.at1pak']}):
         case.native_receipt['entrypoint_game_data'] = stale
         base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
@@ -240,10 +249,16 @@ def test_mixed_and_unlisted_component_inputs_fail_closed(component):
     assert not case.destination.exists()
 
 
-def test_archive_refuses_missing_or_extra_components_despite_matching_outer_inventory(component):
+def test_archive_refuses_missing_or_extra_components_despite_matching_outer_inventory(component, disc):
     case, data, _ = component
     export_data(case, data)
+    memory = (data / 'system/memory.at1data').read_bytes()
     for member, value, message in (('game-data/assets/RPK.BIN', None, 'archive inventory mismatch'),
+                                   ('game-data/boot.elf', disc[2]['boot.elf'][1], 'archive inventory mismatch'),
+                                   ('system/memory.at1data', memory, 'unexpected program archive member'),
+                                   ('game-data/system/memory.at1data', None, 'archive inventory mismatch'),
+                                   ('game-data/system/memory.at1data', memory[:-1] + b'!', 'reconstructed boot ELF'),
+                                   ('game-data/database/items.at1db', b'extra', 'archive inventory mismatch'),
                                    ('game-data/disc.at1pak', b'AT1PAK01 unlisted', 'retired PAK/ISO archive member'),
                                    ('game-data/system/foreign.bin', b'extra', 'archive inventory mismatch')):
         def rebind(manifest):

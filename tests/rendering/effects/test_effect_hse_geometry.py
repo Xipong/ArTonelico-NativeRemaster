@@ -13,9 +13,9 @@ ENGINE = ROOT/'upstream/runtime/engine'
 
 def run_geometry(tmp_path, *inputs):
     exe = tmp_path/'hse-geometry'
-    includes = (ENGINE/'include', tmp_path, ENGINE.parent/'runtime/include', ROOT/'native', ENGINE.parent/'host')
+    includes = (ENGINE/'include', tmp_path, ENGINE.parent/'runtime/include', ROOT/'native', ENGINE.parent/'host', ROOT/'tests')
     flags = ('-DAT1_HSE_GEOMETRY_AOT',) if inputs else ()
-    NativeProgram((ENGINE/'hse_geometry.cpp', Path(__file__).with_name('effect_hse_geometry_cpu.cpp')),
+    NativeProgram((ENGINE.parent / 'core/engine/hse_geometry.cpp', Path(__file__).with_name('effect_hse_geometry_cpu.cpp')),
                   includes, ('-O1', *WARNINGS, *SANITIZERS, *flags), compiler='clang++').build(exe)
     run_native(exe, *inputs)
 
@@ -53,5 +53,5 @@ void unit_0003(Cpu &c, unsigned entry, unsigned) {
 }
 void unit_0001(Cpu &, unsigned, unsigned) { throw std::runtime_error("unexpected writer flush"); }
 ''' + author + retail_trig_slices(gen) + '}\n')
-    elf = Path(os.environ['AT1_EFFECT_DATA'])/'boot.elf'
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     run_geometry(tmp_path, elf, *assets[:3])

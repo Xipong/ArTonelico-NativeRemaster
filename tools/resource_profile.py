@@ -13,7 +13,7 @@ import re
 import struct
 import artonelico_resources as ar
 from game_source_bindings import ElfImage
-from native_sources import DISC_READ_RUNTIME_ADAPTERS
+from native_sources import DISC_READ_RUNTIME_ADAPTERS, PROGRAM_BANK_READER, PROGRAM_BANK_TOOL, MEDIA_TOOL
 
 PROFILE_FILE = 'config/native-resource-profile.json'
 PACKAGE_FILE = 'config/native-resource-package.json'
@@ -35,7 +35,8 @@ BUILD_INPUTS = (
     'tools/native_input_plan.py', 'tools/native_plan.py', 'tools/native_resource_plan.py',
     PROFILE_FILE,
 )
-DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
+DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/program_image.py', PROGRAM_BANK_TOOL, MEDIA_TOOL,
+               'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py',)
@@ -56,15 +57,18 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_room_tick.hpp', 'native/at1_room_tick_source.hpp',
     'native/at1_field_movement.hpp', 'native/at1_field_movement_source.hpp', 'native/at1_field_volumes.hpp',
     'tools/native_field_plan.py',
-    'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
+    'native/at1_event_vm.hpp', 'native/at1_native_capture.hpp',
     'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
     'native/at1_field_interaction.hpp', 'native/at1_scene_lists.hpp',
     'native/at1_battle_targets.hpp', 'native/at1_battle_targets_source.hpp',
     'native/at1_battle_initiative.hpp', 'native/at1_battle_initiative_source.hpp',
     'native/at1_battle_admission.hpp', 'native/at1_battle_admission_source.hpp',
-    'native/at1_surface_resources.hpp',
 )
-RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/core/runtime/include/at1_sha256.hpp',
+RESOURCE_RUNTIME_ADAPTERS = (*('upstream/runtime/core/runtime/include/' + name for name in (
+                                 'at1_surface_resources.hpp', 'at1_display_resources.hpp', 'at1_source_ram_view.hpp',
+                                 'ps2/lzr.hpp', 'ps2/gs_image_transfer.hpp', 'ps2/gif_tag.hpp',
+                                 'ps2/tim2.hpp', 'ps2/texture_atlas.hpp')),
+                             PROGRAM_BANK_READER, 'upstream/runtime/core/runtime/include/at1_sha256.hpp',
                              'upstream/runtime/runtime/include/at1_image_source.hpp',
                              'upstream/runtime/core/runtime/include/ps2/image_source.hpp',
                              'upstream/runtime/core/runtime/include/ps2/capture_tiles.hpp',

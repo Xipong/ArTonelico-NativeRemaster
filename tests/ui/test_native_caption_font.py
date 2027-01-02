@@ -37,7 +37,8 @@ def caption_consumer(elf,out):
     (out/'caption_source_binding.hpp').write_text(labels.binding_header(elf.read_bytes(),p,digest))
     binary=out/'caption-test'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer',
+        *(['-Wl,--stack,16777216'] if sys.platform=='win32' else ['-no-pie']),
         '-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
         '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
         str(ROOT/'tests/ui/native_caption_font_test.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(binary)]
@@ -101,7 +102,7 @@ def test_authored_sibling_and_mask_reach_the_native_draw(tmp_path):
     env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
     # Native packet fixtures use authenticated stock widgets and texture
     # descriptors. Only catalog assembly is synthetic (no private RPK).
-    for mode in ('status','extra'):
+    for mode in ('status','extra','config-save','secondary'):
         subprocess.run([binary,elf,mode],env=env,check=True,timeout=30)
 
 
@@ -139,7 +140,7 @@ class CaptionFontTests(unittest.TestCase):
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
         text,values,layout=labels.caption_fields(r,source,{})
         self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
-        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page')
+        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page' and 'sibling_anchor' in row)
         full=dict(ja='Page',rect=page['rect'],ru='Страница',native_preset=labels.PRESET,
                   native_layout='before-sibling',align='right',font_size=14,minimum_font_size=14)
         self.assertEqual(labels.caption_fields(full,page,{}),('Страница',(14,14,2,0,80,15),2))
@@ -163,10 +164,20 @@ class CaptionFontTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 labels.caption_fields(dict(r,**patch),source,{})
 
+    def test_system_mode_preserves_logo_without_an_editable_crop(self):
+        source=next(row for row in labels.profile()[0]['labels'] if row['sprite']=='00415a58')
+        region=dict(ja=source['ja'],rect=source['rect'],ru='Стерео',native_preset=labels.PRESET)
+        self.assertEqual(source['size'],[127,62])
+        self.assertEqual(source['rect'],[0,36,127,26])
+        self.assertEqual(labels.caption_fields(region,source,{})[1][-2:],(127,26))
+        for edit in (dict(native_layout='shared-title-left'),dict(preserve_top=0)):
+            with self.assertRaises(ValueError):
+                labels.caption_fields(dict(region,**edit),source,{})
+
     def test_authored_tint_masks_do_not_change_outlined_captions(self):
         rows = {r['sprite']:r for r in labels.profile()[0]['labels']}
         self.assertEqual({addr for addr,r in rows.items() if r.get('paint') == 'tint-mask'},
-                         {'00411e0c','00411e84'})
+                         {'00411e0c','00411e84','00411de4','00411df8','004137cc'})
         self.assertEqual(rows['004119e4']['paint'],'status-neutral')
         self.assertEqual(labels.CAPTION_ROLES['tint-mask'],labels.CAPTION_ROLES['status-neutral'])
 
@@ -206,13 +217,30 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],58)
+            self.assertEqual(report['count'],81)
+            self.assertEqual([(r['sprite'],r['render'],r['admitted_extent']) for r in report['labels']
+                              if r['ja']=='No.'],[('004137cc','№',[28,15])])
+            # Bank 3 on the collection sheet is legal. The native load below
+            # must not reject the entire catalog using CARD_MAGIC's bank count.
+            read_sprite=labels.elf_reader(elf.read_bytes(),labels.profile()[0])
+            self.assertEqual(read_sprite(0x4167b0,20)[14],3)
+            self.assertEqual({row['sprite']: (row['render'], row['admitted_extent'])
+                              for row in report['labels'] if row['asset_id']=='r2553-m7' or row['sprite']=='00411bc4'},
+                             {'00411bc4': ('Вещь', [50, 18]), '00416788': ('Рецепт синтеза', [155, 15]),
+                              '0041679c': ('Карта персонажа', [155, 15]), '004167b0': ('Карта монстра', [155, 15])})
             system={row['ja']:row['fit']['em'] for row in report['labels'] if row['paint']=='system-option'}
             self.assertEqual(system,dict.fromkeys(('文字表示','振動','音声','BGM','効果音','サウンド'),14))
-            self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
-                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT', 'Page'}},
-                             {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
-                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Страница', [80, 15])})
+            # The same source wording can have distinct boxes on different sheets.
+            self.assertEqual({(row['asset_id'],row['ja']): (row['render'], row['admitted_extent'])
+                              for row in report['labels'] if row['ja'] in {
+                                  'Talk','Money','NEXT','EXP','Page','TOTAL','LV CHANGE','Stereo mode'}},
+                             {('r2269-m6','Talk'): ('Беседы', [48, 18]), ('r2269-m6','Money'): ('Деньги', [71, 21]),
+                              ('r2269-m16','NEXT'): ('До ур.', [47, 14]), ('r2553-m9','Page'): ('Страница', [80, 15]),
+                              ('r2269-m11','Page'): ('Стр.', [45, 17]), ('r2269-m0','EXP'): ('Опыт', [35, 14]),
+                              ('r2269-m0','NEXT'): ('До ур.', [48, 14]), ('r2269-m16','TOTAL'): ('Итого', [44, 13]),
+                              ('r2553-m6','Page'): ('Стр.', [44, 15]), ('r2553-m6','TOTAL'): ('Итого', [44, 13]),
+                              ('r2553-m6','LV CHANGE'): ('Смена ур.', [63, 15]),
+                              ('r2406-m2','Stereo mode'): ('Режим стерео', [127, 26])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()
@@ -239,8 +267,29 @@ class CaptionFontTests(unittest.TestCase):
 
             execute('enabled',payload)
             execute('ordinary',payload)
+            execute('secondary',payload)
             execute('status',payload,True)
             execute('status-disabled')
+            # The chart labels share an indexed plane with live gauge art;
+            # exercise the upload, not a reconstruction of its source colors.
+            from extract_texture_localization import inventory, indexed_picture
+            panel=next(r for r in inventory(elf,rpk) if r['root_ordinal']==2269 and r['member_ordinal']==4)
+            with Path(rpk).open('rb') as f:
+                f.seek(panel['offset'])
+                _,plane,_=indexed_picture(labels.ar.decompress_lzr(f.read(panel['size']),8<<20))
+            (captures/'status.raw').write_bytes(plane)
+            execute('chart-disabled',capture=True)
+            execute('chart',payload,True)
+            updated=(captures/'chart.raw').read_bytes()
+            self.assertEqual(len(updated),256*256)
+            remaining=bytearray(updated)
+            for x,y,w,h in ((157,95,65,20),(123,115,99,20),(123,152,102,21),(11,208,104,21)):
+                offsets=[256*row+x for row in range(y,y+h)]
+                ink=b''.join(updated[i:i+w] for i in offsets)
+                self.assertGreater(ink.count(215),40)
+                self.assertNotEqual(ink,b''.join(plane[i:i+w] for i in offsets))
+                for i in offsets: remaining[i:i+w]=plane[i:i+w]
+            self.assertEqual(remaining,plane,'changed graph, gauge, percent sign or number artwork')
             execute('map',payload)
             execute('map-disabled')
             execute('config-save',payload,True)
@@ -333,7 +382,7 @@ class CaptionFontTests(unittest.TestCase):
     @staticmethod
     def visual(captures,report,destination):
         from PIL import Image,ImageDraw,ImageFont
-        font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
+        font=ImageFont.truetype(str(labels.FONT_FILE),16)
         rows=[r for r in report['labels'] if r['fit']]
         sheet=Image.new('RGB',(1060,70+len(rows)*152),(23,29,42)); draw=ImageDraw.Draw(sheet)
         draw.text((12,8),'PRODUCTION C++ / Days One / fitted source boxes / alpha0..128 / no game',font=font,fill='white')

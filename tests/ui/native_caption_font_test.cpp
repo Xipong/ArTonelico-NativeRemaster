@@ -10,6 +10,7 @@
 #include "at1_input_prompts.hpp"
 #include "at1_sha256.hpp"
 #include "at1_tim2_transfer.hpp"
+#include "at1_texture_manager.hpp"
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -32,6 +33,17 @@ struct CaptionImage {
     std::vector<std::uint32_t> pixels;
 };
 std::unordered_map<std::uint64_t,CaptionImage> caption_images;
+void check_ink_bounds(const CaptionImage &image,unsigned width,unsigned height) {
+    // Measure the uploaded dense pixels, not just the preflight font size.
+    unsigned left=width*4,top=height*4,right=0,bottom=0;
+    for(unsigned y=0;y<image.height;++y)for(unsigned x=0;x<image.width;++x) {
+        if(!(image.pixels[y*image.width+x]>>24))continue;
+        left=std::min(left,x);top=std::min(top,y);
+        right=std::max(right,x+1);bottom=std::max(bottom,y+1);
+    }
+    check(left>0 && top>0 && right<width*4 && bottom<height*4 && right>left && bottom>top+24,
+          "empty, undersized or clipped caption ink");
+}
 bool upload_caption(Cpu &,unsigned context,const at1_tim2_transfer::Upload &value) {
     check(context==0 && value.valid() && value.source.native() && value.format==0,"caption image upload");
     CaptionImage image{value.width,value.height,{}};
@@ -56,7 +68,8 @@ bool sink(at1::native_ui::Canvas canvas) {
         canvas.caption.reset();
         canvas.tint=at1::native_ui::neutral_tint;
     }
-    const unsigned width=ordinary ? 92 : 154, height=ordinary ? 24 : 32;
+    constexpr std::array<unsigned,3> secondary_widths{92,91,128};
+    const unsigned width=ordinary ? secondary_widths.at(index-2) : 154, height=ordinary ? 24 : 32;
     check(canvas.raster_scale==4 && canvas.rgba.size()==width*height*16,"not real dense glyph output");
     check(canvas.x==(ordinary ? 130 : 53) && canvas.y==19 &&
           canvas.width==width && canvas.height==height,"caption source geometry");
@@ -109,10 +122,13 @@ void run(unsigned selected,const std::string &variant={}) {
     const auto x=(1728+130-(type0?0:width/2))*16u,y=(1824+19)*16u;
     draw.vertices[0]={x,y,1,tint,unsigned(ld16(sprite+2))*16u+8u,unsigned(ld16(sprite+4))*16u+8u};
     draw.vertices[1]={x+width*16u,y+height*16u,1,tint,unsigned(ld16(sprite+6)+1)*16u+8u,unsigned(ld16(sprite+8)+1)*16u+8u};
-    if(selected==20) {
-        constexpr unsigned root=owner-1316,name=root+65536+20640;
-        c.r[18].d[0]=121;
-        st64(source_stack+2448,root);st64(source_stack+2464,variant=="foreign"?0x2c2828:0x2c2824);
+    if(selected==20 || selected==11) {
+        const bool equip=selected==11;
+        constexpr unsigned root=owner-1316;
+        const unsigned name=root+(equip?0xf950:0x150a0);
+        c.r[18].d[0]=equip?62:121;
+        st64(source_stack+(equip?2456:2448),variant=="wrong-root"?root+4:root);
+        st64(source_stack+2464,variant=="foreign"?0x2c2828:equip?0x30db58:0x2c2824);
         st32(name,variant.empty() || variant=="unowned" ? 0u : 0x419820);
         st32(name+200,variant.empty()?~0u:0u);
         st8(name+17,variant=="back"?0:128);st8(name+44,variant=="faded"?0:128);
@@ -130,11 +146,14 @@ void run(unsigned selected,const std::string &variant={}) {
                    draw.canvas->x+draw.canvas->width<209),"status title collision or missing picker ink");
             if(draw.canvas)sink(*draw.canvas);
             else ++submitted;
+        } else if(selected==11 && variant=="detail") {
+            check(draw.material_only && !draw.canvas && !draw.paint,"Equip title protrudes from the actor name");
+            ++submitted;
         } else if (ordinary) {
             check(draw.canvas.has_value(),"caption lost prepared native canvas");
             sink(*draw.canvas);
         } else {
-            check(draw.paint && !draw.canvas,"title did not retain authored sprite state");
+            check(draw.paint && !draw.canvas && !draw.material_only,"title did not retain authored sprite state");
             check(draw.paint->bounds==std::array<unsigned,4>{(1728+53)*16,(1824+19)*16,
                   (1728+207)*16,(1824+51)*16},"title rectangle overlaps the secondary label");
             check(draw.paint->uv==std::array<unsigned,4>{0,0,154*64,32*64},"title ink mapping");
@@ -198,8 +217,8 @@ void config_save_captions(bool enabled) {
         }
         ++translated;
         constexpr unsigned lane=74;
-        check(at1_texture_labels::system_caption_width &&
-              at1_texture_labels::system_caption_width(sprite)==lane,"System label hit/paint width drift");
+        check(at1_texture_labels::system_caption &&
+              at1_texture_labels::system_caption(sprite).width==lane,"System label hit/paint width drift");
         const auto bounds=std::array<unsigned,4>{fx,fy,fx+lane*16,fy+height*16};
         const auto uv=std::array<unsigned,4>{0,0,lane*64,height*64};
         check(caption.paint && !caption.canvas && caption.paint->bounds==bounds && caption.paint->uv==uv,
@@ -236,6 +255,57 @@ void config_save_captions(bool enabled) {
     }
     check(translated==(enabled ? 6u : 0u) && at1_texture_labels::counters().submitted==2*translated,
           "config/save caption count");
+    constexpr unsigned stereo=0x415a58, x=(1728+152)*16+3, y=(1824+200)*16+7;
+    check(ld32(0x42d3b0)==stereo && ld16(stereo)==109 && ld16(stereo+10)==127 && ld16(stereo+12)==62,
+          "combined System mode sprite drift");
+    if(enabled) {
+        const auto band=at1_texture_labels::system_caption(stereo);
+        check(band.width==127 && band.preserve_top==36,"System mode logo would be cropped");
+    }
+    Cpu cpu{};
+    // The field menu can use the original widget path instead of the
+    // native System page. It must submit the logo and keep only the band
+    // in the translated draw, with the original tint and 12.4 positions.
+    static std::vector<screen_source::Draw> artwork;
+    const auto previous=screen_source::submit.exchange(+[](Cpu &,const screen_source::Draw &draw){
+        artwork.push_back(draw);return true;
+    });
+    st64(sp+40,0x42d3b0);st64(0xa7a778,0x3f80000040808080ull);
+    cpu.r[16].d[0]=context;cpu.r[17].d[0]=stereo;cpu.r[18].d[0]=109;cpu.r[23].d[0]=context;
+    cpu.r[22].d[0]=1728*16+3;cpu.r[30].d[0]=1824*16+7;
+    cpu.r[28].d[0]=at1_texture_label_binding.global_pointer;cpu.r[29].d[0]=sp;
+    for(unsigned top:{0u,35u,36u,37u}) {
+        screen_source::Draw draw;
+        draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0u+109u*320u,0,0};
+        draw.vertices[0]={x,y+top*16,1,0x40808080u,8,top*16+8};
+        draw.vertices[1]={x+127*16,y+62*16,1,0x40808080u,127*16+8,62*16+8};
+        auto retail=draw;
+        const bool split=enabled && top==0;
+        check(at1_texture_labels::draw_source(cpu,at1_texture_label_binding,retail)==split &&
+              bool(retail.paint)==split && artwork.size()==unsigned(split),"field System mode caption missing");
+        if(split) {
+            const auto &logo=artwork.front();
+            check(!logo.paint && logo.texture==draw.texture && logo.vertices[0]==draw.vertices[0] &&
+                  logo.vertices[1].y==y+36*16 && logo.vertices[1].v==36*16+8 &&
+                  logo.vertices[1].rgba==0x40808080u,"field System logo changed");
+            check(retail.vertices[0].y==logo.vertices[1].y && retail.vertices[0].v==logo.vertices[1].v &&
+                  retail.vertices[1]==draw.vertices[1] && retail.paint->bounds==std::array<unsigned,4>{x,y+36*16,x+127*16,y+62*16},
+                  "field System mode label geometry drift");
+            artwork.clear();
+        }
+        const bool ok=enabled && top==36;
+        check(at1_texture_labels::draw_system_source(cpu,stereo,draw)==ok && bool(draw.paint)==ok,
+              "System mode caption must only own the lower band");
+        if(ok) {
+            check(draw.paint->bounds==std::array<unsigned,4>{x,y+36*16,x+127*16,y+62*16} &&
+                  draw.paint->uv==std::array<unsigned,4>{0,0,127*64,26*64},"System mode caption covered logo");
+            const auto &image=caption_images.at(draw.paint->texture.image.object);
+            check_ink_bounds(image,127,26);
+            const auto &pixels=image.pixels;
+            check(std::find(pixels.begin(),pixels.end(),0x80ffffffu)!=pixels.end(),"missing System mode text");
+        }
+    }
+    screen_source::submit=previous;
     submitted=translated;
     original=std::size(widgets)-translated;
 }
@@ -359,6 +429,8 @@ void status_captions(bool enabled) {
     check(at1_texture_labels::counters().submitted==(enabled ? 13u : 0u),"status caption count");
     run(20);run(20,"detail");run(20,"back");run(20,"faded");run(20,"foreign");run(20,"unowned");
     check(submitted==(enabled?4u:0u) && original==(enabled?2u:6u),"status parent or actor guard");
+    for(auto variant:{"detail","back","faded","","foreign","wrong-root","unowned"})run(11,variant);
+    check(submitted==(enabled?11u:0u) && original==(enabled?2u:13u),"Equip title lost its picker or parent");
     page_key(enabled);
 }
 
@@ -460,6 +532,40 @@ void map_captions(bool enabled) {
     map_caption(normal,0,8,8,neutral);
 }
 
+void status_chart(bool enabled) {
+    constexpr auto addr=at1_texture_manager::heroine_status_descriptor;
+    constexpr unsigned src=0x1700000,bytes=256*256;
+    const auto root=os::path(os::env("AT1_CAPTION_CAPTURE_DIR"));
+    std::ifstream input(root/"status.raw",std::ios::binary);
+    check(bool(input.read(reinterpret_cast<char*>(g_ram+src),bytes)),"read retail chart");
+    st16(addr+8,0x13);st16(addr+22,256);st16(addr+24,256);st32(addr+96,src);
+    std::string error;
+    check(at1_texture_labels::load_catalog(os::path(os::env("PS2_AT1_NATIVE_LABELS")),
+        at1_texture_label_binding,error),"chart catalog");
+    static std::vector<std::uint8_t> pixels;
+    at1_tim2_transfer::submit=+[](Cpu &,unsigned,const at1_tim2_transfer::Upload &value){
+        check(value.valid() && value.source==scene_source::ImageSource{addr,0,0} && value.format==0x13,
+              "indexed chart material changed");
+        pixels.assign(value.pixels.begin(),value.pixels.end());return true;
+    };
+    Cpu cpu{};
+    const auto before=at1::identity::sha256({g_ram+src,bytes});
+    at1_texture_manager::ensure(cpu,addr,false,0);
+    check(pixels.size()==bytes && at1::identity::sha256({g_ram+src,bytes})==before,"chart changed RAM");
+    if(!enabled) {
+        check(std::equal(pixels.begin(),pixels.end(),g_ram+src),"unselected chart changed");
+        return;
+    }
+    std::ofstream output(root/"chart.raw",std::ios::binary);
+    check(bool(output.write(reinterpret_cast<const char*>(pixels.data()),bytes)),"chart capture");
+    // Even a cached result requires a matching plane and both descriptors.
+    const auto paint=at1_texture_manager::annotation_paint.load();
+    auto payload=at1_texture_manager::image_payload(addr,false,0);
+    check(paint && std::ranges::equal(paint(payload),pixels),"chart cache");
+    g_ram[src]^=1;check(paint(payload).empty(),"changed chart accepted");g_ram[src]^=1;
+    st16(0x412824,57);check(paint(payload).empty(),"changed chart descriptor accepted");
+}
+
 void extra_captions(bool enabled,bool short_page=false) {
     struct Group { unsigned widget, rows, texture; };
     constexpr Group groups[]{
@@ -469,19 +575,27 @@ void extra_captions(bool enabled,bool short_page=false) {
         {0x4219e0,1,39}, {0x422400,1,39}, {0x422b20,1,39}, {0x423c30,1,39},
         {0x4246b0,1,39}, {0x424aa0,1,39}, {0x4257f0,1,39}, {0x425c40,1,39},
         {0x4264e0,1,39}, {0x426990,1,39},
+        {0x423bd0,1,39}, {0x424650,1,39}, {0x424a40,1,39}, {0x425790,1,39},
+        {0x425be0,1,39}, {0x426480,1,39}, {0x426930,1,39},
         {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
+        {0x419a60,1,66}, {0x419940,1,67}, {0x4199a0,1,67}, {0x41bfe0,1,57},
+        // The three palettes each have two lists sharing the same page, level and total art.
+        {0x42f480,1,33}, {0x42fb40,1,33}, {0x430170,1,33}, {0x4319d0,1,33}, {0x432090,1,33}, {0x432300,1,33},
+        {0x42e6d0,1,33}, {0x42ed90,1,33}, {0x42f3c0,1,33}, {0x430fe0,1,33}, {0x4316a0,1,33}, {0x431910,1,33},
+        {0x430230,1,33}, {0x4308f0,1,33}, {0x430f20,1,33}, {0x4323c0,1,33}, {0x432a80,1,33}, {0x432cf0,1,33},
     };
     constexpr unsigned sp=stack-2320;
     constexpr unsigned rgba=0x80808080u;
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     st64(0xa7a778,0x3f80000080808080ull);
     st64(sp+48,0x114a70);st64(sp+80,0x118b90);
-    unsigned matched=0;
+    unsigned matched=0,collection_pages=0;
+    std::unordered_map<unsigned,std::vector<std::pair<int,int>>> capitals;
     for (const auto [widget,rows,texture]:groups) for (unsigned i=0;i<rows;++i) {
         const auto sprite=ld32(widget)+i*20;
         const unsigned width=ld16(sprite+10), height=ld16(sprite+12), u=ld16(sprite+2), v=ld16(sprite+4);
         check(ld16(sprite)==texture && ld16(widget+10)==0,"extra retail owner template");
-        const bool full_page=texture==39 && !short_page;
+        const bool full_page=sprite==0x41386c && !short_page;
         const auto list=widget-4*48;
         if(full_page) item_sheet_parent(sp,list);
         st16(widget+8,std::uint16_t(i));st64(sp+40,widget);
@@ -519,7 +633,10 @@ void extra_captions(bool enabled,bool short_page=false) {
                       "full page caption used the wrong ink width");
             } else {
                 check(!native.paint->bounds,"ordinary caption moved its paint");
-                ink=caption_image(native,width,height).pixels;
+                const auto &image=caption_image(native,width,height);
+                if(texture==33 || texture==57 || texture==67 || widget==0x419a60 || sprite==0x4137cc)
+                    check_ink_bounds(image,width,height);
+                ink=image.pixels;
             }
         } else {
             check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
@@ -527,13 +644,45 @@ void extra_captions(bool enabled,bool short_page=false) {
             check(native.canvas->tint==at1::native_ui::neutral_tint,"extra caption tint");
             ink=native.canvas->pixels();
         }
-        if (texture==39)
+        if (sprite==0x4137cc)
+            check(native.paint && width==28 && height==15 && ld16(widget+4)+width<ld16(widget+48+4),
+                  "number sign reached the adjoining number");
+        else if (texture==39)
             check(sprite==0x41386c && native.paint && width==44 && height==15 &&
                   ld16(widget+4)+width==ld16(widget+48+4),"page legend reached the adjoining number");
-        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 : 0xffffff;
+        unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : sprite==0x41386c ? 0x775451 :
+                       texture==57 ? 0x400c0b : 0xffffff;
+        if(texture==33) {
+            constexpr unsigned page[]{0x906a64,0x7b6b84,0x847b6b},body[]{0x774c4d,0x5a526b,0x6b5a52};
+            const auto bank=ld16(sprite+14);
+            check(bank<3 && native.paint && !native.paint->bounds,"song card palette or extent changed");
+            color=v==22 ? page[bank] : body[bank];
+            st16(sprite+14,(bank+1)%3);
+            auto foreign=draw;
+            check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.paint,
+                  "foreign song palette admitted");
+            st16(sprite+14,bank);
+        }
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
+        // Inspect the body of the first capital, excluding the rim and the
+        // descenders in the rest of the word. All upgrades start with У.
+        if (widget==0x41e920 || widget==0x419850 || texture==30) {
+            const auto pitch=native.paint ? caption_images.at(native.paint->texture.image.object).width : width*4;
+            int top=int(height*4),bottom=-1;
+            for(unsigned col=0;col<width*4;++col) {
+                bool body=false;
+                for(int row=0;row<int(height*4);++row) {
+                    const auto pixel=ink[row*pitch+col];
+                    if((pixel>>24)<120 || (texture==30 ? (pixel&255)<240 : (pixel&255)>120))continue;
+                    top=std::min(top,row);bottom=std::max(bottom,row);body=true;
+                }
+                if(!body && bottom>=0)break;
+            }
+            check(top>0 && bottom-top>=24 && bottom<int(height*4)-1,"missing or clipped menu capital");
+            capitals[texture==30 ? texture : widget].emplace_back(top,bottom);
+        }
         if (full_page) {
             const auto reject=[&] {
                 auto candidate=draw;
@@ -543,6 +692,28 @@ void extra_captions(bool enabled,bool short_page=false) {
             st32(owner,list+48);reject();st32(owner,list);
             st16(widget+48+4,208);reject();st16(widget+48+4,209);
             st64(sp+2432,0x2c636c);reject();st64(sp+2432,0x2c6368);
+            // Collection reuses the inventory templates, but the live list
+            // and page index are independently owned by its detail panel.
+            st64(sp+2432,0x2c7dc8);st32(owner+0x70,list);
+            for(unsigned category=0;category<3;++category)for(unsigned page=0;page<ld32(0x890f50+category*4);++page) {
+                if(ld32(0x890f20+16*category+4*page)!=list)continue;
+                st32(owner+0x64,category);st32(owner+0x6c,page);
+                const auto digit=widget+48;
+                const auto button=widget+4*48;
+                // A single-page collection entry hides its Triangle but
+                // leaves the Page 1/1 label and both digits on the sheet.
+                if(ld32(0x890f50+category*4)==1)st16(button+8,0xffff);
+                if(page==3)st16(digit+8,1);
+                auto collection=draw;
+                check(at1_texture_labels::draw_source(c,at1_texture_label_binding,collection) && collection.paint &&
+                      collection.paint->bounds==native.paint->bounds,"collection page counter gutter");
+                ++collection_pages;
+                st32(owner+0x6c,4);reject();
+                st32(owner+0x6c,page);st32(owner+0x70,list+48);reject();st32(owner+0x70,list);
+                st16(digit+8,page==3 ? 0 : 1);reject();st16(digit+8,0);
+                st16(button+8,2);reject();st16(button+8,0);
+            }
+            st64(sp+2432,0x2c6368);
         }
         auto foreign=draw;
         foreign.texture.image.object+=320;
@@ -552,7 +723,19 @@ void extra_captions(bool enabled,bool short_page=false) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
               "foreign extra UV");
     }
-    check(matched==(enabled ? 31u : 0u),"missing extra caption fixtures");
+    check(matched==(enabled ? 60u : 0u),"missing extra caption fixtures");
+    if(enabled) {
+        for(const auto &[role,count]:std::array<std::pair<unsigned,unsigned>,3>{{{0x41e920,3},{0x419850,8},{30,5}}}) {
+            const auto &bands=capitals.at(role);
+            check(bands.size()==count,"incomplete typography group");
+            const auto [low,high]=std::minmax_element(bands.begin(),bands.end());
+            // Round letters overshoot the cap line slightly. Д has feet
+            // below the baseline, so compare its cap, not its bottom.
+            check(high->first-low->first<=(role==0x41e920 ? 0 : 2),"menu cap height or baseline changed within a role");
+            if(role==0x41e920)check(*low==*high,"upgrade captions differ in size or baseline");
+        }
+    }
+    check(collection_pages==(enabled && !short_page ? 7u : 0u),"missing collection page fixtures");
 }
 }
 int main(int argc,char **argv) {
@@ -587,7 +770,10 @@ int main(int argc,char **argv) {
             check(checkpoint_identity(digest) && identity==digest,"RAM replacement changed an immutable catalog identity");
             return 0;
         }
-        if (mode=="map" || mode=="map-disabled") {
+        if (mode=="chart" || mode=="chart-disabled") {
+            status_chart(mode=="chart");
+            std::cout<<'{';
+        } else if (mode=="map" || mode=="map-disabled") {
             map_captions(mode=="map");
             std::cout<<'{';
         } else if (mode=="config-save" || mode=="config-save-disabled") {
@@ -598,6 +784,28 @@ int main(int argc,char **argv) {
             std::cout<<'{';
         } else if (mode=="status" || mode=="status-disabled") {
             status_captions(mode=="status");
+            std::cout<<'{';
+        } else if (mode=="secondary") {
+            // These three names share a leading dash. Its body must land
+            // on the same pixels even when only one name has no descender.
+            ordinary=true;
+            std::vector<std::pair<unsigned,unsigned>> reference;
+            for(unsigned id:{2u,3u,4u}) {
+                run(id);
+                std::vector<std::pair<unsigned,unsigned>> dash;
+                const auto pitch=last.width*last.raster_scale;
+                for(unsigned x=0;x<pitch;++x) {
+                    const auto before=dash.size();
+                    for(unsigned y=0;y<last.height*last.raster_scale;++y) {
+                        const auto pixel=last.rgba[y*pitch+x];
+                        if((pixel>>24)>=120 && (pixel&255)<120)dash.emplace_back(x,y);
+                    }
+                    if(!dash.empty() && dash.size()==before)break;
+                }
+                check(!dash.empty() && (reference.empty() || reference==dash),"secondary name size or baseline drift");
+                reference=std::move(dash);
+            }
+            check(submitted==3 && !original,"missing secondary name");
             std::cout<<'{';
         } else if (mode=="ordinary") {
             ordinary=true;

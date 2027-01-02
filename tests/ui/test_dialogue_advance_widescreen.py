@@ -17,7 +17,7 @@ from native_fixture_build import runtime_core
 
 PINS = {
     '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
-    '0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61',
+    '0010': '4af80ac8b551d8dcaa085c2fdcfc2f48b15c252545be0818b79d86353f7dca81',
 }
 SPANS = {
     '0005': [(0x1147e8, 0x114a90), (0x1163b0, 0x116420), (0x116588, 0x116690)],

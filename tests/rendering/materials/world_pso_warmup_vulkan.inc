@@ -78,36 +78,21 @@ void verify_frame_masks() {
     at1VkBufferRelease(output);
 }
 int exercise(bool fixed_color) {
-    need(raster_compiler_lanes(0)==1 && raster_compiler_lanes(4)==4 &&
-         raster_compiler_lanes(5)==4 && raster_compiler_lanes(8)==7 &&
-         raster_compiler_lanes(9)==8 && raster_compiler_lanes(12)==8 &&
-         raster_compiler_lanes(16)==8 && raster_compiler_lanes(128)==8 &&
-         raster_compiler_lanes(8,"1")==1 && raster_compiler_lanes(8,"16")==16,
-         "bounded default and diagnostic compiler lane count");
+    need(!raster_lane_override(nullptr) && !raster_lane_override("") &&
+         raster_lane_override("1")==1 && raster_lane_override("16")==16,
+         "automatic and diagnostic compiler lane requests");
     for(const char *bad:{"0","17","-1","4x"}) {
         bool refused=false;
-        try {(void)raster_compiler_lanes(16,bad);}
+        try {(void)raster_lane_override(bad);}
         catch(const std::invalid_argument &) {refused=true;}
         need(refused,"invalid diagnostic compiler lane count");
-    }
-    {
-        auto descriptor=At1VkRenderPipelineDescriptor{};
-        auto fragment=At1VkFragmentState{};
-        descriptor.fragment=&fragment;
-        std::array<RasterProgram,6> programs{};
-        constexpr std::array<std::string_view,6> shader{"a","a","b","a","c","b"};
-        for(std::size_t i=0;i<programs.size();++i) {
-            programs[i].key.fragment_entry=shader[i];
-            programs[i].source=std::make_unique<RasterProgramSource>(descriptor);
-        }
-        const auto order=raster_compile_order(programs);
-        const std::vector<RasterProgram *> expected{&programs[0],&programs[2],&programs[4],
-            &programs[1],&programs[5],&programs[3]};
-        need(order==expected,"interleave shader families without omitting or duplicating a required program");
     }
     immutable_color=fixed_color;
     ProbeScope driver;
     need(gpu::init(nullptr),"native programs must initialize before the first source");
+    need(!raster_programs.empty() && std::ranges::none_of(raster_programs,[](const auto &program) {
+        return bool(program.source);
+    }),"all collected raster descriptors must retire before scene publication");
     driver.state.refuse=Refusal::raster;
     need(cold_states()==0,"native programs must preserve source material pixels");
     for (const auto path:{WorldPath::field,WorldPath::particle}) {

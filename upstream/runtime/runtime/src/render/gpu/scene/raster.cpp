@@ -1,7 +1,6 @@
 // Raster classification, material programs and descriptor layouts.
 #include "raster.hpp"
 #include <charconv>
-#include <numeric>
 
 namespace ps2::renderer::gpu::hw {
 namespace internal {
@@ -166,10 +165,7 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 }
 
 At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) {
-    At1VkBufferDescriptor d = At1VkBufferDescriptor{};
-    d.size = std::max<std::uint64_t>(size, 16);
-    d.usage = usage;
-    return at1VkDeviceCreateBuffer(c.device, &d);
+    return scene_buffer(c.device,std::max<std::uint64_t>(size,16),usage);
 }
 
 static At1VkBlendFactor factor_of(std::uint32_t f) {
@@ -213,9 +209,8 @@ bool optional_raster_program(const RasterProgramKey &key) {
         key.vertex_entry=="vs_effect_camera";
 }
 
-At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
+At1VkRenderPipeline raster_material(const At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use) {
-    desc.nativeRaster=true;
     RasterProgramKey key{.layout=desc.layout,.vertex=desc.vertex.module,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
@@ -228,7 +223,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     auto found=std::ranges::find(raster_programs,key,&RasterProgram::key);
     if(found==raster_programs.end()) {
         if(use==PipelineUse::Collect) {
-            raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
+            raster_programs.emplace_back(key,desc,optional_raster_program(key));
             return nullptr;
         }
         if(optional_raster_program(key))return nullptr;
@@ -254,98 +249,28 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     return material;
 }
 
-unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes) {
-    hardware=std::max(1u,hardware);
-    if(override_lanes && *override_lanes) {
-        const std::string_view value(override_lanes);
-        unsigned requested{};
-        const auto result=std::from_chars(value.data(),value.data()+value.size(),requested);
-        if(result.ec!=std::errc{} || result.ptr!=value.data()+value.size() ||
-           requested<1 || requested>16)
-            throw std::invalid_argument("AT1_NATIVE_PROGRAM_LANES must be 1..16");
-        return requested;
-    }
-    // No gameplay or presentation worker is active during scene admission.
-    // Leave one logical CPU for the host and concurrent asset checks on
-    // larger machines. Keep the four-lane floor and the eight-lane ceiling.
-    return std::min(hardware,std::clamp(hardware-1,4u,8u));
-}
-
-std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs) {
-    // Adjacent material variants often share a fragment-stage library. Do
-    // not fill every compiler lane with siblings waiting on that same
-    // driver's library compilation. Interleave independent shader families.
-    std::vector<std::vector<RasterProgram *>> families;
-    std::size_t count=0,max_family=0;
-    for(auto &program:programs)if(program.source) {
-        const auto family=std::ranges::find_if(families,[&](const auto &group) {
-            const auto &key=group.front()->key;
-            return key.fragment==program.key.fragment && key.fragment_entry==program.key.fragment_entry;
-        });
-        auto &group=family==families.end() ? families.emplace_back() : *family;
-        group.push_back(&program);
-        max_family=std::max(max_family,group.size());
-        ++count;
-    }
-    std::vector<RasterProgram *> jobs;
-    jobs.reserve(count);
-    for(std::size_t round=0;round<max_family;++round)
-        for(auto &family:families)
-            if(round<family.size())jobs.push_back(family[round]);
-    return jobs;
+unsigned raster_lane_override(const char *text) {
+    if(!text || !*text)return 0; // TKTE chooses the automatic budget.
+    const std::string_view value(text);
+    unsigned requested{};
+    const auto result=std::from_chars(value.data(),value.data()+value.size(),requested);
+    if(result.ec!=std::errc{} || result.ptr!=value.data()+value.size() ||
+       !requested || requested>raster_compiler::max_lanes)
+        throw std::invalid_argument("AT1_NATIVE_PROGRAM_LANES must be 1..16");
+    return requested;
 }
 
 bool compile_scene_programs() {
-    const auto jobs=raster_compile_order(raster_programs);
-    if(jobs.empty())return false;
-    using Clock=std::chrono::steady_clock;
-    const auto start=Clock::now();
-    std::atomic_size_t next{};
-    std::vector<double> durations(jobs.size());
-    const auto compile=[&] {
-        for(auto index=next.fetch_add(1,std::memory_order_relaxed);index<jobs.size();
-            index=next.fetch_add(1,std::memory_order_relaxed)) {
-            auto &job=*jobs[index];
-            const auto begin=Clock::now();
-            job.pipeline=optional_raster_program(job.key) ?
-                at1VkDeviceTryCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor) :
-                at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
-            durations[index]=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
-        }
-    };
-    const auto requested=std::min(jobs.size(),std::size_t(raster_compiler_lanes(
-        std::thread::hardware_concurrency(),std::getenv("AT1_NATIVE_PROGRAM_LANES"))));
-    std::size_t lanes=1;
-    double utility_ms{};
-    {
-        std::vector<std::jthread> workers;
-        workers.reserve(requested-1);
-        for(std::size_t i=1;i<requested;++i) {
-            try {workers.emplace_back(compile);++lanes;}
-            catch(const std::system_error &) {break;} // existing lanes and caller finish the roster
-        }
-        // The owner prepares compute and surface programs while workers
-        // consume the immutable raster descriptors. It then helps drain
-        // that same queue. Even on failure all workers join here, before
-        // their borrowed layouts and shader modules can be released.
-        const auto begin=Clock::now();
-        if(!prepare_scene_utilities(*g_gpu.ctx))return false;
-        utility_ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
-        compile();
+    const auto stats=raster_compiler::compile(g_gpu.ctx->device,raster_programs,
+        [] {return prepare_scene_utilities(*g_gpu.ctx);},
+        raster_lane_override(std::getenv("AT1_NATIVE_PROGRAM_LANES")));
+    if(!stats)return false;
+    for(const auto &program:raster_programs)if(!program.pipeline) {
+        std::fprintf(stderr,"[native-programs] optional raster program %.*s unavailable; using ordinary material passes\n",
+            int(program.key.fragment_entry.size()),program.key.fragment_entry.data());
     }
-    for(auto *job:jobs) {
-        if(!job->pipeline) {
-            if(!optional_raster_program(job->key))
-                throw std::runtime_error("Cannot create required native raster program");
-            std::fprintf(stderr,"[native-programs] optional raster program %.*s unavailable; using ordinary material passes\n",
-                int(job->key.fragment_entry.size()),job->key.fragment_entry.data());
-        }
-        job->source.reset();
-    }
-    const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f driver_call_sum_ms=%.2f driver_call_max_ms=%.2f utility_ms=%.2f\n",
-        jobs.size(),lanes,elapsed,std::accumulate(durations.begin(),durations.end(),0.),
-        *std::max_element(durations.begin(),durations.end()),utility_ms);
+        stats->programs,stats->lanes,stats->ms,stats->driver_call_sum_ms,stats->driver_call_max_ms,stats->utility_ms);
     return true;
 }
 
@@ -684,13 +609,6 @@ At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout
     return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
-At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups) {
-    auto desc=At1VkPipelineLayoutDescriptor{};
-    desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    desc.descriptorSetLayoutCount=groups.size();desc.descriptorSetLayouts=groups.begin();
-    return at1VkDeviceCreatePipelineLayout(c.device,&desc);
-}
-
 bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
@@ -834,8 +752,7 @@ bool build_layouts(Context &c) {
     if (!G.render_module) return false;
     G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
     if(!G.raster_utility_module) return false;
-    if(const auto *disable=std::getenv("AT1_GPU_EFFECT_CAMERA");
-       (!disable || std::string_view(disable)!="0") && g_native_color_state &&
+    if(g_native_color_state &&
        at1VkDeviceHasFeature(c.device,At1VkFeatureName_ExactEffectProjection))
         G.effect_projection_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_EffectProjection);
     if (G.local_color_pl) {

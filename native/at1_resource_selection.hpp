@@ -1,7 +1,7 @@
 #pragma once
 // Source choice only. Text, DDS and PCM parsers retain their own format/source
 // admission and lifetimes. Selecting a file does not certify its contents.
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -44,7 +44,7 @@ inline Source select(const fs::path &path) {
     return {Origin::replacement,path.lexically_normal()};
 }
 inline Source select_utf8(std::string_view path) {
-    require(at1::utf8::valid(path) && path.find('\0')==path.npos, "path must be UTF-8 without NUL");
+    require(::ps2::utf8::valid(path) && path.find('\0')==path.npos, "path must be UTF-8 without NUL");
     return select(fs::path(std::u8string(path.begin(),path.end())));
 }
 inline void no_links(const fs::path &path) {
@@ -85,7 +85,8 @@ inline void verify(const Source &source, Shape shape) {
             shape==Shape::file ? "selected source must be a regular file" : "selected source must be a directory");
 }
 enum class Slot : std::size_t { text, ui_text, text_edits, textures, texture_locale,
-                              texture_fixes, music, labels, battle_text, movie_subtitles, save_backgrounds, count };
+                              texture_fixes, music, labels, battle_text, movie_subtitles, save_backgrounds,
+                              crystal_help, count };
 struct SlotInfo {
     const char *name, *setting, *environment;
     Shape shape;
@@ -102,6 +103,7 @@ inline constexpr std::array<SlotInfo,static_cast<std::size_t>(Slot::count)> slot
     {"battle_text", "battle_text", "PS2_AT1_BATTLE_TEXT", Shape::file},
     {"movie_subtitles", "", "PS2_AT1_MOVIE_SUBTITLES", Shape::file},
     {"save_backgrounds", "", "PS2_AT1_SAVE_BG_LOCALE", Shape::file},
+    {"crystal_help", "", "PS2_AT1_CRYSTAL_HELP", Shape::file},
 }};
 // A single selected pack is a complete source choice. Missing rows and the
 // literal 'original' both select original data, never a previously chosen pack.
@@ -119,7 +121,7 @@ public:
         input.read(text.data(),static_cast<std::streamsize>(text.size()));
         require(!input.bad() && input.gcount()<=static_cast<std::streamsize>(maximum_bytes), "pack exceeds 64 KiB or cannot be read");
         text.resize(static_cast<std::size_t>(input.gcount()));
-        require(at1::utf8::valid(text) && text.find('\0')==text.npos, "pack must be UTF-8 without NUL");
+        require(::ps2::utf8::valid(text) && text.find('\0')==text.npos, "pack must be UTF-8 without NUL");
         if(text.starts_with("\xef\xbb\xbf"))text.erase(0,3);
         std::istringstream rows(text);std::string line;
         require(bool(std::getline(rows,line)), "pack header is missing");

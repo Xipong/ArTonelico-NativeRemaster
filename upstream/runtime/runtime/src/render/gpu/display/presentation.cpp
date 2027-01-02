@@ -201,6 +201,7 @@ void stop_presentation() {
     drain_surface();
     collect_surface_replacement();
     post::drain();
+    post::g_state.reset(); // join any final notification before unbinding its target
     surface_worker.reset();
     visual_uploads.reset();
     post::render_wake=nullptr;
@@ -214,19 +215,11 @@ bool scheduled_picture_available() {
         has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
 }
 
-namespace detail { extern bool authored_map_selection; }
-
 bool scene_requested() {
     // Bootstrap without a previous selection. Afterwards the host requests
     // a new scene only once the presentation clock and WSI can use it.
     if(!scheduled_picture_available())return true;
-    if (g_present_inflight.load(std::memory_order_acquire)) {
-        // Only one next authored map state can be pinned. The active WSI
-        // receipt owns its color, UI and source until Present returns.
-        const auto shown=display_receipt.visible;
-        return authored_map_selection && shown && g_picture.pointer_source==shown &&
-            display_receipt.ack_source==shown && !g_present_capture.armed();
-    }
+    if (g_present_inflight.load(std::memory_order_acquire))return false;
     return surface_worker->drawable_ready() && host_presentation::boundary.ready();
 }
 
@@ -327,8 +320,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
     auto reservation=output.reserve_frame(visual::completed(),make_blit_group,[] {
-        const auto submitted=post::try_idle() ? g_live_submissions.last :
-            post::g_state->previous_fence.load(std::memory_order_acquire);
+        const auto submitted=post::published_fence();
         const auto complete=at1VkDeviceObserveCompletedPrefix(g_device,submitted);
         require_live_device();
         return visual::Fence{g_live_submissions.epoch,complete};
@@ -362,7 +354,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         fixed ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
         {},scene_time,fixed ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual,
         fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera,
-        !exact_time && !fixed && visual_state::animation_transitions_enabled());
+        !exact_time && !fixed);
     const auto encode_begin=PresentationClock::now();
     const VisualCpuTimer recording;
     auto image_encoder=drawable.begin(g_device,draw_trace::release);

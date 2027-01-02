@@ -10,19 +10,22 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
-from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
-import shlex
-import subprocess
-import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-WINDOWS_TARGET = 'x86_64-pc-windows-gnu'
+CRATE = 'upstream/runtime/core/engine/vulkan'
+# QA can load builders from multiple revisions in one process. Select the
+# matching SOURCE inventory and Core tool, not a module cached on sys.path.
+_engine = runpy.run_path(str(ROOT / 'tools/native_sources.py'))['engine_tool']('tkte_vulkan')
+sync_tree = runpy.run_path(str(ROOT / 'tools/build_workspace.py'))['sync_tree']
+WINDOWS_TARGET = _engine.WINDOWS_TARGET
+cache_lock = _engine.cache_lock
 
 
 def shared_cache_dir(cache_root):
@@ -31,37 +34,12 @@ def shared_cache_dir(cache_root):
     return Path(cache_root) / 'shared-v1'
 
 
+def _project_paths(inputs):
+    return {f'{CRATE}/{name}': digest for name, digest in inputs.items()}
+
+
 def source_binding(project=ROOT):
-    project = Path(project).resolve()
-    files = {}
-    for path in sorted((project / 'upstream/runtime/core/engine/vulkan').rglob('*')):
-        if path.is_file() and 'target' not in path.relative_to(project).parts:
-            files[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return files
-
-
-@contextmanager
-def cache_lock(target_dir):
-    target_dir.mkdir(parents=True, exist_ok=True)
-    with (target_dir / '.at1-build.lock').open('a+b') as lock:
-        if os.name == 'nt':
-            import msvcrt
-            if lock.seek(0, os.SEEK_END) == 0:
-                lock.write(b'\0')
-                lock.flush()
-            while True:
-                lock.seek(0)
-                try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as error:
-                    if error.errno not in (13, 36):
-                        raise
-                    time.sleep(0.1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    return _project_paths(_engine.source_binding(Path(project) / CRATE))
 
 
 @contextmanager
@@ -94,7 +72,7 @@ def windows_sdk_env(env, root, linker, cargo):
         paths = [str(rust / 'bin')]
         if linker:
             paths.append(str(Path(linker).absolute().parent))
-            mingw = rust / 'lib/rustlib' / WINDOWS_TARGET / 'lib/self-contained'
+            mingw = _engine.mingw_runtime(rust)
             if (mingw / 'libgcc.a').is_file():
                 previous = env.get('LIBRARY_PATH')
                 env['LIBRARY_PATH'] = os.pathsep.join([previous, str(mingw)]) if previous else str(mingw)
@@ -109,142 +87,50 @@ def windows_sdk_env(env, root, linker, cargo):
 
 def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None, sdk_root=None,
           cargo=None, jobs=None, dlltool=None):
-    target_dir = Path(target_dir or Path(project) / 'build/vulkan-target').resolve()
-    # Cargo's own lock ends before the archive is copied. Hold this lock until
-    # its immutable snapshot and receipt have been published for this checkout.
-    with cache_lock(target_dir):
-        return _build(project=project, target=target, target_dir=target_dir,
-                      sdk=sdk, linker=linker, cargo=cargo, jobs=jobs, dlltool=dlltool, sdk_root=sdk_root)
-
-
-def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool, sdk_root):
     project = Path(project).resolve()
-    inputs = source_binding(project)
-    if 'upstream/runtime/core/engine/vulkan/Cargo.lock' not in inputs:
-        raise RuntimeError('Vulkan renderer requires its checked-in Cargo.lock')
-    target_dir = Path(target_dir or project / 'build/vulkan-target').resolve()
-    # Cargo's path-crate fingerprint and bindgen's absolute header dependency
-    # must refer to the same location across agent checkouts. Preserve mtimes
-    # only for byte-identical inputs, remove deleted files, and verify both
-    # sides. The target-directory lock covers staging as well as compilation.
-    spec = spec_from_file_location('_at1_vulkan_workspace', Path(__file__).with_name('build_workspace.py'))
-    workspace = module_from_spec(spec)
-    spec.loader.exec_module(workspace)
-    # Keep staged inputs outside Cargo's output tree. The mixed cache reused
-    # an older build script and linked an incomplete shader registry.
-    staged = target_dir / 'crate-source'
-    cargo_target = target_dir / 'cargo'
-    workspace.sync_tree(project / 'upstream/runtime/core/engine/vulkan', staged / 'upstream/runtime/core/engine/vulkan',
-                        names=(name.removeprefix('upstream/runtime/core/engine/vulkan/') for name in inputs))
-    if source_binding(staged) != inputs or source_binding(project) != inputs:
-        raise RuntimeError('Vulkan sources changed during staging')
-    manifest = staged / 'upstream/runtime/core/engine/vulkan/Cargo.toml'
-    lock = manifest.with_name('Cargo.lock')
+    target_dir = Path(target_dir or project / 'build/vulkan-target').absolute()
     env = os.environ.copy()
     if os.name == 'nt' and sdk_root is not None:
         windows_sdk_env(env, sdk_root, linker, cargo)
-    cargo = str(cargo or env.get('CARGO', 'cargo'))
-    if linker:
-        if not target:
-            raise ValueError('a Vulkan cross-linker requires an explicit Rust target')
-        # LLVM multicall tools dispatch by argv[0]; do not resolve symlinks.
-        linker = Path(os.path.abspath(linker))
-        if sdk is not None:
-            if os.name != 'nt' and linker.suffix.lower() == '.exe':
-                raise ValueError('A Windows fixture DLL requires a host cross-linker, not Windows clang.exe with Linux paths')
-            env['CARGO_TARGET_' + target.upper().replace('-', '_') + '_LINKER'] = str(linker)
-    if target == WINDOWS_TARGET:
-        # Production emits only a static archive: no target linker is invoked.
-        # Import libraries still require a dlltool executable for the host OS.
-        candidate = Path(dlltool or env.get('AT1_VK_DLLTOOL', '')) if (dlltool or env.get('AT1_VK_DLLTOOL')) else None
-        if candidate is None and linker and (os.name == 'nt' or linker.suffix.lower() != '.exe'):
-            adjacent = linker.with_name('llvm-dlltool' + linker.suffix)
-            if adjacent.is_file():
-                candidate = adjacent
-        if candidate is None:
-            found = shutil.which('x86_64-w64-mingw32-dlltool') or shutil.which('llvm-dlltool')
-            candidate = Path(found) if found else None
-        if candidate is not None:
-            flags = env.get('CARGO_ENCODED_RUSTFLAGS', '')
-            if not flags and env.get('RUSTFLAGS'):
-                flags = '\x1f'.join(shlex.split(env['RUSTFLAGS']))
-            env['CARGO_ENCODED_RUSTFLAGS'] = (flags + '\x1f' if flags else '') + '-C\x1fdlltool=' + os.path.abspath(candidate)
-        clang_args = shlex.split(env.get('BINDGEN_EXTRA_CLANG_ARGS', ''))
-        # Native bindgen skips the target when HOST == TARGET. Windows libclang
-        # defaults to MSVC there, which makes the Vulkan enums signed.
-        if not any(arg in ('-target', '--target') or arg.startswith('--target=') for arg in clang_args):
-            clang_args.append('--target=' + target)
-        if '-ffreestanding' not in clang_args:
-            clang_args.append('-ffreestanding')
-        if linker:
-            toolchain = linker.parent.parent
-            for relative in ('x86_64-w64-mingw32/include', 'generic-w64-mingw32/include', 'include'):
-                include = toolchain / relative
-                if (include / 'stdint.h').is_file() and (relative != 'include' or (include / 'crtdefs.h').is_file()):
-                    clang_args += ['-isystem', include.as_posix()]
-                    break
-        env['BINDGEN_EXTRA_CLANG_ARGS'] = shlex.join(clang_args)
-    operation = ['build'] if sdk is not None else ['rustc', '--lib', '--crate-type', 'staticlib']
-    command = [cargo, *operation, '--manifest-path', str(manifest), '--locked',
-               '--release', '--target-dir', str(cargo_target)]
-    if sdk is not None:
-        command.extend(['--features', 'shader-fixtures'])
-    if target:
-        command += ['--target', target]
-    if jobs:
-        command += ['--jobs', str(jobs)]
-    subprocess.run(command, env=env, check=True, stdout=sys.stderr)
-    if source_binding(project) != inputs or source_binding(staged) != inputs:
-        raise RuntimeError('Vulkan sources changed during compilation; rebuild the current source')
-    directory = cargo_target / target / 'release' if target else cargo_target / 'release'
-    library = directory / ('at1_vulkan.lib' if target and 'msvc' in target
-                           else 'libat1_vulkan.a')
-    if not library.is_file():
-        raise RuntimeError('Cargo did not produce the Vulkan renderer static library: ' + str(library))
-    with library.open('rb') as stream:
-        library_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-    if sdk is not None:
-        sdk = Path(sdk).resolve()
-        sdk.mkdir(parents=True, exist_ok=True)
-        workspace.sync_tree(staged / 'upstream/runtime/core/engine/vulkan/include', sdk / 'include')
-        (sdk / 'lib').mkdir(exist_ok=True)
+    # Stable paths across checkouts keep bindgen dependencies reusable. Keep
+    # staged inputs outside Cargo's outputs to avoid stale shader registries.
+    staged = target_dir / 'crate-source' / CRATE
+
+    def stage(crate, names):
+        sync_tree(crate, staged, names=names)
+        return staged
+
+    def fixture(library, inputs, library_sha):
+        root = Path(sdk).resolve()
+        sync_tree(staged / 'include', root / 'include')
+        (root / 'lib').mkdir(exist_ok=True)
         fixture_libraries = {}
         for name in (library.name, 'at1_vulkan.dll', 'libat1_vulkan.dll.a',
                      'libat1_vulkan.so', 'libat1_vulkan.dylib'):
-            source = directory / name
+            source = library.parent / name
             if source.is_file():
-                destination = sdk / 'lib' / name
+                destination = root / 'lib' / name
                 shutil.copy2(source, destination)
                 with destination.open('rb') as stream:
                     fixture_libraries[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if fixture_libraries.get(library.name) != library_sha:
+            raise ValueError('Vulkan fixture archive changed during publication')
         record = {'implementation': 'at1-vulkan', 'target': target,
-                  'cargo_lock_sha256': hashlib.sha256(lock.read_bytes()).hexdigest(),
+                  'cargo_lock_sha256': inputs['Cargo.lock'],
                   'library_sha256': library_sha, 'fixture_libraries': fixture_libraries,
-                  'sources': inputs}
-        (sdk / 'build-receipt.json').write_text(json.dumps(record, indent=2) + '\n')
-        return sdk / 'lib' / library.name
+                  'sources': _project_paths(inputs)}
+        (root / 'build-receipt.json').write_text(json.dumps(record, indent=2) + '\n')
+        return root / 'lib' / library.name
 
-    # Different source checkouts may share the Cargo object cache. Preserve the
-    # exact completed archive until the C++ link and receipt publication finish.
-    artifact = target_dir / 'artifacts' / library_sha / library.name
-    artifact.parent.mkdir(parents=True, exist_ok=True)
-    if artifact.exists():
-        with artifact.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
-                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
-    else:
-        with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            with library.open('rb') as source:
-                shutil.copyfileobj(source, stream)
-        os.replace(temporary, artifact)
-    return artifact
+    return _engine.build(project / CRATE, target_dir, stage=stage, target=target, jobs=jobs, env=env,
+                         cargo=cargo, linker=linker, dlltool=dlltool or env.get('AT1_VK_DLLTOOL'),
+                         fixture=fixture if sdk is not None else None)
 
 
 def fixture_library_digest(sdk, name, receipt):
     """Check the SDK archive and the loaded shared library when its digest is available."""
     directory = Path(sdk) / 'lib'
-    archive_name = 'at1_vulkan.lib' if 'msvc' in (receipt.get('target') or '') else 'libat1_vulkan.a'
+    archive_name = _engine.archive_name(receipt.get('target'))
     with (directory / archive_name).open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != receipt['library_sha256']:
             raise ValueError(f'Vulkan archive does not match the build receipt in {sdk}')
@@ -260,7 +146,9 @@ def main():
     p.add_argument('--project', type=Path, default=ROOT)
     p.add_argument('--target')
     p.add_argument('--target-dir', type=Path)
-    p.add_argument('--sdk', type=Path)
+    output = p.add_mutually_exclusive_group()
+    output.add_argument('--sdk', type=Path)
+    output.add_argument('--copy-to', type=Path, help='publish an independent archive for a local CMake graph')
     if os.name == 'nt':
         from windows_toolchain import SDK_ROOT
         p.add_argument('--sdk-root', type=Path, default=SDK_ROOT, help='Windows host tools, not fixture output')
@@ -268,7 +156,18 @@ def main():
     p.add_argument('--cargo')
     p.add_argument('--dlltool', type=Path, help='host llvm-dlltool or MinGW dlltool for Windows imports')
     p.add_argument('--jobs', type=int)
-    print(build(**vars(p.parse_args())))
+    args = vars(p.parse_args())
+    destination = args.pop('copy_to')
+    archive = build(**args)
+    if destination is not None:
+        # A shared Cargo cache may already be rebuilding another checkout.
+        # Copy only the immutable snapshot and atomically replace the local output.
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+            staged = Path(temp) / archive.name
+            shutil.copyfile(archive, staged)
+            staged.replace(destination)
+    print(archive)
 
 
 if __name__ == '__main__':

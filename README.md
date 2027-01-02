@@ -18,6 +18,10 @@ Settings** на титуле и **System → PC Settings** в игре. Япон
 [Импорт данных](docs/content/resources/component-data-format.md) ·
 [Руководство игрока](docs/player/README.md) · [Steam Deck и Proton](docs/player/steam-deck.md)
 
+## Лаунчер альфы
+
+Если рядом с `ArTonelico.exe` есть **`Elemia.exe`**, откройте его для выбора языка и независимого обновления движка и лаунчера. Для игры сеть не нужна. Прямой запуск PLAYER по-прежнему работает. [Установка и сборка Elemia](launcher/UPDATES.md).
+
 ## Исходники
 
 EE AOT и VU0 исполняют игру. Vulkan-рендерер использует собственные ресурсы сцены и выбирает визуальное время независимо от игрового тика. [Карта кода](docs/PROJECT_MAP.md) · [Нативный пайплайн](docs/build/native-only-pipeline.md)

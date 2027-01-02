@@ -1,7 +1,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_game_data_layout.hpp"
 #include "at1_audio_contract.hpp"
-#include "native_adx.hpp"
+#include "ps2/native_adx.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
@@ -449,10 +449,49 @@ void check_music_tail() {
     mono::reset();
 }
 
+void check_damaged_handoff() {
+    std::ifstream track(audio_root / "music.adx", std::ios::binary);
+    fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+    const MusicReference original(61);
+    check(iop::native_music::configure_game_lossless(at1_native_music::retail_sha256,
+          audio_root / "damaged.txt"), "lossless header was not accepted");
+    mono::initialize();
+    start(0, 61);
+    constexpr unsigned saved = 8192 + music_tick;
+    const auto verify = [&](unsigned first, unsigned end) {
+        for (auto frame = first; frame < end; frame += music_tick) {
+            const auto tick = next_music();
+            if (frame < 12288) {
+                for (const auto &sample : tick)
+                    check(sample[0] == 101 && sample[1] == -202, "early fallback before damaged page");
+            } else compare_music(tick, original, frame);
+        }
+    };
+    verify(0, saved);
+    control(1, 0, 61);
+    state::Writer snapshot;
+    mono::source_state(snapshot);
+    control(2, 0, 61);
+    verify(saved, 16384);
+    state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    mono::source_state(restore);
+    MusicFrames paused{};
+    check(!try_music(paused) && paused == MusicFrames{}, "restored HD cue ignored pause");
+    control(2, 0, 61);
+    verify(saved, 16384);
+    mono::reset();
+    iop::native_music::disable_game_lossless();
+}
+
 void check_first_block(std::string_view phase) {
     std::ifstream track(audio_root / "music.adx", std::ios::binary);
     fixture_music.assign(std::istreambuf_iterator<char>(track), {});
     const MusicReference reference(61);
+    if (phase == "pack-prefetch" || phase == "pack-ready") {
+        check(iop::native_music::configure_game_lossless(at1_native_music::retail_sha256,
+              audio_root / "partial.txt"), "partial music pack did not load");
+        phase.remove_prefix(5);
+    }
     first_block.mode = phase;
     const bool resident = phase == "prefetch" || phase == "ready";
     mono::initialize();
@@ -791,10 +830,21 @@ int main(int argc, char **argv) {
             for (unsigned attempt = 0; attempt < 3000 && music_reads.load() < prior_reads; ++attempt)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             check(music_reads.load() >= prior_reads, "initial lanes did not publish their first chunks");
-            // Consume one more tick past chunk one to observe the old lanes'
-            // second publication before arming the restore-only read gate.
-            for (unsigned frame = 0; frame <= 4096; frame += music_tick)
+            // File reads can finish independently of PCM publication. Both
+            // first chunks precede the second-page reads above, so compare
+            // them mixed. At the second-chunk boundary, validate each lane
+            // independently: next_music waits for any playable lane, not both.
+            // A simultaneous second-chunk publication is not a restore contract.
+            for (unsigned frame = 0; frame < 4096; frame += music_tick)
                 compare_music(next_music(), reference, frame, two_cues ? &reference : nullptr, frame);
+            if (two_cues) control(1, 0, 45);
+            compare_music(next_music(), reference, 4096);
+            if (two_cues) {
+                control(1, 0, 120);
+                control(2, 0, 45);
+                compare_music(next_music(), reference, 4096);
+                control(2, 0, 120);
+            }
             restore_delay.store(two_cues ? RestoreDelay::both_cues : RestoreDelay::second_page);
             std::binary_semaphore restored(0);
             std::exception_ptr failure;
@@ -823,6 +873,11 @@ int main(int argc, char **argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--synchronous-prefix") {
             audio_root = argv[2];
             synchronous_prefix(argv[3]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--damaged-handoff") {
+            audio_root = argv[2];
+            check_damaged_handoff();
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--music-tail") {

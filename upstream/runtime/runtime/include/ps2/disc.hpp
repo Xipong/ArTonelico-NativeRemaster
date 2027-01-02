@@ -8,6 +8,8 @@ namespace ps2::disc {
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
 // to the offline importer, not to the running game or a developer fallback.
 bool open_installation(const std::string &directory);
+// Pin the immutable program already admitted by this mount.
+AssetBytes program_image();
 // Preparation owns a private, fully validated installation. It is safe to
 // run on a startup worker while the old mount (or no mount) remains visible.
 // Only the session owner may publish, exactly once, before game consumers.
@@ -17,9 +19,8 @@ public:
     PreparedInstallation(PreparedInstallation &&) noexcept = default;
     PreparedInstallation &operator=(PreparedInstallation &&) noexcept = default;
     explicit operator bool() const noexcept { return bool(state_); }
-    // Read only from this candidate, never the active revision. The boot
-    // reader is a private source (mount zero), not a live IOP descriptor.
-    NativeFile program() const;
+    // Read only from this candidate, never the active revision.
+    AssetBytes program() const;
     AssetBytes named_resource(std::string_view name, std::size_t limit) const;
 private:
     struct State;

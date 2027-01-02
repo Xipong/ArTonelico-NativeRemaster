@@ -24,20 +24,6 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
     return SeedDepthValue{raw,fragment_z || !origin};
 }
 
-static At1VkTexture allocate_feedback(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot) {
-    auto desc=At1VkTextureDescriptor{};
-    desc.size={width,height,1};
-    desc.format=format;
-    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
-    desc.sceneSnapshot=snapshot;
-    return at1VkDeviceCreateTexture(device,&desc);
-}
-
-At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot) {
-    const auto image=allocate_feedback(device,width,height,format,snapshot);
-    if (!image)throw std::runtime_error("Cannot allocate sampled feedback image");
-    return image;
-}
 
 bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcept {
     // One flat source origin supplies both the raw export and the fixed
@@ -155,164 +141,6 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
     return Barrier::other;
 }
 
-bool clear_depth_planes(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
-                        scene_snapshot_batch::Rect area,At1VkText label) {
-    if (!raw && !floating)return true;
-    auto exact=At1VkRenderPassColorAttachment{};
-    exact.view=raw;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-    exact.clearValue.uint32[0]=value;
-    auto depth=At1VkRenderPassDepthStencilAttachment{};
-    depth.view=floating;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-    depth.depthClearValue=float(value)/16777216.f;
-    auto desc=At1VkRenderPassDescriptor{};
-    desc.label=label;
-    desc.colorAttachmentCount=raw ? 1 : 0;
-    desc.colorAttachments=raw ? &exact : nullptr;
-    desc.depthStencilAttachment=floating ? &depth : nullptr;
-    desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
-    desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
-    const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-    if (!pass)return false;
-    at1VkRenderPassEnd(pass);
-    return true;
-}
-
-bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source,At1VkEncoder encoder) {
-    if(integer) {
-        if(encoder)integer_initialization.use(encoder);
-        return true;
-    }
-    if(!width || !height)return false;
-    auto desc=At1VkTextureDescriptor{};
-    desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|
-        At1VkTextureUsage_Storage|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
-    if(g_gpu.covered_field_pl)desc.usage|=At1VkTextureUsage_InputAttachment;
-    const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
-        "graphics",trace_source,width,height,std::chrono::microseconds(250));
-    if(encoder) {
-        ::at1::vulkan::UploadStream initializer(g_gpu.ctx->device);
-        auto capture=initializer.capture();
-        using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-        Image image(at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc),at1VkTextureRelease);
-        if(!image)return false;
-        auto receipt=capture.seal();
-        receipt.use(encoder);
-        integer_initialization=std::move(receipt);
-        integer=image.release();
-    } else integer=at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc);
-    return integer!=nullptr;
-}
-
-void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
-                                     bool full_raster_read) {
-    const auto recording=!integer || integer_materialization ? at1VkEncoderGetRecordingId(encoder) : 0;
-    bool retry=false;
-    if(integer) {
-        if(!integer_initialization.pending())integer_materialization.reset();
-        else if(integer_materialization && integer_materialization->recording!=recording) {
-            IntegerMaterialization::restore(*this,*integer_materialization);
-            retry=true;
-        }
-        integer_initialization.use(encoder);
-        if(!retry)return;
-    }
-    if(!floating)floating=texture;
-    if(!encoder || !floating)throw std::logic_error("Integer depth materialization has no recorder or D32 owner");
-    if(!deferred_integer_clear && !raster_supplies_integer())
-        throw std::logic_error("Independent integer depth has no retained raw representation");
-    if(!integer) {
-        auto materialization=std::make_unique<IntegerMaterialization>(*this,recording);
-        if(!allocate_integer(width,height,0,encoder))throw std::runtime_error("Cannot allocate demanded integer depth");
-        integer_materialization=std::move(materialization);
-    }
-    try {
-        if(deferred_integer_clear && !(full_raster_read && authority==DepthAuthority::raster)) {
-            if(!clear_depth_planes(encoder,integer,nullptr,*deferred_integer_clear))
-                throw std::runtime_error("Cannot initialize demanded integer depth");
-            deferred_integer_clear.reset();
-        } else {
-            // A D32-only import has no separately retained raw baseline. A
-            // full raw read also needs every raster-derived texel immediately,
-            // so its export initializes the image without a preceding clear.
-            native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
-            deferred_integer_clear.reset();
-            authority=DepthAuthority::paired_from_raster;
-            reset_dirty_integer();
-            // This export already served an integer consumer. Preserve its
-            // demand so later native writers retain bounded export regions.
-            sampled_integer_=true;
-        }
-        integer_materialization->recording=recording;
-    } catch(...) {
-        IntegerMaterialization::restore(*this,std::move(*integer_materialization));
-        integer_materialization.reset();
-        export_binding.reset();
-        integer_initialization={};
-        at1VkTextureRelease(std::exchange(integer,nullptr));
-        throw;
-    }
-}
-
-void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
-                               scene_snapshot_batch::Rect requested) {
-    const scene_snapshot_batch::Rect extent{0,0,width,height};
-    const bool full_read=!requested.area() || scene_snapshot_batch::intersection(extent,requested)==extent;
-    materialize_integer(encoder,width,height,floating,full_read);
-    // A resident paired image still has a raw consumer. Keep that demand
-    // when the next native writer chooses how tightly to track dirty depth.
-    if (!integer_pending()) {
-        sampled_integer_=true;
-        return;
-    }
-    const auto frame=tail_trace::source_frame;
-    const bool trace=tail_trace::includes(frame);
-    const auto begin=trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    if (!floating) floating=texture;
-    if (!encoder || !floating || !integer || !width || !height)
-        throw std::runtime_error("Native integer depth export has no source");
-    // One descriptor belongs to this exact-depth owner. Repeated samples of
-    // the same private D32 output reuse it; a different view replaces it.
-    sampled_integer_=true;
-    if (!integer_pending_in(requested)) return;
-    const auto dirty=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
-    const auto box=requested.area() ? scene_snapshot_batch::intersection(dirty,requested) : dirty;
-    if (!box.area())return;
-    const bool raster=authority==DepthAuthority::raster;
-    std::uint64_t pixels=0;
-    const auto publish=[&](auto part) {
-        native_depth_sync.sync_authored_depth(encoder,floating,integer,part,raster,export_binding);
-        pixels+=part.area();
-    };
-    if (!dirty_regions.empty() || (raster && box!=dirty)) {
-        const auto prior=dirty_regions.empty() ? std::span(&dirty,1) :
-            std::span<const scene_snapshot_batch::Rect>(dirty_regions);
-        std::vector<scene_snapshot_batch::Rect> exported,remaining;
-        for (const auto region:prior) {
-            const auto part=scene_snapshot_batch::intersection(region,box);
-            if (part.area()) {
-                // Only disjoint D32-derived regions may be coalesced. Independent
-                // writes can overlap, and each must preserve the untouched gaps.
-                if (raster) exported.push_back(part);
-                else publish(part);
-            }
-            scene_snapshot_batch::outside(region,part,[&](auto rest){remaining.push_back(rest);});
-        }
-        if (raster) scene_snapshot_batch::emit_copy_regions(exported,publish);
-        dirty_regions=std::move(remaining);
-        dirty_integer_={};
-        for (const auto rest:dirty_regions) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
-        if (raster && dirty_regions.size()>raster_export_region_limit) dirty_regions.clear();
-    } else {
-        publish(box);
-        dirty_integer_={};
-        if(box!=dirty)scene_snapshot_batch::outside(dirty,box,[&](auto rest) {
-            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
-        });
-    }
-    if (!dirty_integer_.area())authority=raster ? DepthAuthority::paired_from_raster : DepthAuthority::paired;
-    if (trace && pixels) tail_trace::event("scene-depth-export",frame,raster,pixels,begin,tail_trace::Clock::now());
-}
 
 void publish_shared_depth() {
     if (!SC.target().valid || !SC.target().depth || !SC.target().gen || !SC.target().gen->depth_owner) return;
@@ -339,23 +167,20 @@ void publish_depth_write(bool depth) {
     }
 }
 
-static void make_depth(Gen &g,std::uint64_t trace_source=0) {
-    if (g.depth_owner) return;
+static void make_raster_depth(Gen &g,std::uint64_t trace_source=0) {
     auto owner = std::make_shared<SceneDepth>();
-    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
-    td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
-    td.mipLevelCount = 1;
-    td.format = At1VkTextureFormat_D32Float;
-    // Retained native seeds can restore this canonical D32 plane directly.
-    td.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_Sampled |
-        At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst;
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
                                            "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
-        owner->texture = at1VkDeviceCreateTexture(g_gpu.ctx->device,&td);
+        owner->texture = scene_raster_depth(g_gpu.ctx->device,g.w,g.h);
     }
     g.depth = owner->texture;
     g.depth_owner = std::move(owner);
+}
+
+static void make_depth(Gen &g,std::uint64_t trace_source=0) {
+    if (g.depth_owner) return;
+    make_raster_depth(g,trace_source);
     g.depth_owner->allocate_integer(g.w,g.h,trace_source);
 }
 
@@ -378,13 +203,10 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w , std::uint3
     // or texture aliases through the bridge (including after a readback).
     // Transfer only unleased backing storage; all picture IDs, cached groups,
     // attachment layout and author history belong to the old generation.
-    for (auto &entry : LV.recycled) {
-        if(g->color)break;
-        if (!entry || !entry->sealed_color.expired() ||
-            (entry->color_storage && entry->color_storage.use_count()!=1) ||
-            entry->w != w || entry->h != h ||
-            entry->logical_w != logical_w || entry->logical_h != logical_h || entry->scale != c.scale) continue;
-        auto spare = std::move(entry);
+    if (!g->color) if (auto spare=LV.recycled.take([&](const Gen &entry) {
+        return entry.sealed_color.expired() && (!entry.color_storage || entry.color_storage.use_count()==1) &&
+            entry.w==w && entry.h==h && entry.logical_w==logical_w && entry.logical_h==logical_h && entry.scale==c.scale;
+    })) {
         g->color_storage=std::move(spare->color_storage);
         g->color = std::exchange(spare->color, nullptr);
         g->backdrop_pixels=std::move(spare->backdrop_pixels);
@@ -394,24 +216,15 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w , std::uint3
             g->depth_owner->checkpoint_z={};
             g->depth = g->depth_owner->texture;
         }
-        break;
     }
     if(trace_source) {
         const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1);
         hitch_history::mark("display-bank-recycle-mask","graphics",trace_source,g->id,recycled);
     }
-    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
-    td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
-    td.mipLevelCount = 1;
-    td.format = At1VkTextureFormat_RGBA8Unorm;
-    td.trackDisplayPaint=logical_w!=0;
-    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_Storage | At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferSrc;
-    if (g_gpu.local_color_pl) td.usage |= At1VkTextureUsage_InputAttachment;
-    if (logical_w) td.usage |= At1VkTextureUsage_TransferDst;
     if (!g->color) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
                                            "graphics",trace_source,w,h,std::chrono::microseconds(250));
-        if(auto texture=at1VkDeviceCreateTexture(c.device,&td)) {
+        if(auto texture=scene_color(c.device,w,h,logical_w!=0,bool(g_gpu.local_color_pl))) {
             g->color_storage=SceneColorStorage(texture,at1VkTextureRelease);
             g->color=g->color_storage.get();
         }
@@ -468,79 +281,18 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source)
 
 void recycle_source_snapshot(Gen *g) {
     if (!g || !g->source_snapshot_bytes) return;
-    if (!g->obsolete_extent && g->source_snapshot && g_scene_shadow_bytes<=LV.cap_bytes) {
-        for (auto &slot:LV.free_sources) if (!slot.storage.texture) {
-            slot.w=g->w;slot.h=g->h;
-            slot.storage.texture=std::exchange(g->source_snapshot,nullptr);
-            slot.storage.bytes=std::exchange(g->source_snapshot_bytes,0);
-            return;
-        }
-    }
+    if (!g->obsolete_extent && g->source_snapshot && g_scene_shadow_bytes<=LV.cap_bytes &&
+        LV.feedback_cache.retain(g->w,g->h,g->source_snapshot,g->source_snapshot_bytes))return;
     g->release_source_snapshot();
 }
 
-static void retire_idle_shadows(SceneWork::ShadowExtent drawable) {
-    for (auto it=LV.shadows.begin();it!=LV.shadows.end();) {
-        if (it->first==drawable || it->second.recording==LV.shadow_recording) { ++it; continue; }
-        if (LV.last_shadow==&it->second) LV.last_shadow=nullptr;
-        it=LV.shadows.erase(it);
-    }
-}
-
-const SceneShadow *scene_shadow(const Gen &g,bool acquire,const char **failure) try {
-    const SceneWork::ShadowExtent extent{std::uint32_t(g.w),std::uint32_t(g.h)};
-    auto *shadow=extent==LV.last_shadow_extent ? LV.last_shadow : nullptr;
-    if (!shadow) {
-        const auto existing=LV.shadows.find(extent);
-        if (existing!=LV.shadows.end()) shadow=&existing->second;
-        else if (!acquire) return nullptr;
-        else {
-            const auto bytes=std::uint64_t(g.w)*g.h*4;
-            const auto over_budget=[&] {
-                return g_scene_shadow_bytes>LV.cap_bytes || bytes>LV.cap_bytes-g_scene_shadow_bytes;
-            };
-            if (over_budget()) {
-                release_idle_source_snapshots();
-                retire_idle_shadows({scene_output.width,scene_output.height});
-                if (over_budget()) {
-                    if (failure) *failure="scene snapshot memory budget";
-                    return nullptr;
-                }
-            }
-            const auto slot=LV.shadows.try_emplace(extent).first;
-            shadow=&slot->second;
-            try {
-                shadow->texture=allocate_feedback(g_gpu.ctx->device,g.w,g.h,At1VkTextureFormat_RGBA8Unorm,true);
-                if (!shadow->texture) {
-                    LV.shadows.erase(slot);
-                    if (failure)*failure="scene snapshot allocation";
-                    return nullptr;
-                }
-            } catch (...) {
-                LV.shadows.erase(slot);
-                throw;
-            }
-            shadow->bytes=bytes;
-            g_scene_shadow_bytes+=bytes;
-        }
-        LV.last_shadow_extent=extent;
-        LV.last_shadow=shadow;
-    }
-    if (acquire) shadow->recording=LV.shadow_recording;
-    return shadow;
-} catch (const std::bad_alloc &) {
-    if (failure) *failure="scene snapshot allocation";
-    return nullptr;
+const SceneShadow *scene_shadow(const Gen &g,bool acquire,const char **failure) {
+    return LV.feedback_cache.image(g_gpu.ctx->device,{unsigned(g.w),unsigned(g.h)},
+        {scene_output.width,scene_output.height},acquire,g_scene_shadow_bytes,LV.cap_bytes,failure);
 }
 
 void make_source_snapshot(Gen &g) {
-    if(g.source_snapshot) return;
-    for (auto &slot:LV.free_sources) {
-        if (!slot.storage.texture || slot.w!=g.w || slot.h!=g.h) continue;
-        g.source_snapshot=std::exchange(slot.storage.texture,nullptr);
-        g.source_snapshot_bytes=std::exchange(slot.storage.bytes,0);
-        return;
-    }
+    if(g.source_snapshot || LV.feedback_cache.reuse(g.w,g.h,g.source_snapshot,g.source_snapshot_bytes))return;
     g.source_snapshot=allocate_feedback(g_gpu.ctx->device,g.w,g.h,At1VkTextureFormat_RGBA8Unorm,false);
     if (!g.source_snapshot)return;
     g.source_snapshot_bytes=std::uint64_t(g.w)*g.h*4;
@@ -599,8 +351,10 @@ Gen &private_source_planes(At1VkEncoder encoder,const Gen &surface) {
         // reader is abandoned. The next reader imports it and replays its seed.
         ::at1::vulkan::UploadStream initializer(LV.ctx.device);
         auto capture=initializer.capture();
-        make_depth(*next);
-        if (!next->depth || !next->depth_owner->integer)
+        // A superseded color has no external Z reader. Its replay requests
+        // an integer plane only if an actual draw or seed needs one.
+        make_raster_depth(*next);
+        if (!next->depth)
             throw std::runtime_error("Cannot allocate private source depth");
         LV.source_depth_initialization=capture.seal();
         target=std::move(next);

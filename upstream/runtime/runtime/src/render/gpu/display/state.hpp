@@ -4,8 +4,9 @@
 // Source recording, submission and presentation retain their original ownership.
 
 #include "at1_scene_epoch.hpp"
+#include "caption_arena.hpp"
 #include "at1_field_camera.hpp"
-#include "../sprite_texture_bounds.hpp"
+#include "sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
 #include "vulkan_descriptors.hpp"
 #include "at1_surface_resources.hpp"
@@ -17,6 +18,7 @@
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
 #include "surface_compositor.hpp"
+#include "submission_queue.hpp"
 #include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "visual_clock.hpp"
@@ -27,7 +29,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_projected_strip.hpp"
 #include "native_capture_readback.hpp"
-#include "../capture_completion.hpp"
+#include "capture_completion.hpp"
 #include "ps2/state.hpp"
 #include "ps2/source_frame_range.hpp"
 #include "../overlay.hpp"
@@ -36,6 +38,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_canvas.hpp"
+#include "resource_pool.hpp"
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
@@ -52,7 +55,7 @@
 
 #include <at1/vulkan.h>
 #include <at1/vulkan_upload_stream.hpp>
-#include "../present_capture.hpp"
+#include "present_capture.hpp"
 #ifdef _WIN32
 #include "vulkan_pipeline_cache.hpp"
 #endif
@@ -63,7 +66,6 @@
 #include <bit>
 #include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -78,6 +80,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -85,9 +88,7 @@
 #include <future>
 #include <type_traits>
 #include <unordered_map>
-#ifdef __linux__
-#include <pthread.h>
-#endif
+#include "submission_worker.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -186,7 +187,6 @@ struct PreparedSource {
     hw::SceneTexture texture;
     std::optional<hw::VisualPublication> visual;
     std::uint64_t layout{};
-    bool authored_only{};
 };
 
 extern std::optional<PreparedSource> prepared_source;
@@ -224,25 +224,7 @@ struct WindowLayer {
     std::shared_ptr<const Payload> gpu;
     void use(At1VkEncoder) const;
 
-    // Visual recording and submission own these readers on the same thread.
-    // Only their successful image submission can retire a recorded slot.
-    // Vulkan command lists retain the resources, not the C++ Payload wrapper.
-    class Pool {
-        struct Slot {
-            std::shared_ptr<Payload> payload;
-            At1VkSubmissionIndex last_submit{};
-            bool recorded{};
-        };
-        std::array<Slot,4> slots_{};
-        static bool reusable(const Slot &slot,At1VkSubmissionIndex completed);
-    public:
-        std::shared_ptr<Payload> acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed);
-        void remember(const std::shared_ptr<Payload> &payload,At1VkSubmissionIndex completed);
-        bool exclusive(const std::shared_ptr<const Payload> &payload);
-        void record(const Payload *payload);
-        void submitted(At1VkSubmissionIndex fence);
-        void clear();
-    };
+    using Pool=CompletedResourcePool<Payload,4>;
 };
 
 extern at1::window_ui::Pictures<WindowLayer> g_window_pictures;
@@ -293,6 +275,7 @@ struct SourceCommands {
 extern SourceCommands g_commands;
 extern std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 extern std::vector<std::uint32_t> g_arena;
+extern CaptionArena g_caption_arena;
 
 namespace owned_image=hw::native_image;
 
@@ -347,26 +330,15 @@ struct Job {
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
-    void (*render_wake)(){}; // captured before handing off this job
-
 };
 
-struct State {
-    // Every queued encoder reserves one of the two existing GPU credits.
-    static constexpr unsigned capacity=2;
-    std::array<Job,capacity> handoffs;
-    std::atomic<std::uint32_t> issued{},returned{};
-    std::atomic<At1VkSubmissionIndex> previous_fence{};
-    unsigned outstanding() const {
-        return issued.load(std::memory_order_relaxed)-returned.load(std::memory_order_acquire);
-    }
-    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for AT1_VULKAN_CPU_TRACE_FRAMES
-};
-
-extern State * g_state;
+// Every queued encoder reserves one of the two existing GPU credits.
+using State = SubmissionWorker<Job, 2>;
+extern std::optional<State> g_state;
 extern void (*render_wake)();
 
 bool try_idle();
+At1VkSubmissionIndex published_fence();
 
 void drain();
 
@@ -442,25 +414,19 @@ struct LiveStep {
 // admits live work before submitting or handing a slot to the single post
 // worker. The next owner drains before reusing queue or CPU bookkeeping.
 
-struct LiveSubmissions {
-    static constexpr unsigned limit = post::State::capacity, capture_limit = 1;
-
-    std::array<At1VkSubmissionIndex, limit> fences{};
-    At1VkSubmissionIndex last{}, completed{};
+struct LiveSubmissions : SubmissionQueue<post::State::capacity> {
+    static constexpr unsigned capture_limit = 1;
     std::uint64_t epoch{};
-    unsigned size = 0, next = 0;
-    std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
+    std::atomic<std::uint64_t> waits{0};
     CaptureCompletionQueue<CaptureReadback::Result> captures;
     void service_captures();
     void capture_submitted(At1VkSubmissionIndex fence,const std::shared_ptr<CaptureReadback::Result> &capture);
 
     void bind_queue();
 
-    void retire_through(At1VkSubmissionIndex index);
-
     void collect();
 
-    bool available();
+    unsigned available(unsigned budget);
 
     void admit(const char *route = "gpu", std::uint64_t frame = 0);
 
@@ -493,7 +459,7 @@ void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn 
 
 At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage);
 
-void ensure_capacity();
+bool ensure_capacity(); // true when the canvas storage buffer was replaced
 
 inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=UINT64_MAX) {
     return {slot,buffer,0,size,nullptr,nullptr};

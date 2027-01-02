@@ -55,34 +55,7 @@ static LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std:
     return &op;
 }
 
-// Source recording and its later samples share these short-lived texture
-// leases. A recycled tile's preceding encoders have all been handed off to
-// the same queue before the new capture can overwrite its contents.
-static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
-    auto &pool=LV.canvas_storage;
-    if (pool.epoch!=epoch) {
-        pool.slots.clear();
-        pool.epoch=epoch;
-    }
-    SceneWork::CanvasStorage::Slot *available=nullptr,*best=nullptr;
-    for (auto &slot:pool.slots) {
-        if (outline && slot.ink && slot.ink->outline && slot.ink->outline->matches(*outline)) {
-            reuse=true;
-            return slot.ink;
-        }
-        if (!slot.ink || slot.reusable()) {
-            if (!available || (!available->ink && slot.ink) ||
-                (slot.ink && slot.ink->bytes()>available->ink->bytes())) available=&slot;
-        }
-        if (slot.reusable() && width<=slot.ink->width && height<=slot.ink->height &&
-            (!best || slot.ink->bytes()<best->ink->bytes())) best=&slot;
-    }
-    if (best) {
-        best->handed_off=false;
-        best->ink->outline.reset();
-        return best->ink;
-    }
-    if (!available) available=&pool.slots.emplace_back();
+static std::shared_ptr<HeldCanvasInk> allocate_canvas_ink(unsigned width,unsigned height) {
     const auto capacity=[](unsigned size) {
         const auto quantum=std::max(64u,std::bit_floor(size)/4u);
         return (size+quantum-1u)&~(quantum-1u);
@@ -93,22 +66,32 @@ static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,
     // resources are leased; completed storage is reused on the same queue.
     auto next=std::make_shared<HeldCanvasInk>();
     next->width=w;next->height=h;
-    auto desc=At1VkTextureDescriptor{};
-    desc.label=sv("held canvas ink");
-    desc.size={w,h,1};
-    desc.mipLevelCount=1;
-    desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_Storage;
     auto &ctx=LV.ctx;
-    next->texture=at1VkDeviceCreateTexture(ctx.device,&desc);
+    next->texture=sampled_rgba(ctx.device,w,h,At1VkTextureUsage_Storage,sv("held canvas ink"));
     if (next->texture) {
         At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{}};
         entries[0].textureView=next->texture;
         next->capture=make_group(ctx.device,g_gpu.scene_canvas_layout,entries);
     }
     if (!next->capture) throw std::runtime_error("cannot allocate native canvas storage");
-    *available={next,false};
     return next;
+}
+
+static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
+    auto &pool=LV.canvas_storage;
+    if (pool.epoch!=epoch) {
+        pool.clear();
+        pool.epoch=epoch;
+    }
+    if(outline) {
+        if(auto ink=pool.find([&](const HeldCanvasInk &tile){return tile.outline && tile.outline->matches(*outline);})) {
+            reuse=true;
+            return ink;
+        }
+    }
+    auto ink=pool.acquire_best(width,height,[&]{return allocate_canvas_ink(width,height);});
+    ink->outline.reset();
+    return ink;
 }
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse) {

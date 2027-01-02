@@ -146,6 +146,27 @@ def disc(tmp_path, monkeypatch, request):
     return path, data, sources
 
 
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_stream_ranges_include_gaps_in_order_without_copying_them_into_members(disc, tmp_path, monkeypatch):
+    # Exercise the byte projection without the Linux-only directory admission layer.
+    _, image, sources = disc
+    stream = cd.streams
+    monkeypatch.setattr(stream, 'CHUNK_BYTES', 251)
+    sector, archive = sources[stream.COMPONENT_PATH]
+    assert (sector * S, len(archive), stream.COMPONENT_PATH) in cd._disc_plan(
+        lambda at, n: image[at:at+n], len(image))
+    _, tracks, gaps = invented_stream()
+    logical = hashlib.sha256(b'prefix')
+    compat, receipt = stream.unpack(lambda at, n: archive[at:at+n],
+                                    lambda name: (tmp_path / name).open('xb'), logical)
+    assert compat == gaps
+    assert {name: (tmp_path / name).read_bytes() for name in tracks} == tracks
+    assert logical.hexdigest() == digest(b'prefix' + archive)
+    replay = hashlib.sha256(b'prefix')
+    assert stream.InstalledStream(compat).verify(lambda name, n: (tmp_path / name).open('rb'), replay) == receipt
+    assert replay.digest() == logical.digest()
+
+
 @pytest.fixture(params=['components', 'rpk', 'stream'])
 def install_bank(request, disc, tmp_path):
     iso, _, sources = disc
@@ -232,10 +253,14 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     assert (source.stat().st_mtime_ns, digest(source.read_bytes())) == before
     source.unlink()
     assert cd.validate_component_data_dir(out) == result
+    assert not (out / 'boot.elf').exists()
+    elf = cd.program_image.restore(lambda path, limit: (out / path).read_bytes())
+    assert elf == sources['boot.elf'][1] and result['elf_sha256'] == digest(elf)
     for row in result['files']:
         assert (out / row['path']).read_bytes() == (second / row['path']).read_bytes()
     for name, (_, payload) in sources.items():
-        assert (out / name).read_bytes() == payload
+        if name != 'boot.elf':
+            assert (out / name).read_bytes() == payload
     layout = (out / 'disc.at1layout').read_bytes()
     header, identity, *rows = layout.decode('ascii').splitlines()
     assert header == 'AT1LAY01' and layout.endswith(b'\n') and b'\r' not in layout
@@ -246,7 +271,9 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
         offset, size, sha, name = row.split('\t')
         payload = data[cursor:cursor+int(size)]
         assert int(offset) == cursor and sha == digest(payload)
-        if name in sources or cursor % S:
+        if name == 'boot.elf':
+            assert payload == elf
+        elif name in sources or cursor % S:
             assert (out / name).read_bytes() == payload
             if name not in sources:
                 gaps.append(name)
@@ -254,7 +281,11 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
             assert not (out / name).exists()
         cursor += len(payload)
     assert cursor == len(data)
-    assert set(p['path'] for p in result['files']) == {*sources, *gaps, 'disc.at1layout', 'manifest.json'}
+    assert set(p['path'] for p in result['files']) == (sources.keys() - {'boot.elf'}) | {
+        *gaps, 'system/memory.at1data', 'disc.at1layout', 'manifest.json'}
+    logical = json.loads((out / 'manifest.json').read_bytes())['files']
+    assert {'path': 'boot.elf', 'size': len(elf), 'sha256': digest(elf)} in logical
+    assert not any(row['path'] in cd.program_image.PATHS for row in logical)
     assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
     assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
     loose = out / 'assets/loose-resources'
@@ -276,7 +307,7 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
         cd.validate_component_data_dir(out)
     fonts.rmdir()
     try:
-        fonts.symlink_to(out / 'boot.elf')
+        fonts.symlink_to(out / cd.program_image.MEMORY)
     except (NotImplementedError, OSError):
         return  # Windows without symlink privileges: positive path still ran
     with pytest.raises(ValueError, match='font adjunct'):
@@ -369,22 +400,28 @@ def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path,
 
 
 @pytest.mark.parametrize(('kind', 'message'), [
-    ('extra', 'roster'), ('symlink', 'regular'), ('boolean-size', 'manifest'),
+    ('extra', 'roster'), ('symlink', 'symlink'), ('boolean-size', 'manifest'),
+    ('legacy-boot', 'roster'), ('program-tamper', 'reconstructed boot ELF'),
     ('duplicate-json', 'duplicate'), ('relabel', 'pinned retail file catalog'), ('layout-gap', 'coverage'),
     ('tamper-rebound', 'pinned retail file catalog'),
 ])
 def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path, kind, message):
-    source, _, _ = disc
+    source, _, sources = disc
     out = tmp_path / 'components'
     cd.build_component_data(source, out)
     manifest_path = out / 'manifest.json'
     layout = out / 'disc.at1layout'
     manifest = json.loads(manifest_path.read_bytes())
+    memory = out / cd.program_image.MEMORY
     if kind == 'extra':
         (out / 'assets/unlisted.bin').write_bytes(b'x')
+    elif kind == 'legacy-boot':
+        (out / 'boot.elf').write_bytes(sources['boot.elf'][1])
+    elif kind == 'program-tamper':
+        memory.write_bytes(memory.read_bytes()[:-1] + b'!')
     elif kind == 'symlink':
-        (out / 'boot.elf').rename(tmp_path / 'outside.elf')
-        (out / 'boot.elf').symlink_to(tmp_path / 'outside.elf')
+        memory.rename(tmp_path / 'outside.at1data')
+        memory.symlink_to(tmp_path / 'outside.at1data')
     elif kind == 'duplicate-json':
         manifest_path.write_bytes(manifest_path.read_bytes().replace(b'"schema": 2', b'"schema": 2, "schema": 2'))
     elif kind == 'boolean-size':

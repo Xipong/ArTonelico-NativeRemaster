@@ -1510,9 +1510,14 @@ int main(int argc,char **argv) {try {
     // Exact Impulse source from the authenticated ELF, full canonical RU
     // translation and an oversized edit at the same nine-column widget.
     {
-        check(ui::skill_description_offset(0x8a3600) && !ui::skill_description_offset(0x8a35f0),
+        namespace db=::at1::database;
+        const auto descriptions=db::physical_descriptions(db::retail::from_image(elf));
+        const auto live_descriptions=db::physical_descriptions(ui::live_database());
+        const auto retail=ui::address(0x8a3600,63),title=ui::address(0x8a35f0,1);
+        check(db::is_physical_description(descriptions,db::retail::text_id(retail)) &&
+              !db::is_physical_description(descriptions,db::retail::text_id(title)) &&
+              db::is_physical_description(live_descriptions,retail) && !db::is_physical_description(live_descriptions,title),
               "skill description roster must exclude its title");
-        const auto retail=ui::address(0x8a3600,63);
         const Bytes original(g_ram+retail,g_ram+retail+63);
         check(original.back()==0 && ui::flow::stock_plain_rows(original,9)==4,"retail Impulse source envelope");
         // The authoring hint must be normalized before any guest/font

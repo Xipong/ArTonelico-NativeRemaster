@@ -10,6 +10,8 @@ TOOLS=Path(__file__).resolve().parents[1]/'tools'
 sys.path.insert(0,str(TOOLS))
 spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portable.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+import program_image
+from at1_iso_root import ELF_SHA256
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
 NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native Vulkan renderer\n'
@@ -21,6 +23,16 @@ def test_only_current_component_mount_counts_as_player_evidence():
     assert module.mounted_from(current + '\r\n', 'C:/data')
     assert not module.mounted_from(old, 'C:/data')
     assert not module.mounted_from(current + '\n' + old, 'C:/data')
+
+
+def test_dry_run_requires_the_selected_program_and_original_identity():
+    plan = {'source_kind': 'game-data', 'program_image': r'C:\Data\system\memory.at1data',
+            'disc_layout': r'C:\Data\disc.at1layout', 'elf_sha256': ELF_SHA256}
+    assert module.planned_files_match(plan, 'c:/data')
+    assert not module.planned_files_match(dict(plan, elf_sha256='0'*64), 'c:/data')
+    assert not module.planned_files_match(dict(plan, program_image='C:/other/' + program_image.MEMORY), 'c:/data')
+    del plan['program_image']
+    assert not module.planned_files_match(dict(plan, boot_elf='C:/Data/boot.elf'), 'c:/data')
 
 
 @pytest.mark.parametrize('stdout,stderr,retried', [
@@ -48,7 +60,7 @@ def test_wsl_retry_is_confined_to_interop_failure_at_dry_run(monkeypatch,stdout,
 def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
     monkeypatch.delenv('WSL_INTEROP', raising=False)
     monkeypatch.setattr(module.os, 'uname', lambda: type('Uname', (), {
-        'release': '6.6.114-microsoft-standard-WSL2' if interop else '6.6.114'})())
+        'release': '6.6.114-microsoft-standard-WSL2' if interop else '6.6.114'})(), raising=False)
     monkeypatch.setattr(Path, 'is_file', lambda p: p == Path('/init'))
     calls = []
     launcher = Path('/qa/PC player/ArTonelico.exe')
@@ -69,6 +81,12 @@ def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
         assert calls == [[str(launcher), '--dry-run']]
 
 
+def install_program_files(data):
+    for name in program_image.PATHS:
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_bytes(b'fixture')
+
+
 def test_probe_rejects_incomplete_installed_game_before_launch(tmp_path):
     install = tmp_path / 'installed player'
     data = install / 'game-data'
@@ -82,8 +100,17 @@ def test_probe_rejects_incomplete_installed_game_before_launch(tmp_path):
     args = [sys.executable, '-B', TOOLS / 'probe_portable.py', '--root', install]
     env = dict(os.environ, AGENT_RUN_DIR=str(run), AGENT_OUT_DIR=str(out))
     missing = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert missing.returncode != 0 and program_image.MEMORY in missing.stderr
+    (data / 'boot.elf').unlink()
+    install_program_files(data)
+    missing = subprocess.run(args, env=env, capture_output=True, text=True)
     assert missing.returncode != 0 and 'disc.at1layout' in missing.stderr
     (data / 'disc.at1layout').touch()
+    bank = data / program_image.PATHS[-1]
+    bank.unlink()
+    with pytest.raises(ValueError, match=bank.name):
+        module.boot_source(install)
+    bank.touch()
     missing = subprocess.run(args, env=env, capture_output=True, text=True)
     assert missing.returncode != 0 and 'ArTonelico.exe' in missing.stderr
     assert not list(run.iterdir()) and not list(out.iterdir())
@@ -95,7 +122,8 @@ def public_probe(tmp_path, monkeypatch):
     root = tmp_path/'player'
     source = root/'game-data'
     source.mkdir(parents=True)
-    for name in ('boot.elf', 'disc.at1layout', 'manifest.json'):
+    install_program_files(source)
+    for name in ('disc.at1layout', 'manifest.json'):
         (source/name).write_bytes(b'fixture')
     (root/'ArTonelico.exe').write_bytes(b'fixture')
     run = tmp_path/'run'
@@ -118,7 +146,8 @@ def public_probe(tmp_path, monkeypatch):
     def execute(*arguments, translated=False, newline='\n', extra_log='', snapshot=b'P6\n1 1\n255\n\x00\x00\x00',
                 dry_run_args=None):
         plan = {'ok':True, 'launched':False, 'source_kind':'game-data',
-                'boot_elf':str(source/'boot.elf'), 'disc_layout':str(source/'disc.at1layout'),
+                'program_image':str(source/program_image.MEMORY), 'disc_layout':str(source/'disc.at1layout'),
+                'elf_sha256': ELF_SHA256,
                 'environment': {'PS2_AT1_TEXT_PACKAGE':str(root/'opening.at1ru')} if translated else {}}
 
         def launch(command, **kwargs):
@@ -209,6 +238,8 @@ def test_public_probe_can_follow_campaign_past_first_battle(public_probe):
     code, report = public_probe('--route', '--frames', '60000', '--timeout', '1050')
     assert code == 0
     assert report['observed_frames'] == 60000
+    assert report['boot_source']['elf_sha256'] == ELF_SHA256
+    assert Path(report['boot_source']['program_image']) == Path(report['boot_source']['path']) / program_image.MEMORY
 
 
 @pytest.mark.parametrize('args', [('--frames', '40100'), ('--route', '--frames', '60001')])

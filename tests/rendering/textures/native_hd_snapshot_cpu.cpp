@@ -172,6 +172,9 @@ void lifecycle_and_regions(const std::filesystem::path &root) {
     refuses(consumer,r,texture,SnapshotStatus::invalid_dimensions);
     r.clamp=2ull|(4ull<<4)|(11ull<<14)|(2ull<<2)|(2ull<<24)|(5ull<<34);
     consumer.lookup_native(r,texture,&key);check(!key.empty(),"clamped source key missing");
+    // Fractional alignment is relative to the selected chart, not atlas zero.
+    selected=select(12,5);cropped=snap(consumer,r,texture,{7,3,2,1});
+    check_crop(*cropped,*selected,{6,2,4,4},3,0,6,5);
     selected=select(64,32);cropped=snap(consumer,r,texture,{5,3,2,1});
     check_crop(*cropped,*selected,{5,3,2,1},8,8,16,8);
     check(snap(consumer,r,texture)->source_rect==TextureRect{4,2,8,4},"full selected source rectangle changed");

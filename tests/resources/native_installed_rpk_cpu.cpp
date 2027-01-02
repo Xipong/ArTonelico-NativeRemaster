@@ -78,14 +78,14 @@ void refuses(Run run, const char *why) {
 }
 
 int main(int argc, char **argv) try {
-    check(argc == 5, "usage: native_installed_rpk_cpu original-rpk installed-rpk ranges.tsv boot.elf");
+    check(argc == 5, "usage: native_installed_rpk_cpu original-rpk installed-rpk ranges.tsv resources.at1index");
     struct rlimit limit{};
     check(getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur >= 32, "need at least 32 file descriptors");
     limit.rlim_cur = 32;
     check(!setrlimit(RLIMIT_NOFILE, &limit), "cannot enforce the descriptor bound");
     const Handle original(open(argv[1], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     check(inspect(original).size == rpk::component_bytes, "wrong original RPK size");
-    const Handle boot(open(argv[4], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    const Handle index(open(argv[4], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     const Handle tree(open(argv[2], O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC));
     std::atomic<std::size_t> opens{0};
     const auto opener = [&](std::string_view name, rpk::FileInfo &identity) {
@@ -94,9 +94,15 @@ int main(int argc, char **argv) try {
         identity = inspect(file);
         return file;
     };
-    refuses([&] { rpk::Bank<Handle> corrupt(boot, opener, inspect, corrupt_read, 4); }, "corrupt catalog admitted");
+    refuses([&] { rpk::Bank<Handle> corrupt(index, opener, inspect, corrupt_read, 4); }, "corrupt catalog admitted");
+    const auto extended = [](const Handle &file) {
+        auto info = inspect(file);
+        ++info.size;
+        return info;
+    };
+    refuses([&] { rpk::Bank<Handle> extra(index, opener, extended, read_exact, 4); }, "catalog with trailing data admitted");
     check(opens == 0, "member opened before catalog was authenticated");
-    rpk::Bank<Handle> bank(boot, opener, inspect, read_exact, 4);
+    rpk::Bank<Handle> bank(index, opener, inspect, read_exact, 4);
     check(opens == rpk::member_count, "not every member was validated at admission");
 
     constexpr auto block_bytes = 1u << 20;
@@ -140,7 +146,7 @@ int main(int argc, char **argv) try {
     }
     refuses([&] { bank.read_member(last, last_size - 1, actual.data(), 1); }, "accepted same-size different inode");
     fs::resize_file(leaf, last_size - 1);
-    refuses([&] { rpk::Bank<Handle> wrong_size(boot, opener, inspect, read_exact, 4); }, "accepted truncated member at admission");
+    refuses([&] { rpk::Bank<Handle> wrong_size(index, opener, inspect, read_exact, 4); }, "accepted truncated member at admission");
     fs::remove(leaf);
     fs::rename(saved, leaf);
     const auto dir = leaf.parent_path(), saved_dir = fs::path(dir.string() + ".saved");

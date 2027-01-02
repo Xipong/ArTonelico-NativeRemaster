@@ -1,6 +1,5 @@
 #pragma once
 
-#include "at1_sequence_pitch.hpp"
 #include "at1_sequence_playback.hpp"
 #include "at1_sequence_voices.hpp"
 #include "ps2/state.hpp"

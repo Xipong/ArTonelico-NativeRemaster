@@ -22,7 +22,7 @@ from native_compilation_fixture import compile_until, assert_raw_mutations_rejec
 ROOT = Path(__file__).resolve().parents[2]
 RT = ROOT / 'upstream/runtime/runtime'
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-UNIT_SHA = '27536dc616467d7c54746e6e53f50536cfe4907deb475e1130d5952bdd0aaa6f'
+UNIT_SHA = '57eb63613050acc31bdda57f007703b97ad3126ad6f5df91cba7d945afa6af1f'
 
 
 def original_unit(text):

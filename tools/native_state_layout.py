@@ -12,8 +12,13 @@ import hashlib
 from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
+import zlib
 
-CURRENT_STATE_VERSION = 72
+CURRENT_STATE_VERSION = 73
+PAGE = 4096
+PAGE_HEADER = struct.Struct('<4I')
+PROGRAM = (0x100000, 0x97a6b8)
+PROGRAM_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
@@ -29,6 +34,56 @@ PRIMARY_BINDING = hashlib.sha256(RESOURCE_BLOB_SHA256.encode('ascii') + bytes(2 
 RESOURCE_NAME_SIZES = (25, 25, 26, 26, 26, 26, 26, 23, 23)
 
 
+class Pages(NamedTuple):
+    payload: int
+    literals: int
+    seed_at: int
+    seed_size: int
+
+    def read(self, stream: BinaryIO, address: int, size: int, *, game_data: Path | None = None) -> bytes:
+        """Resolve just the requested EE bytes, including reads spanning page kinds."""
+        if not (0 <= address <= RAM_SIZE and 0 <= size <= RAM_SIZE - address):
+            raise ValueError('out of bounds state RAM read')
+        result = bytearray(size)
+        program = None
+        pos = address
+        while pos < address + size:
+            index, within = divmod(pos, PAGE)
+            count = min(PAGE - within, address + size - pos)
+            dest = pos - address
+            bit = 1 << index
+            if self.literals & bit:
+                stream.seek(self.payload + (self.literals & (bit - 1)).bit_count() * PAGE + within)
+                result[dest:dest+count] = _exact(stream, count)
+            elif self.seed_at <= pos < self.seed_at + self.seed_size:
+                if program is None:
+                    if game_data is None:
+                        raise ValueError('this checkpoint range needs the installed --game-data')
+                    from program_image import read_directory
+                    program = read_directory(game_data)
+                    if hashlib.sha256(program).hexdigest() != PROGRAM_SHA256:
+                        raise ValueError('wrong checkpoint program initializer')
+                offset = 0x1000 + pos - self.seed_at
+                length = min(count, self.seed_at + self.seed_size - pos)
+                result[dest:dest+length] = program[offset:offset+length]
+            pos += count
+        return bytes(result)
+
+
+def _pages(stream: BinaryIO, extent: int) -> Pages:
+    size, at, length, checksum = PAGE_HEADER.unpack(_exact(stream, PAGE_HEADER.size))
+    if size != extent or ((at, length) != (0, 0) and (extent != RAM_SIZE or (at, length) != PROGRAM)):
+        raise ValueError('checkpoint memory layout mismatch')
+    count = extent // PAGE
+    bits = _exact(stream, (count + 7) // 8)
+    literals = int.from_bytes(bits, 'little')
+    if literals >> count or checksum != zlib.crc32(bits):
+        raise ValueError('checkpoint memory directory mismatch')
+    result = Pages(stream.tell(), literals, at, length)
+    stream.seek(result.payload + literals.bit_count() * PAGE)
+    return result
+
+
 class Layout(NamedTuple):
     version: int
     cpu_offset: int
@@ -38,11 +93,12 @@ class Layout(NamedTuple):
     cpu_pc: int
     resource_active: bool
     resource_pending_count: int
+    ram: Pages
 
     def metadata(self) -> dict:
         return dict(state_version=self.version, cpu_size=CPU_SIZE,
                     cpu_offset=self.cpu_offset, ram_offset=self.ram_offset,
-                    frame_offset=self.frame_offset,
+                    frame_offset=self.frame_offset, ram_literal_pages=self.ram.literals.bit_count(),
                     resource_active=self.resource_active,
                     resource_pending_count=self.resource_pending_count,
                     resource_package_sha256=RESOURCE_BLOB_SHA256 if self.resource_active else None,
@@ -99,7 +155,7 @@ def read_layout(stream: BinaryIO) -> Layout:
     """Inspect a seekable binary stream; offsets follow the versioned writer.
 
     Validate the fixed prefix and EE/frame/end envelope, not opaque later
-    subsystem payloads. Reads only bounded header/CPU scalar/trailer bytes.
+    subsystem payloads. Walk both page directories without reading their payloads.
     """
     stream.seek(0)
     header = _exact(stream, 12)
@@ -107,13 +163,18 @@ def read_layout(stream: BinaryIO) -> Layout:
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
     if version != CURRENT_STATE_VERSION:
-        raise ValueError(f'unsupported native state version {version}')
+        raise ValueError(f'PS2STATE v{version} is incompatible; expected v{CURRENT_STATE_VERSION}. '
+                         'Load an in-game save from the memory card. If needed, open this snapshot '
+                         'in its original build and save in-game first.')
     active, pending = _resource_prefix(stream)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')
     cpu_offset = stream.tell()
     ram_offset = cpu_offset + CPU_SIZE
-    frame_offset = ram_offset + RAM_SIZE + SCRATCHPAD_SIZE + 16  # g_base + g_given
+    stream.seek(ram_offset)
+    ram = _pages(stream, RAM_SIZE)
+    _pages(stream, SCRATCHPAD_SIZE)
+    frame_offset = stream.tell() + 16  # g_base + g_given
     stream.seek(0, 2)
     # g_frames + g_iop_synced must not overlap the final section tag.
     if stream.tell() < frame_offset + 16 + 8:
@@ -125,7 +186,7 @@ def read_layout(stream: BinaryIO) -> Layout:
     pc = struct.unpack('<I', _exact(stream, 4))[0]
     stream.seek(frame_offset)
     frame = struct.unpack('<Q', _exact(stream, 8))[0]
-    return Layout(version, cpu_offset, ram_offset, frame_offset, frame, pc, active, pending)
+    return Layout(version, cpu_offset, ram_offset, frame_offset, frame, pc, active, pending, ram)
 
 
 def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int) -> dict:

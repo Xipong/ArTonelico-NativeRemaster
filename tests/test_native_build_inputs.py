@@ -83,7 +83,9 @@ def source_export(tmp_path, monkeypatch):
         # in the parent project, as the public checkout is structured.
         for label in ('runtime',):
             old = getattr(test, label)
-            shutil.rmtree(old / '.git')
+            # Keep the fixture's read-only Git objects out of the exported
+            # tree. Let TemporaryDirectory clean them up portably on Windows.
+            (old / '.git').rename(test.root / (label + '-git-metadata'))
             target = test.project / 'upstream' / label
             target.parent.mkdir(parents=True, exist_ok=True)
             # The complete fixture may already place repo-relative canonical
@@ -105,7 +107,7 @@ def source_export(tmp_path, monkeypatch):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in port.ADX_SOURCES:
             ep.put(test.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
-        ep.put(test.runtime, 'host/music_capture_file.hpp', (ROOT/'upstream/runtime/host/music_capture_file.hpp').read_bytes())
+        ep.put(test.runtime, 'core/host/music_capture_file.hpp', (ROOT/'upstream/runtime/core/host/music_capture_file.hpp').read_bytes())
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
@@ -121,6 +123,23 @@ def source_export(tmp_path, monkeypatch):
         yield test
     finally:
         test.doCleanups()
+
+
+def test_core_scene_sources_require_their_linked_targets():
+    runtime = ROOT / 'upstream/runtime'
+    root, core, scene, adapter = ((runtime / name).read_text(encoding='utf-8') for name in (
+        'CMakeLists.txt', port.CORE_AUDIO_CMAKE, port.CORE_SCENE_CMAKE, port.ADAPTER_SCENE_CMAKE))
+    renderer = 'core/engine/scene_renderer.cpp'
+    geometry = 'core/engine/hse_geometry.cpp'
+    for member in (renderer, geometry):
+        assert port.runtime_cpp_attached(member, root, core, scene, adapter)
+        removed = scene.replace(Path(member).name, 'other.cpp')
+        assert not port.runtime_cpp_attached(member, root, core, removed, adapter)
+    detached = root.replace('$<TARGET_OBJECTS:at1_engine_objects>', '')
+    assert not port.runtime_cpp_attached(geometry, detached, core, scene, adapter)
+    assert port.runtime_cpp_attached(renderer, detached, core, scene, adapter)
+    assert not port.runtime_cpp_attached(renderer, root.replace('ps2_attach_effect_renderer(',
+                                                               '# ps2_attach_effect_renderer('), core, scene, adapter)
 
 
 def test_source_export_preserves_build_guide_and_refreshes_distribution_notices(source_export):

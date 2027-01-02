@@ -91,6 +91,14 @@ struct ColdNameRow {
 };
 std::optional<ColdNameRow> cold_name_row(std::uint32_t source);
 bool publish(std::uint32_t guest_base, std::string &error);
+// Original-font help is independent of the translated story heap. Select by
+// crystal number only; neither guest addresses nor control bytes come from disk.
+struct CrystalHelp {
+    unsigned index;
+    std::vector<std::uint8_t> replacement;
+};
+std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &,const RetailElf &);
+void present_crystal_help(std::span<const CrystalHelp>,std::span<const std::uint8_t> installed_elf,bool present);
 bool state_requires_cold_boot();
 // Read-only trigger for the parent's early shared-heap allocation. Only the two
 // entry seams are considered; no write/implicit allocation is performed here.
@@ -101,6 +109,7 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source);
 // The authenticated illustrated Help constructor skips stock metric retries
 // when the draw can take a cold measured plan. It never installs its style.
 bool has_illustrated_help_plan(std::uint32_t source);
+bool help_measure_admitted(std::uint32_t object);
 // Invoke at pinned AOT labels; false ALWAYS falls through. UI never handles a
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.

@@ -3,7 +3,7 @@
 Set `AT1_INSTALLED_GAME_DATA` to the imported game directory and
 `AT1_SYSTEM_MENU_GENERATED` to the original AOT output for SLPS-25604.
 Run `python -m pytest tests/test_native_animation_timing.py` with a C++20 compiler.
-The fixture validates the installed boot ELF and the size and SHA-256 of
+The fixture validates the program reconstructed from installed banks and the size and SHA-256 of
 `assets/rpk/fpack/B01.fp` before running the timing checks.
 It follows the ELF FP descriptors to extract 18 bounded HSE members into the
 temporary test directory, then executes digest-pinned original parser, reset

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 from native_compilation_fixture import compilation
 from game_source_bindings import ElfImage
+import program_image
 from artonelico_resources import parse_evd
 
 # Rendering and unrelated setup services are outside this replay. All roster
@@ -98,7 +99,7 @@ def test_elma_retail_formation(event_id):
     if not installed:
         pytest.skip('installed JP event catalog required')
     root = Path(installed)
-    image = ElfImage((root / 'boot.elf').read_bytes())
+    image = ElfImage(program_image.read_directory(root))
     event = parse_evd((root / f'assets/rpk/Event/{event_id}.evd').read_bytes())
     fights = []
     for commands in event.command_blocks:

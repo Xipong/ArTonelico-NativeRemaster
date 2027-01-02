@@ -12,7 +12,7 @@
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
 #include "at1_story_controls.hpp"
-#include "at1_utf8.hpp"
+#include "ps2/utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -49,15 +49,16 @@ int russian_index(char32_t c) {
 char32_t scalar(int i) { return i < 64 ? char32_t(0x410 + i) : (i == 64 ? U'Ё' : U'ё'); }
 constexpr int kRussianCount=66,kAsciiCount=95,kEllipsisIndex=kRussianCount+kAsciiCount,kNumeroIndex=kEllipsisIndex+1,
               kOpenQuoteIndex=kNumeroIndex+1,kCloseQuoteIndex=kOpenQuoteIndex+1,kGlyphCount=kCloseQuoteIndex+1;
+constexpr int kInnerOpenIndex=kGlyphCount,kInnerCloseIndex=kGlyphCount+1,kStoryGlyphCount=kGlyphCount+2;
 constexpr std::uint16_t kEllipsisPair=0xf0a0; // private U+E05F wire code, never authored PUA
 constexpr std::uint16_t kNumeroPair=0xf0a1; // private U+E060 wire code, not retail CP932's №
-// Derived Russian dialogue only. F0A2 is the static UI join hint; F0A3
+// Derived quotes or explicitly typed Russian dialogue. F0A2 is the UI join hint; F0A3
 // stays unassigned. Never take ownership of the retail 8167/8168 cache keys.
 constexpr std::uint16_t kOpenQuotePair=0xf0a4,kCloseQuotePair=0xf0a5;
 // U+E000..E05E strict CP932 F040..F09F, skipping the invalid trail 7F.
 constexpr std::uint16_t ascii_pair(unsigned i){return std::uint16_t(0xf040+i+(i>=63));}
 int ascii_index(std::uint16_t pair){return pair>=0xf040&&pair<=0xf09f&&pair!=0xf07f?int(pair-0xf040-(pair>0xf07f)):-1;}
-bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair||pair==kOpenQuotePair||pair==kCloseQuotePair;}
+bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair||(pair>=kOpenQuotePair&&pair<=inner_close_pair);}
 // Both the layout and the journal resolve these codes for every glyph.
 // Build the inverse from the same CP932 table, including the two Yo slots.
 constexpr auto russian_by_pair=[] {
@@ -71,12 +72,16 @@ int glyph_index(std::uint16_t pair){
     if(pair==kNumeroPair)return kNumeroIndex;
     if(pair==kOpenQuotePair)return kOpenQuoteIndex;
     if(pair==kCloseQuotePair)return kCloseQuoteIndex;
+    if(pair==inner_open_pair)return kInnerOpenIndex;
+    if(pair==inner_close_pair)return kInnerCloseIndex;
     if(pair>=0x8440 && pair<=0x8491)return russian_by_pair[pair-0x8440];
     auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
 }
 char32_t glyph_scalar(int i){
     if(i==kOpenQuoteIndex)return U'«';
     if(i==kCloseQuoteIndex)return U'»';
+    if(i==kInnerOpenIndex)return U'„';
+    if(i==kInnerCloseIndex)return U'“';
     return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);
 }
 Hash hash(const std::uint8_t *p,std::size_t n){return sha256({p,n});}
@@ -128,6 +133,7 @@ struct Target {
     ChoiceLiteral literal;
     bool virtual_ascii{}; // text contains glyphs from the translation atlas
     bool copied_prose{}; // authenticated popup, still using the interface control grammar
+    bool typed_quotes{}; // set by explicit inner wire codes, never by CP932 punctuation
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
     bool is_prose() const {return !is_choice() && (grammar==Grammar::dialogue || copied_prose);}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
@@ -137,7 +143,8 @@ struct Target {
 struct Config {
     Hash profile{};
     Mode mode{}; Bytes font,blob; std::map<std::uint32_t,EventSource> events; std::vector<Target> targets;
-    std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
+    std::array<Tile,kStoryGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kStoryGlyphCount> metrics{}; NativeGlyphMetrics blank{};
+    int glyph_count=kGlyphCount; // preserve the original tile/metric profile for ordinary packages
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
     std::vector<std::pair<std::uint32_t,std::uint32_t>> external_ranges;
     ram_revision::Proof font_proof{},blob_proof{};
@@ -274,7 +281,32 @@ struct FontIndex {
         }
     }
 };
-void validate_target(Target &c,const FontIndex &font) {
+void validate_nested_prose(const Target &target) {
+    require(!target.is_choice() && target.grammar==Grammar::dialogue,"nested quotes require dialogue");
+    const auto &b=target.replacement;
+    bool cyrillic=false;
+    unsigned depth=0;
+    for(std::size_t i=0;i+1<b.size();) {
+        if(b[i]<128) {
+            const auto token=at1_story_controls::parse(b,i,target.grammar);
+            using Kind=at1_story_controls::Kind;
+            require(token && (token.kind==Kind::newline || token.kind==Kind::color),"control in typed quotation");
+            i+=token.consumed;
+            continue;
+        }
+        const auto pair=std::uint16_t(b[i]*256u+b[i+1]);
+        const auto glyph=glyph_index(pair);
+        require(glyph>=0,"mixed stock glyph in typed quotation");
+        cyrillic|=glyph<kRussianCount;
+        if(pair==kOpenQuotePair){require(depth==0,"unexpected outer opener");depth=1;}
+        if(pair==inner_open_pair){require(depth==1,"unexpected inner opener");depth=2;}
+        if(pair==inner_close_pair){require(depth==2,"unexpected inner closer");depth=1;}
+        if(pair==kCloseQuotePair){require(depth==1,"unexpected outer closer");depth=0;}
+        i+=2;
+    }
+    require(cyrillic && !depth,"expected balanced Russian dialogue quotes");
+}
+void validate_target(Target &c,const FontIndex &font,bool allow_nested=false) {
     c.virtual_ascii=false;
     preflight(c.replacement,13,c.grammar);
     c.literal=c.is_choice()?choice_literal(c.original):ChoiceLiteral{};
@@ -287,8 +319,13 @@ void validate_target(Target &c,const FontIndex &font) {
         if(c.replacement[i]<128){i+=control(c.replacement,i,c.grammar);continue;}
         std::uint16_t pair=std::uint16_t(c.replacement[i]*256+c.replacement[i+1]);
         const auto owned=glyph_index(pair);
+        c.typed_quotes|=owned>=kInnerOpenIndex;
         c.virtual_ascii=c.virtual_ascii||owned>=kRussianCount;
         require(owned>=0||font.pairs.test(pair),"unsupported target glyph");i+=2;
+    }
+    if(c.typed_quotes) {
+        require(allow_nested,"typed nested quotes require proportional story text");
+        validate_nested_prose(c);
     }
 }
 void validate_target(Target &c,const Bytes &font) { validate_target(c,FontIndex(font)); }
@@ -302,15 +339,15 @@ constexpr EditPunctuation edit_punctuation[] = {
     {U'«',0x8167}, {U'»',0x8168}, {U'„',0x8167}, {U'–',0x815c}, {U'—',0x815c},
 };
 bool editable_pair(std::uint16_t pair) {
-    return translated_glyph_scalar(pair) ||
+    return dialogue_glyph_scalar(pair) ||
            std::any_of(std::begin(edit_punctuation), std::end(edit_punctuation),
                        [pair](const auto &entry) { return entry.pair == pair; });
 }
-Bytes encode_edit(std::string_view text) {
+Bytes encode_edit(std::string_view text,bool typed=false) {
     require(!text.empty() && text.size() <= 4096,"translation must contain 1 to 4096 UTF-8 bytes");
     Bytes result;
     for (std::size_t offset=0;offset<text.size();) {
-        const auto decoded=::at1::utf8::next(text,offset);
+        const auto decoded=::ps2::utf8::next(text,offset);
         require(decoded.valid,"invalid UTF-8 translation");
         offset+=decoded.bytes;
         auto scalar=decoded.value;
@@ -324,14 +361,17 @@ Bytes encode_edit(std::string_view text) {
             continue;
         }
         auto pair=translated_glyph_cp932(scalar);
-        for(const auto &entry:edit_punctuation)if(entry.scalar==scalar)pair=entry.pair;
+        if(typed && scalar==U'„')pair=inner_open_pair;
+        else if(typed && scalar==U'“')pair=inner_close_pair;
+        else if(!typed || !pair)
+            for(const auto &entry:edit_punctuation)if(entry.scalar==scalar)pair=entry.pair;
         if(!pair)throw std::runtime_error("unsupported translation character (Unicode decimal "+std::to_string(scalar)+")");
         result.push_back(std::uint8_t(pair>>8));
         result.push_back(std::uint8_t(pair));
     }
     return result;
 }
-struct TextEdit { std::size_t line; Bytes bytes; };
+struct TextEdit { std::size_t line; std::string text; };
 using RecordEdits = std::map<unsigned,TextEdit>;
 using StoryEdits = std::map<std::string,RecordEdits>;
 std::runtime_error edit_error(std::size_t line,const std::string &what) {
@@ -343,7 +383,7 @@ StoryEdits read_edits(const std::filesystem::path &path,const Hash &package_hash
     require(!file.empty(),"dialogue edits file is empty");
     std::string_view text(reinterpret_cast<const char*>(file.data()),file.size());
     if(text.starts_with("\xef\xbb\xbf"))text.remove_prefix(3);
-    require(!text.empty() && text.find('\0')==std::string_view::npos && ::at1::utf8::valid(text),
+    require(!text.empty() && text.find('\0')==std::string_view::npos && ::ps2::utf8::valid(text),
             "dialogue edits file must be UTF-8 text");
     constexpr std::string_view magic="AT1TEXT1\t";
     for(std::size_t line=1;!text.empty();++line) {
@@ -371,8 +411,10 @@ StoryEdits read_edits(const std::filesystem::path &path,const Hash &package_hash
             const auto parsed=std::from_chars(field.data(),field.data()+field.size(),part);
             require(parsed.ec==std::errc{} && parsed.ptr==field.data()+field.size() &&
                     (field.size()==1 || field.front()!='0'),"invalid part number");
-            auto replacement=encode_edit(row.substr(second+1));
-            require(result[std::string(id)].emplace(part,TextEdit{line,std::move(replacement)}).second,"duplicate dialogue part");
+            // Only the authenticated package row determines the meaning of U+201C.
+            const auto body=row.substr(second+1);
+            require(!body.empty() && body.size()<=4096,"translation must contain 1 to 4096 UTF-8 bytes");
+            require(result[std::string(id)].emplace(part,TextEdit{line,std::string(body)}).second,"duplicate dialogue part");
         } catch(const std::exception &e) { throw edit_error(line,e.what()); }
     }
     return result;
@@ -393,7 +435,9 @@ unsigned apply_edits(Target &target,const RecordEdits &edits,const FontIndex &fo
         if(mutable_at(at)) {
             do { at+=2; } while(mutable_at(at));
             if(edit!=edits.end() && edit->first==part) {
-                const auto &bytes=edit->second.bytes;
+                Bytes bytes;
+                try { bytes=encode_edit(edit->second.text,target.typed_quotes); }
+                catch(const std::exception &e) { throw edit_error(edit->second.line,e.what()); }
                 constexpr std::array<std::uint8_t,2> newline{'C','R'};
                 if(target.is_choice() && std::search(bytes.begin(),bytes.end(),newline.begin(),newline.end())!=bytes.end())
                     throw edit_error(edit->second.line,"choice text cannot add line breaks");
@@ -417,7 +461,7 @@ unsigned apply_edits(Target &target,const RecordEdits &edits,const FontIndex &fo
             require(edited.size()<4096,"edited text exceeds native target size");
             edited.push_back(0);
             target.replacement=std::move(edited);
-            validate_target(target,font);
+            validate_target(target,font,target.typed_quotes);
         } catch(const std::exception &e) { throw edit_error(first_changed_line,e.what()); }
     }
     return changed;
@@ -486,14 +530,14 @@ char32_t borrowed_prose_punctuation(std::uint16_t pair) {
     }
 }
 
-// The story and UI compilers and loose editor encode «» as CP932 8167/8168.
+// By default the story and UI compilers and loose editor encode «» as CP932 8167/8168.
 // That pair normally selects full-width retail tiles, forcing *all* glyphs
 // in the translated balloon down the stock path. Give paired quotes their
 // own proportional cache keys only in otherwise owned Russian prose. Leave
 // source bytes, control offsets and the number of reveal operations intact.
 void prepare_prose_quotes(Target &target) {
     auto &b=target.replacement;
-    if(!target.is_prose() ||
+    if(target.typed_quotes || !target.is_prose() ||
        std::find(b.begin(),b.end(),0x81)==b.end())return;
     std::vector<std::size_t> offsets;
     bool cyrillic=false,open=false;
@@ -535,6 +579,14 @@ void prepare_prose_quotes(Target &target) {
     }
 }
 
+// TKTE consumes quote roles. Keep the actual pair for metrics, ink and
+// editing; only explicit inner codes share the outer punctuation policy.
+char32_t flow_scalar(std::uint16_t pair) {
+    if(pair==inner_open_pair)return U'«';
+    if(pair==inner_close_pair)return U'»';
+    const auto owned=translated_glyph_scalar(pair);
+    return owned ? owned : borrowed_prose_punctuation(pair);
+}
 Slot plan_layout(const Target &target,std::uint32_t text) {
     Slot s;s.metric=true;s.d=ld16(text+22);s.h=ld16(text+24);s.v=ld16(text+28);
     require(s.d&&s.h&&ld16(text+26)==0&&(ld32(text+4)&15)==0&&ld16(text+174)==100&&ld16(text+176)==100,"proportional requires positive D/H, left alignment, zero gap and 100% object scale");
@@ -610,7 +662,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto advance=std::uint32_t(std::uint64_t(metric.advance)*cell_width/24);
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
-        const auto ch=owned<0?borrowed_prose_punctuation(std::uint16_t(pair)):glyph_scalar(owned);
+        const auto ch=flow_scalar(std::uint16_t(pair));
         russian_prose &= ch!=0;
         has_cyrillic |= (ch>=U'А' && ch<=U'я') || ch==U'Ё' || ch==U'ё';
         auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
@@ -644,8 +696,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     }
     const auto decode=[&](unsigned at){
         const auto pair=std::uint16_t(b[at]*256u+b[at+1]);
-        const auto owned=translated_glyph_scalar(pair);
-        return owned ? owned : borrowed_prose_punctuation(pair);
+        return flow_scalar(pair);
     };
     flow::mark_russian_links(measured,decode);
     flow::Layout planned;
@@ -761,7 +812,7 @@ void review_plan(std::uint64_t source,std::uint32_t slot,const Slot &plan,const 
     for(std::size_t i=0;i+1<bytes.size();) {
         if(bytes[i]>=0x80) {
             if(i+2>=bytes.size() || op>=plan.offsets.size() || plan.offsets[op]!=i) {plain=false;break;}
-            const auto code=translated_glyph_scalar(std::uint16_t(bytes[i]*256u+bytes[i+1]));
+            const auto code=dialogue_glyph_scalar(std::uint16_t(bytes[i]*256u+bytes[i+1]));
             if(!code) {plain=false;break;}
             if(!first)scalars+=',';
             scalars+=std::to_string(unsigned(code));first=false;
@@ -1052,7 +1103,7 @@ std::uint16_t translated_glyph_cp932(char32_t c){
     if(c==U'»')return kCloseQuotePair;
     return c==U'№'?kNumeroPair:c==U'…'?kEllipsisPair:c>=0x20&&c<=0x7e?translated_ascii_cp932(c):russian_cp932(c);
 }
-char32_t translated_glyph_scalar(std::uint16_t pair){auto i=glyph_index(pair);return i<0?0:glyph_scalar(i);}
+char32_t translated_glyph_scalar(std::uint16_t pair){auto i=glyph_index(pair);return i<0||i>=kGlyphCount?0:glyph_scalar(i);}
 
 ChoiceLiteral choice_literal(std::span<const std::uint8_t> source) {
     // Work from the exact NUL-inclusive source span, not aligned EVD padding.
@@ -1148,7 +1199,8 @@ PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextE
                 require(slot==kNoTarget,"duplicate target identity");
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
-                validate_target(t,font_index);
+                validate_target(t,font_index,proportional);
+                if(t.typed_quotes)next.glyph_count=kStoryGlyphCount;
                 if(auto edit=edits.find(t.id());edit!=edits.end()) {
                     const auto changed=apply_edits(t,edit->second,font_index);
                     edited_parts+=changed;
@@ -1199,7 +1251,7 @@ bool install_story(PreparedStory story,const NativeFontConfig &font,std::string 
         if(count&&mode==Mode::present){
             require(!font.file.empty(),"missing bundled font for translated text");
             const bool ascii=next.virtual_ascii;
-            for(int i=0;i<(ascii?kGlyphCount:kRussianCount);++i){std::string why;
+            for(int i=0;i<(ascii?next.glyph_count:kRussianCount);++i){std::string why;
                 if(!(ascii?rasterize_translated_glyph(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i]):
                             rasterize_russian(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i])))
                     throw std::runtime_error("glyph scalar "+std::to_string(unsigned(glyph_scalar(i)))+" (decimal): "+why);
@@ -1210,9 +1262,9 @@ bool install_story(PreparedStory story,const NativeFontConfig &font,std::string 
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
             require(next.blob.size()+5*kLayoutStride<=guest_pool_bytes,"canonical plus five derived buffers exceed heap blob bound");}
         auto &profile=story->profile;
-        for(const auto &tile:next.tiles)profile.update(tile);
+        for(const auto &tile:std::span(next.tiles).first(next.glyph_count))profile.update(tile);
         state::Writer metrics;
-        for(auto &metric:next.metrics)metrics.fields(metric.advance,metric.ink_right);
+        for(auto &metric:std::span(next.metrics).first(next.glyph_count))metrics.fields(metric.advance,metric.ink_right);
         metrics.fields(next.blank.advance,next.blank.ink_right);
         profile.update(metrics.out);
         next.profile=profile.finish();
@@ -1546,7 +1598,7 @@ bool glyph_leaf(Cpu &c) {
     if(config.targets.empty()||config.mode!=Mode::present||!config.guest_blob)return false;
     if(!span(c.r[4].w[0],2)||c.r[6].w[0]!=0)return false;
     auto pair=std::uint16_t(ld8(c.r[4].w[0])*256+ld8(c.r[4].w[0]+1));
-    auto owned=glyph_index(pair);if(owned<0||(owned>=kRussianCount&&!config.virtual_ascii))return false;
+    auto owned=glyph_index(pair);if(owned<0||owned>=config.glyph_count||(owned>=kRussianCount&&!config.virtual_ascii))return false;
     auto slot=c.r[5].w[0],ra=c.r[31].w[0];
     if(slot>=210||!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||ra!=0x1313c4){++stats.refusals;return false;}
     const auto &tile=config.tiles[owned];

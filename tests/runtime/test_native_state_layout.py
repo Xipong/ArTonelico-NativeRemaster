@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import zlib
 
 import pytest
 
@@ -23,6 +24,13 @@ def load(name, file):
 
 layout = load('reader_contract', 'native_state_layout.py')
 battle = load('battle_contract', 'windows_battle_probe.py')
+
+
+@pytest.mark.parametrize('version', [66, 70, 71, 72, layout.CURRENT_STATE_VERSION + 1, 0xffffffff])
+def test_state_version_refusal_precedes_resource_read(version):
+    header = b'PS2STATE' + struct.pack('<I', version)
+    with pytest.raises(ValueError, match=rf'PS2STATE v{version}\b.*v{layout.CURRENT_STATE_VERSION}\b.*memory card'):
+        layout.read_layout(io.BytesIO(header))
 
 
 def run(args):
@@ -170,7 +178,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.CURRENT_STATE_VERSION-1}',
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'page-map', 'wrong-seed', 'version10', f'version{layout.CURRENT_STATE_VERSION-1}',
                                   f'version{layout.CURRENT_STATE_VERSION+1}', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, hostile_state, tmp_path, damage):
     path, _, expected = hostile_state
@@ -179,6 +187,14 @@ def test_wrong_headers_versions_and_truncated_frame_envelope(production, hostile
         if damage == 'magic': f.write(b'BADSTATE')
         elif damage == 'ee': f.seek(ee); f.write(b'wrong\0\0\0')
         elif damage == 'shifted-ee': f.seek(ee); f.write(b'Xee\0\0\0\0\0\0')
+        elif damage == 'page-map':
+            f.seek(expected.ram.payload-1)
+            value = f.read(1)[0]
+            f.seek(-1, 1)
+            f.write(bytes([value ^ 1]))
+        elif damage == 'wrong-seed':
+            f.seek(expected.ram_offset+4)
+            f.write(struct.pack('<I', 4096))
         elif damage.startswith('version'): f.seek(8); f.write(int(damage[7:]).to_bytes(4,'little'))
         elif damage == 'end': f.seek(-8,2); f.write(b'BADEND!!')
         elif damage == 'frame-short': f.truncate(expected.frame_offset+7)
@@ -204,15 +220,34 @@ def test_native_caption_cold_boot_policy_precedes_state_io(production):
     assert run([production[1], 'cold-boot-policy', BLOB, production[0]]).strip() == 'caption policy PASS'
 
 
+def page_directory(size, mask):
+    bits = mask.to_bytes((size // 4096 + 7) // 8, 'little')
+    return struct.pack('<4I', size, 0, 0, zlib.crc32(bits)) + bits
+
+
+def test_observer_crosses_literal_and_omitted_pages():
+    stream = io.BytesIO(page_directory(layout.RAM_SIZE, 5) + b'A'*4096 + b'B'*4096)
+    pages = layout._pages(stream, layout.RAM_SIZE)
+    assert stream.tell() == len(stream.getvalue())
+    assert pages.read(stream, 4094, 4100) == b'AA' + bytes(4096) + b'BB'
+    with pytest.raises(ValueError):
+        pages.read(stream, layout.RAM_SIZE-1, 2)
+    with pytest.raises(ValueError):
+        layout._pages(io.BytesIO(page_directory(16384, 16)), 16384)
+
+
 def test_qa_resume_refuses_state_changed_between_preflight_and_copy(tmp_path, monkeypatch):
     state=tmp_path/'state'; card=tmp_path/'card'; card.write_bytes(b'owned QA fixture')
     run_dir=tmp_path/'owned';run_dir.mkdir()
-    frame_offset=12+layout.RESOURCE_PREFIX_SIZE+8+layout.CPU_SIZE+layout.RAM_SIZE+layout.SCRATCHPAD_SIZE+16
     with state.open('wb') as stream:
         stream.write(b'PS2STATE'+struct.pack('<I',layout.CURRENT_STATE_VERSION))
         stream.write(b'at1res\0\0'+bytes(layout.RESOURCE_PREFIX_SIZE-8))
         stream.write(b'ee\0\0\0\0\0\0')
-        stream.seek(frame_offset)
+        stream.write(bytes(layout.CPU_SIZE))
+        stream.write(page_directory(layout.RAM_SIZE, 0))
+        stream.write(page_directory(layout.SCRATCHPAD_SIZE, 0))
+        stream.write(bytes(16))
+        frame_offset = stream.tell()
         stream.write(struct.pack('<QQ',100,0)+b'end\0\0\0\0\0')
     read=layout.read_layout
     def changed_after_preflight(stream):

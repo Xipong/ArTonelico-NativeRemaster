@@ -2,7 +2,7 @@
 
 #include "at1_scene_source.hpp"
 #include "ps2/memory.hpp"
-#include <algorithm>
+#include "ps2/texture_atlas.hpp"
 #include <cstring>
 #include <optional>
 
@@ -77,26 +77,8 @@ inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
     using T=scene_source::WorldTopology;
     const bool sprite=geometry.topology==T::rectangle;
     if((!sprite && geometry.topology!=T::strip) || geometry.count!=(sprite ? 2u : 4u))return {};
-    // Certify the two diagonals, not a particular winding. Both must
-    // span the author's exact endpoints, including descending UVs.
-    const auto diagonal=[&](const auto &a,const auto &b) {
-        const float u=cell.left,v=cell.top,end_u=cell.right+1,end_v=cell.bottom+1;
-        return ((a[0]==u && b[0]==end_u) || (a[0]==end_u && b[0]==u)) &&
-               ((a[1]==v && b[1]==end_v) || (a[1]==end_v && b[1]==v));
-    };
-    const auto first=geometry.vertex(0).uv;
-    if(!diagonal(first,geometry.vertex(geometry.count-1).uv))return {};
-    if(!sprite) {
-        const auto second=geometry.vertex(1).uv;
-        if(!diagonal(second,geometry.vertex(2).uv))return {};
-        // A two-texel reversed axis collapses to a single UV in the writer.
-        // Otherwise two identical diagonals would admit a folded strip.
-        if(cell.left!=cell.right+1 && cell.top!=cell.bottom+1 &&
-           (first[0]==second[0])==(first[1]==second[1]))return {};
-    }
-    // Address bounds are always ascending. Do not reverse the mesh.
-    return std::array{std::min(cell.left,cell.right),std::min(cell.top,cell.bottom),
-                      std::max(cell.left,cell.right),std::max(cell.top,cell.bottom)};
+    return texture_atlas::bounds({cell.left,cell.top,cell.right,cell.bottom},geometry.count,
+        [&](unsigned i){return geometry.vertex(i).uv;});
 }
 
 } // namespace ps2::at1_qmap_records

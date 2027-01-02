@@ -43,7 +43,7 @@ PreparedInstallation PreparedInstallation::prepare_path(const std::string &path)
             return {};
         }
         if (!source->find("SYSTEM.CNF") || !source->find("SLPS_256.04"))
-            throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
+            throw std::runtime_error("missing installed SYSTEM.CNF or SLPS_256.04");
         auto atlas = at1_encounter_hud::Atlas::load(*source);
         PreparedInstallation result;
         result.state_ = std::make_shared<State>(State{std::move(source), std::move(atlas), path});
@@ -92,9 +92,12 @@ void require_installed_game() {
         throw std::runtime_error("[disc] the installed game data is unavailable");
 }
 
-NativeFile PreparedInstallation::program() const {
-    if (!state_) return {};
-    return hold_file(*state_->layout, state_->layout->find("SLPS_256.04"));
+AssetBytes program_image() {
+    return g_native_layout ? g_native_layout->program_image() : AssetBytes{};
+}
+
+AssetBytes PreparedInstallation::program() const {
+    return state_ ? state_->layout->program_image() : AssetBytes{};
 }
 
 AssetBytes PreparedInstallation::named_resource(std::string_view name, std::size_t limit) const {

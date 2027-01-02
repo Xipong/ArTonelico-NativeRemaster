@@ -28,7 +28,7 @@
 |---|---|
 | `opening.at1ru` | Event/0..60; SHA-256 `7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a`. Включает реплики и варианты выбора из 61 события. |
 | `opening.at1text` | Редактируемая копия для этого точного `opening.at1ru`, с правками отдельных реплик и пунктуации. Базовый бинарный пакет не меняется. |
-| `basic-ui.at1ui` | SHA-256 `0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c`; 264 source-bound ELF-записи: 263 строки из книги UI, подпись «Рейватель», пробелы в подсказке настроек. |
+| `basic-ui.at1ui` | SHA-256 `06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6`; 264 source-bound ELF-записи: 263 строки из книги UI, подпись «Рейватейль», пробелы в подсказке настроек. |
 | `menu.at1labels` | Каталог `AT1LBL3` с нативными подписями и встроенным TTF Days One. Соберите его из `menu-labels.json` с оригинальным японским ELF/RPK. Поместите файл рядом с манифестом в отдельной копии комплекта. [Сборка каталога](../docs/localization/native-texture-labels.md#compile-and-use) |
 | `battle.at1text` | Редактируемые боевые подписи, использующие нативные глифы из каталога. |
 
@@ -53,7 +53,7 @@ $qa = Join-Path $env:TEMP ('at1-nemo-' + [Guid]::NewGuid())
 
 ### Воспроизведение канонического UI-пакета
 
-Из принятого `basic-ui-ru.source-bound.json` без дополнительного флага получается исходная база из 263 записей, SHA-256 `ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`. [Команда сборки из SOURCE](../docs/localization/native-russian-adapter.md#готовый-overlay--native-пакеты) с `--add-viola-caption` проверяет этот точный хеш и добавляет `SLPS_256.04:ui/cstr/008b3230` (`レーヴァテイル` → «Рейватель», image ID 49). Затем [`ru-system-ui-edits.json`](../config/ru-system-ui-edits.json) добавляет пробелы в одной русской строке возле исходных значков, не меняя `IM04 → IM05 → IM01`. Книга и японские исходники не меняются; игра использует только итоговый `basic-ui.at1ui`.
+Из принятого `basic-ui-ru.source-bound.json` без дополнительного флага получается исходная база из 263 записей, SHA-256 `ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`. [Команда сборки из SOURCE](../docs/localization/native-russian-adapter.md#готовый-overlay--native-пакеты) с `--add-viola-caption` проверяет этот точный хеш и добавляет `SLPS_256.04:ui/cstr/008b3230` (`レーヴァテイル` → «Рейватейль», image ID 49). Затем [`ru-system-ui-edits.json`](../config/ru-system-ui-edits.json) добавляет пробелы в одной русской строке возле исходных значков, не меняя `IM04 → IM05 → IM01`. Книга и японские исходники не меняются; игра использует только итоговый `basic-ui.at1ui`.
 
 Подпись и кириллицу на EE17540 в Event/8.evd:dialogue/13 проверяйте на lossless drawable с [маршрута PLAYER](../docs/testing/native-player-baseline.md).
 
@@ -63,7 +63,7 @@ $qa = Join-Path $env:TEMP ('at1-nemo-' + [Guid]::NewGuid())
 
 ```json
 {
-  "base_sha256": "0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c",
+  "base_sha256": "06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6",
   "targets": {
     "SLPS_256.04:ui/cstr/0091cdb8": "Город-аэропорт Немо",
     "SLPS_256.04:ui/cstr/0093a5f0": "Город-аэропорт Немо"

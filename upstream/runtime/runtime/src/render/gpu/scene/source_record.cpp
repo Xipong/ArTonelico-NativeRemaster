@@ -1,7 +1,7 @@
 // Ordered source command recording and attachment passes.
 #include "internal.hpp"
-#include "../additive_ribbon.hpp"
-#include "../texture_coverage.hpp"
+#include "additive_ribbon.hpp"
+#include "texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -10,14 +10,8 @@ void ensure_source_raster_upload() {
     if(LV.source_raster_uploaded)return;
     Context &c = *g_gpu.ctx;
     const auto grow = [&](At1VkBuffer &buf, std::uint64_t &cap, std::uint64_t need, At1VkBufferUsage usage) {
-        if (need <= cap && buf) return false;
-        const auto capacity=std::max<std::uint64_t>(std::max<std::uint64_t>(cap * 2, 1u << 16), need);
-        const auto next=make_buffer(c,capacity,usage);
-        if (!next) throw std::runtime_error("Cannot allocate source raster buffer");
-        if (buf) at1VkBufferRelease(buf);
-        buf=next;
-        cap=capacity;
-        return true;
+        return grow_scene_buffer(buf,cap,need,usage,1u<<16,
+            [&](auto capacity,auto flags){return make_buffer(c,capacity,flags);});
     };
     const auto setup_words=LV.setups.size();
     const std::uint64_t vb=LV.vertices.size()*sizeof(Vtx);
@@ -127,13 +121,10 @@ static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
     const auto texa=(setup[20]&255u)|((setup[0]&32768u) ? 256u : 0u);
     auto &entry=raster.bands.at(band.top/height);
     if(entry.width==width && entry.padding==band.padding && entry.texa==texa && entry.image &&
-       (entry.receipt==live::LV.capture_receipt || entry.receipt->load(std::memory_order_acquire)))return entry.image;
+       capture_visible(entry.receipt,live::LV.capture_receipt))return entry.image;
     auto texture=std::make_shared<DecodedTexture>();
-    auto desc=At1VkTextureDescriptor{};
-    desc.label=sv("logical RGB24 capture band");
-    desc.format=At1VkTextureFormat_RGBA8Unorm;desc.size={width,height,1};
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled;
-    texture->texture=at1VkDeviceCreateTexture(live::LV.ctx.device,&desc);
+    texture->texture=sampled_rgba(live::LV.ctx.device,width,height,At1VkTextureUsage_ColorAttachment,
+                                  sv("logical RGB24 capture band"));
     if(!texture->texture)throw std::runtime_error("Cannot allocate logical capture band");
     texture->bytes=std::uint64_t(width)*height*4;
     live::surface_resampler.band(live::LV.ctx.device,encoder,texture->texture,
@@ -787,8 +778,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // A recorded import is visible to later commands in its own prefix.
             // Another prefix can only reuse pixels actually handed to the queue.
             if (words && clear && prior.words.lock()==words && prior.x_scale==g.x_scale &&
-                prior.surround==op.rgb24_surround && prior.clear==*clear && prior.submitted &&
-                (prior.submitted==LV.capture_receipt || prior.submitted->load(std::memory_order_acquire))) {
+                prior.surround==op.rgb24_surround && prior.clear==*clear &&
+                capture_visible(prior.submitted,LV.capture_receipt)) {
                 replace_owner();
                 break;
             }

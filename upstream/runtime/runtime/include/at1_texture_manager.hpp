@@ -14,12 +14,14 @@ namespace ps2::at1_texture_manager {
 inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
 
 // The cold caption catalogue can supply a process-lifetime indexed plane.
-// Admit authored battle annotation sheets only, never palette uploads or
+// Admit authored annotation sheets only, never palette uploads or
 // unrelated image consumers. Their exact index contents are checked by paint.
+inline constexpr unsigned heroine_status_descriptor=descriptors+58u*stride;
 inline constexpr unsigned battle_ring_descriptor=descriptors+789u*stride;
 inline constexpr unsigned battle_turn_descriptor=descriptors+810u*stride;
-using BattleAnnotationPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::RamUpload &);
-inline std::atomic<BattleAnnotationPaint> battle_annotation_paint{};
+inline constexpr unsigned battle_effect_descriptor=descriptors+814u*stride;
+using AnnotationPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::RamUpload &);
+inline std::atomic<AnnotationPaint> annotation_paint{};
 
 struct UploadBinding {
     unsigned address{};
@@ -129,10 +131,10 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     auto pixels=std::uint64_t(base);
     if(palette) {
         const auto indexed=ld16(address+8);
-        const bool eight=gs::is_eight(indexed);
-        if(!gs::is_indexed(indexed))throw std::runtime_error("Invalid source palette image format");
-        upload.width=eight ? 16 : 8;
-        upload.height=eight ? 16 : 2;
+        const auto extent=gs::csm1_extent(indexed);
+        if(!extent.width)throw std::runtime_error("Invalid source palette image format");
+        upload.width=extent.width;
+        upload.height=extent.height;
         // 10CAA8 normalizes a multi-palette CT16 descriptor through 10A720:
         // CSM2 addresses its complete 16-wide source, rather than one CSM1 bank.
         if(upload.format==2 && ld16(address+16)>=2 && (ld64(address+32)&(1ull<<55))) {
@@ -143,7 +145,7 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     } else {
         upload.width=ld16(address+22);upload.height=ld16(address+24);
     }
-    const auto bytes=(std::uint64_t(upload.width)*upload.height*transfer_bits(upload.format)+7u)/8u;
+    const auto bytes=gs::image_bytes(upload.width,upload.height,upload.format);
     // The pinned source SDK truncates incomplete quadwords. Such a partial
     // upload is not an immutable whole image and cannot acquire this owner.
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
@@ -167,8 +169,9 @@ inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned d
     const scene_source::ImageSource identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
         auto payload=image_payload(address,palette,bank,source_pc,c.r[31].w[0]);
-        const auto paint=!palette && (address==battle_turn_descriptor || address==battle_ring_descriptor) ?
-            battle_annotation_paint.load(std::memory_order_acquire) : nullptr;
+        const auto paint=!palette && (address==battle_turn_descriptor || address==battle_ring_descriptor ||
+                                      address==battle_effect_descriptor || address==heroine_status_descriptor) ?
+            annotation_paint.load(std::memory_order_acquire) : nullptr;
         if(paint) {
             if(const auto replacement=paint(payload);!replacement.empty()) {
                 payload={payload.value};

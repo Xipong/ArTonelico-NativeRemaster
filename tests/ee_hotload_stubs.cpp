@@ -19,6 +19,7 @@
 #include "desktop_pointer.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_game_cadence.hpp"
+#include "at1_ui_text.hpp"
 #include "at1_widescreen.hpp"
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
@@ -95,6 +96,12 @@ bool checkpoint_identity(std::array<std::uint8_t,32> &id){
     return fixture::story_id!=0;
 }
 void checkpoint_state(state::Stream &s){s.tag("ru-evd");}
+}
+namespace ps2::at1_ui_text {
+// No retail help pack is mounted. A checkpoint must not touch the text overlay.
+void present_crystal_help(std::span<const CrystalHelp>, std::span<const std::uint8_t>, bool) {
+    std::abort();
+}
 }
 namespace ps2::at1_texture_labels {
 bool state_requires_cold_boot(){return fixture::labels_cold_boot;}

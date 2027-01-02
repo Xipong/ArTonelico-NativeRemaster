@@ -92,34 +92,34 @@ inline constexpr Message note_translations[]{
     {"Cannot open the file picker","packs.picker_error",U"Не удалось открыть диалог", U"選択画面を開けません"},
     {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена", U"キーを押す。Escで取消"},
     {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница", U"左右でページ切替"},
-    {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок", U"キー設定を再保存"},
+    {"Retry saving bindings","controls.save_hint",U"Сохранить назначения ещё раз", U"キー設定を再保存"},
     {"Select a binding to change","controls.edit_hint",U"Выберите кнопку для замены", U"変更するキーを選択"},
     {"Binding cancelled","controls.cancelled",U"Назначение отменено", U"キーの変更を取消"},
-    {"Binding saved","controls.saved",U"Кнопка сохранена", U"キー設定を保存しました"},
-    {"Reserved key; try another","controls.reserved",U"Занято: нажмите другую кнопку", U"使用済みです。別のキーを選択"},
+    {"Binding saved","controls.saved",U"Назначение сохранено", U"キー設定を保存しました"},
+    {"Reserved key; try another","controls.reserved",U"Кнопка занята. Выберите другую", U"使用済みです。別のキーを選択"},
     {"Not saved: session only","controls.unsaved",U"Не сохранено: только до выхода", U"未保存。終了まで有効"},
 
-    {"Retry restore; back on success", "recovery.retry_then_back", U"Восстановить, затем назад", U"元に戻してから前へ"},
-    {"Restore failed: retry restore", "recovery.failed", U"Сбой отмены: повторите возврат", U"復元できません。再試行"},
+    {"Retry restore; back on success", "recovery.retry_then_back", U"Вернуть настройки и выйти", U"元に戻してから前へ"},
+    {"Restore failed: retry restore", "recovery.failed", U"Не удалось вернуть настройки", U"復元できません。再試行"},
     {"Restore previous settings", "restore.previous", U"Вернуть прежние настройки", U"以前の設定に戻します"},
     {"Keep saves; cancel restores", "preview.keep_or_cancel", U"Сохранить или вернуть прежнее", U"保存するか、元に戻します"},
-    {"15 s to keep; else restore", "preview.timeout", U"Сохраните за 15 с, иначе откат", U"15秒以内に保存しないと元に戻ります"},
-    {"Applies on next launch", "save.next_launch", U"Применится при новом запуске", U"次回起動時に適用"},
-    {"Back; discard unapplied edits", "cancel.discard", U"Назад без применения правок", U"変更を適用せずに戻ります"},
-    {"Mute: source keeps running", "audio.background.hint_mute", U"Без звука, игра не на паузе", U"無音でもゲームは進みます"},
-    {"Play: sound while unfocused", "audio.background.hint_play", U"Звук и в фоновом режиме", U"他の画面を操作中も再生"},
+    {"15 s to keep; else restore", "preview.timeout", U"Автоотмена через 15 секунд", U"15秒以内に保存しないと元に戻ります"},
+    {"Applies on next launch", "save.next_launch", U"Применится после перезапуска", U"次回起動時に適用"},
+    {"Back; discard unapplied edits", "cancel.discard", U"Назад без сохранения", U"変更を適用せずに戻ります"},
+    {"Mute: source keeps running", "audio.background.hint_mute", U"Игра продолжится без звука", U"無音でもゲームは進みます"},
+    {"Play: sound while unfocused", "audio.background.hint_play", U"Звук останется при смене окна", U"他の画面を操作中も再生"},
     {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске", U"次回起動時に標準出力を使用"},
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам", U"基本設定へ戻ります"},
-    {"Match window; restart only", "display.aspect.hint_wide", U"По окну; перезапуск", U"ウィンドウに合わせる。再起動が必要"},
-    {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск", U"元の4:3。再起動が必要"},
-    {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение", U"大きく描画してから縮小"},
-    {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение", U"小さく描画してから拡大"},
+    {"Match window; restart only", "display.aspect.hint_wide", U"По окну после перезапуска", U"ウィンドウに合わせる。再起動が必要"},
+    {"Original 4:3; restart only", "display.aspect.hint_classic", U"Формат 4:3 после перезапуска", U"元の4:3。再起動が必要"},
+    {"Larger image, scaled down", "display.render.hint_supersample", U"Уменьшение до нужного размера", U"大きく描画してから縮小"},
+    {"Smaller image, scaled up", "display.render.hint_upscale", U"Увеличение до нужного размера", U"小さく描画してから拡大"},
     {"Matches the game view", "display.render.hint_target", U"По размеру области игры", U"ゲーム画面と同じ大きさ"},
     {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен", U"言語を変更できません"},
-    {"Language: next launch", "language.next_launch", U"Язык меняется при запуске", U"次回起動時に言語を変更"},
+    {"Language: next launch", "language.next_launch", U"Язык: после перезапуска", U"次回起動時に言語を変更"},
     {"Open Content packs first.", "walls.open_packs", U"Откройте пакеты ресурсов", U"追加データ設定を開く"},
-    {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
-    {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске", U"次回起動時に曲を変更"},
+    {"Wall textures: next launch", "walls.next_launch", U"Текстуры стен: при перезапуске", U"次回起動時に壁の絵柄を変更"},
+    {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка: после перезапуска", U"次回起動時に曲を変更"},
     {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен", U"追加曲を使用できません"},
     {"Open game settings first.", "menu.open_game", U"Откройте настройки игры", U"先にゲーム設定を開きます"},
     {"Open Display settings first.", "menu.open_display", U"Откройте настройки экрана", U"先に画面設定を開きます"},
@@ -130,16 +130,16 @@ inline constexpr Message note_translations[]{
     {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск.", U"保存しました。再起動で適用"},
     {"Settings saved.", "save.done", U"Настройки сохранены.", U"設定を保存しました"},
     {"Not saved; reopen PC settings", "save.conflict", U"Не сохранено. Откройте заново", U"未保存。設定画面を開き直してください"},
-    {"Focus lost: changes reverted", "preview.focus_reverted", U"Потеря фокуса: отменено", U"他の画面に移動したため取消"},
-    {"Time expired: changes reverted", "preview.time_reverted", U"Время вышло: отменено", U"時間切れのため取消"},
+    {"Focus lost: changes reverted", "preview.focus_reverted", U"Смена окна. Изменения отменены", U"他の画面に移動したため取消"},
+    {"Time expired: changes reverted", "preview.time_reverted", U"Время вышло. Настройки прежние", U"時間切れのため取消"},
     {"Previous settings restored", "restore.done", U"Прежние настройки возвращены", U"以前の設定に戻しました"},
     {"Size also follows display DPI", "cursor.dpi", U"Размер с поправкой на DPI", U"画面のDPIにも合わせます"},
     {"Auto: window size and DPI", "cursor.auto_hint", U"Авто: размер окна и DPI", U"ウィンドウの大きさとDPIに合わせます"},
     {"Turn off fullscreen to resize", "display.resolution.fullscreen_hint", U"Выключите полный экран", U"サイズ変更はウィンドウで"},
-    {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна", U"枠なしの全画面表示"},
+    {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Во весь экран без рамки", U"枠なしの全画面表示"},
     {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять", U"大きさを変えられるウィンドウ"},
     {"Output cap; game speed fixed", "display.fps.hint_capped", U"Скорость игры не меняется", U"ゲームの速さは変わりません"},
-    {"No cap; game speed unchanged", "display.fps.hint_unlimited", U"Вывод без лимита; темп прежний", U"表示上限なし。ゲームの速さは同じ"},
+    {"No cap; game speed unchanged", "display.fps.hint_unlimited", U"Без лимита FPS. Темп прежний", U"表示上限なし。ゲームの速さは同じ"},
     {"Playback and output settings", "menu.audio_hint", U"Воспроизведение и вывод звука", U"音声の再生と出力"},
     {"Waiting for host...", "host.waiting", U"Ожидание ответа...", U"処理中…"},
 };
@@ -153,15 +153,15 @@ static_assert([] {
 
 inline constexpr Message settings_labels[]{
     {"Controls","controls.title",U"Управление",U"操作設定"},
-    {"Save bindings","controls.save",U"Сохранить кнопки",U"キー設定を保存"},
+    {"Save bindings","controls.save",U"Сохранить назначения",U"キー設定を保存"},
     {"Back to basic","controls.basic",U"Назад",U"基本設定へ戻る"},
     {"Screen","menu.screen",U"Экран",U"画面設定"},
     {"Game","menu.game",U"Игра",U"ゲーム設定"},
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
     {"Audio settings", "menu.audio", U"Настройки звука", U"音声設定"},
-    {"Background: Mute", "audio.background.mute", U"В фоне: без звука", U"非操作時: 無音"},
-    {"Background: Play", "audio.background.play", U"В фоне: со звуком", U"非操作時: 再生"},
+    {"Background: Mute", "audio.background.mute", U"Фоновый звук: выкл.", U"非操作時: 無音"},
+    {"Background: Play", "audio.background.play", U"Фоновый звук: вкл.", U"非操作時: 再生"},
     {"Content packs","packs.entry",U"Пакеты ресурсов", U"追加データ"},
     {"Use original textures","packs.texture_reset",U"Исходные текстуры", U"元の絵柄に戻す"},
     {"Use original soundtrack","packs.music_reset",U"Исходная музыка", U"元の曲に戻す"},
@@ -172,7 +172,7 @@ inline constexpr Message settings_labels[]{
     {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит FPS: выкл.", U"表示上限: なし"},
     {"Retry restore", "action.retry_restore", U"Повторить восстановление", U"復元を再試行"},
     {"Keep / save changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
-    {"Preview for 15 s", "action.preview", U"Проверить на 15 секунд", U"15秒間試す"},
+    {"Preview for 15 s", "action.preview", U"Пробный режим на 15 с", U"15秒間試す"},
     {"Save for restart", "action.save_restart", U"Сохранить для перезапуска", U"保存して次回適用"},
     {"Back / retry restore", "action.back_retry", U"Назад / повторить отмену", U"元に戻して終了"},
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
@@ -221,11 +221,16 @@ inline std::u32string ascii(std::string_view text) {
 // The host and the localized row have different budgets. Keep whole SDL
 // names at both boundaries. Only the display copy ever gets an ellipsis.
 static_assert(View::KeyRow{}.keys.size()==2*source_line_glyphs+1);
-inline std::string key_preview(std::string_view keys,std::size_t limit) {
-    if(keys.size()<=limit)return std::string(keys);
-    if(limit<4)return std::string(limit,'.');
+inline std::size_t key_prefix(std::string_view keys,std::size_t limit) {
+    if(keys.size()<=limit)return keys.size();
+    if(limit<4)return 0;
     const auto end=keys.rfind(", ",limit-4);
-    if(end==keys.npos || !end)return "...";
+    return end==keys.npos?0:end;
+}
+inline std::string key_preview(std::string_view keys,std::size_t limit) {
+    const auto end=key_prefix(keys,limit);
+    if(end==keys.size())return std::string(keys);
+    if(!end)return std::string(std::min<std::size_t>(limit,3),'.');
     return std::string(keys.substr(0,end))+" ...";
 }
 inline std::u32string_view key_action_name(unsigned action, Locale locale) {
@@ -434,14 +439,14 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     case Command::audio_output:return label(v.audio_output_default?"audio.output.default":"audio.output.named");
     case Command::background_audio:return label(v.audio_background==1?"audio.background.mute":"audio.background.play");
     case Command::soundtrack:return v.next_installed_soundtrack?
-        pending("soundtrack.installed",U"Soundtrack: Installed",U"Музыка: установленная",U"曲: 追加データ",v.soundtrack_pending):
+        pending("soundtrack.installed",U"Soundtrack: Installed",U"Музыка: из пакета",U"曲: 追加データ",v.soundtrack_pending):
         pending("soundtrack.original",U"Soundtrack: Original",U"Музыка: оригинальная",U"曲: オリジナル",v.soundtrack_pending);
     case Command::choose_textures:return pending("packs.texture_choose",U"Choose textures...",U"Выбрать текстуры...",U"画像を選択…",v.texture_pack_pending);
     case Command::clear_textures:return label("packs.texture_reset");
     case Command::choose_music:return pending("packs.music_choose",U"Choose soundtrack...",U"Выбрать музыку...",U"曲を選択…",v.music_pack_pending);
     case Command::clear_music:return label("packs.music_reset");
     case Command::wall_textures:return v.next_installed_walls?
-        pending("walls.installed",U"Wall textures: Installed",U"Стены: установленные",U"壁の絵柄: 追加データ",v.walls_pending):
+        pending("walls.installed",U"Wall textures: Installed",U"Стены: из пакета",U"壁の絵柄: 追加データ",v.walls_pending):
         pending("walls.original",U"Wall textures: Original",U"Стены: оригинальные",U"壁の絵柄: オリジナル",v.walls_pending);
     case Command::key_edit: {
         if(i>=v.key_rows.size())return false;
@@ -454,7 +459,9 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         return true;
     }
     case Command::key_page: {
-        const auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
+        auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
+        if(v.controls_parts>1)
+            value+=ascii(" ("+std::to_string(v.controls_part+1)+"/"+std::to_string(v.controls_parts)+")");
         return emit("controls.page",std::u32string(pick(U"Keys page: ",U"Кнопки: ",U"キーページ: "))+value,{value});
     }
     case Command::key_save:return label("controls.save");
@@ -466,6 +473,11 @@ inline Page build(const View &view,unsigned selected,bool waiting=false,bool roo
                   const at1::pc_settings_text::Catalog *catalog=nullptr,
                   bool exit_available=false,bool exit_armed=false) {
     Page page{view,selected,waiting,root,{},{},{},{},{}};
+    // A previous edit's confirmation must not obscure the newly selected
+    // action's bindings. Errors and active capture still own the footer.
+    if(view.section==Section::controls && selected!=view.binding_status_row &&
+       (view.note.code==settings::StatusCode::binding_saved || view.note.code==settings::StatusCode::binding_cancelled))
+        page.view.note.clear();
     page.exit_available=root && exit_available;
     page.exit_armed=page.exit_available && exit_armed;
     const auto line=[&](unsigned index,std::u32string &out) {
@@ -492,7 +504,8 @@ inline const std::u32string &line(const Page &page,unsigned index) {
 // Check the transaction and page identity even before another draw is ready.
 inline bool same_control_scope(const View &a,const View &b) {
     return a.section==b.section && a.packs_available==b.packs_available &&
-        a.controls_page==b.controls_page && a.key_capture==b.key_capture &&
+        a.controls_page==b.controls_page && a.controls_part==b.controls_part &&
+        a.controls_parts==b.controls_parts && a.key_capture==b.key_capture &&
         (a.section!=Section::controls || a.key_rows==b.key_rows) &&
         a.walls_available==b.walls_available && a.soundtrack_available==b.soundtrack_available &&
         a.fullscreen==b.fullscreen && a.preview==b.preview && a.recovery==b.recovery &&

@@ -2,6 +2,7 @@
 // Original production AOT, controlled interrupts/preempt only. No game or GPU.
 #include "../fixtures/ram_probe.hpp"
 #include "at1_native_lzr.hpp"
+#include "ps2/lzr.hpp"
 #include "at1_native_strings.hpp"
 #include "at1_guest_source_ram.hpp"
 // Keep the real composed observer, not a no-op stand-in. Its unrelated compact
@@ -223,7 +224,7 @@ static Calls paired(Cpu &c, unsigned stop = kReturn, unsigned depth = 0) {
     return total;
 }
 static void compare_leaf(const Stream &stream, int budget) {
-    require(at1_native_lzr::decode(stream.encode(), stream.expected.size()) == stream.expected,
+    require(lzr::decode(stream.encode(), stream.expected.size()) == stream.expected,
             "host-owned LZR output");
     auto c = leaf(stream, budget); paired(c, 0x103a80);
     require(ld32(kFrame + 4) == stream.expected.size(), context + " leaf output size");

@@ -1,4 +1,5 @@
 #include "at1_battle_materials.hpp"
+#include "../upstream/runtime/runtime/src/render/gpu/display/caption_arena.hpp"
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -12,7 +13,47 @@ static const at1::resources::SourceAsset *legacy_original(unsigned slot,
     return nullptr;
 }
 
+static void fallback_rasters() {
+    namespace ui=at1::native_ui;
+    ps2::renderer::gpu::detail::CaptionArena arena;
+    std::array<std::array<unsigned,64>,4> rows{};
+    std::array<unsigned,64> storage{};
+    auto publish=[&](unsigned transient,bool replaced=false) {
+        std::size_t written=0;
+        arena.upload(storage.size(),transient,replaced,rows,[&](std::size_t offset,const auto &pixels) {
+            assert(offset>=transient && offset+pixels.size()<=storage.size());
+            std::copy(pixels.begin(),pixels.end(),storage.begin()+offset);
+            written+=pixels.size();
+        });
+        std::fill_n(storage.begin(),transient,0xdeadbeefu);
+        arena.finish();
+        return written;
+    };
+    ui::Canvas a{0,0,1,1,std::vector<unsigned>(16,0x80765432u),4};
+    ui::Canvas b{0,0,2,1,std::vector<unsigned>(32,0x80345678u),4};
+    a.retain_caption();b.retain_caption();
+    arena.record(0,a.caption);arena.finish(); // no physical submission
+    rows[1][6]=2;rows[0][32]=ui::neutral_tint;rows[3][32]=0x40404040u;
+    for(unsigned turn=0;turn<32;++turn) {
+        arena.record(0,a.caption);arena.record(2,b.caption);arena.record(3,a.caption);
+        assert(arena.pending_words()==48 && publish(16)==(turn ? 0u : 48u));
+        assert(rows[1][6]==2 && rows[0][6]==rows[3][6]);
+        assert(std::equal(a.pixels().begin(),a.pixels().end(),storage.begin()+rows[0][6]));
+        assert(std::equal(b.pixels().begin(),b.pixels().end(),storage.begin()+rows[2][6]));
+        assert(ui::tint_pixel(storage[rows[3][6]],rows[3][32])==0x403b2a19u);
+    }
+    // Transient-only pressure overwrites the previous tail. The next turn
+    // must re-admit the image, as it must after a buffer replacement.
+    assert(!publish(64));
+    arena.record(0,a.caption);assert(publish(0)==16 && storage[rows[0][6]]==0x80765432u);
+    std::weak_ptr<const ui::CaptionRaster> old=a.caption;
+    arena.record(0,a.caption);a.caption.reset();assert(!old.expired());
+    storage.fill(0);
+    assert(publish(0,true)==16 && storage[rows[0][6]]==0x80765432u && old.expired());
+}
+
 int main() {
+    fallback_rasters();
     namespace bm=at1::battle_materials;
     auto catalog=std::make_shared<at1::resources::SourceCatalog>();
     constexpr unsigned unrelated=20;

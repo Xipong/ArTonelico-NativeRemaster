@@ -34,6 +34,7 @@ class NativeProgram:
     Paths are relative to the checkout, unless already absolute. The recipe is
     immutable and contains no build output, so unrelated tests never share a
     writable executable or depend on the caller's working directory.
+    For Clang bitcode GC, put the entry TU in llvm_entry instead of sources.
     """
     sources: tuple
     includes: tuple = ()
@@ -44,6 +45,7 @@ class NativeProgram:
     sanitize_env: str | None = None
     sdl: bool = False
     timeout: int = 120
+    llvm_entry: Path | None = None
 
     def build(self, binary, *, jobs=2, link_timeout=None, timing=None):
         compiler = shlex.split(os.environ.get(self.compiler_env, self.compiler)
@@ -71,6 +73,7 @@ class NativeProgram:
         return build_fixture(binary, [ROOT / source for source in self.sources], compiler,
                              flags, libraries, jobs=jobs, compile_timeout=self.timeout,
                              link_timeout=self.timeout if link_timeout is None else link_timeout,
+                             llvm_entry=ROOT / self.llvm_entry if self.llvm_entry else None,
                              **({'timing': timing} if timing else {}))
 
     def test(self, *, args=(), environment=(), expect=(), timeout=30):
@@ -151,12 +154,22 @@ def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_ti
 
 
 def build_fixture(binary, sources, compiler, flags, link_flags, *, jobs=2, compile_timeout=240, link_timeout=90,
-                  timing=None):
+                  timing=None, llvm_entry=None):
     with TemporaryDirectory(prefix=f'{binary.name}-objects-', dir=binary.parent) as directory:
-        objects = compile_objects(sources, compiler, flags, Path(directory),
+        compile_flags = [*flags, '-emit-llvm'] if llvm_entry else flags
+        objects = compile_objects(sources, compiler, compile_flags, Path(directory),
                                   jobs=jobs, compile_timeout=compile_timeout,
                                   **({'timing': timing} if timing else {}))
         started = perf_counter()
+        if llvm_entry:
+            # COFF resolves references even in sections that --gc-sections will
+            # discard. Merge the complete TUs first (including shared globals),
+            # then let Clang import only what the entry needs, before COFF emission.
+            module = Path(directory) / 'fixture.bc'
+            imports = [arg for obj in objects for arg in ('-Xclang', '-mlink-bitcode-file', '-Xclang', obj)]
+            subprocess.run([*compiler, *compile_flags, *imports, '-x', 'c++', '-c', '-', '-o', module],
+                           input=b'', check=True, timeout=compile_timeout)
+            objects = [*flags, '-Xclang', '-mlink-builtin-bitcode', '-Xclang', module, llvm_entry]
         subprocess.run([*compiler, *objects, *link_flags, '-o', binary], check=True, timeout=link_timeout)
         if timing:
             timing('link', perf_counter() - started)

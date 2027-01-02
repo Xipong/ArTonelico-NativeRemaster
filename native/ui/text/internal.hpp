@@ -3,6 +3,7 @@
 // Private source catalogue, guest layout and scope ownership shared by the UI
 // text consumers. All mutable instances are defined together in state.cpp.
 #include "../../at1_ui_text.hpp"
+#include "../../at1_database.hpp"
 #include "../../at1_guest_source_ram.hpp"
 #include "../../at1_text_flow.hpp"
 
@@ -15,6 +16,8 @@
 #include <vector>
 
 namespace ps2::at1_ui_text::detail {
+namespace db=::at1::database;
+inline db::retail::Live live_database() { return {guest_source_ram()}; }
 constexpr unsigned retail_rgb(unsigned intensity) { return std::min(255u,(intensity*255u+64u)/128u); }
 using Bytes = std::vector<std::uint8_t>;
 using IndexedRow = std::pair<std::uint32_t,std::size_t>;
@@ -24,6 +27,7 @@ struct Target {
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
+    std::uint8_t recipe_speaker=0xff; // cold identity, checked against the live speaker at both seams
     std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
     mutable ram_revision::Proof target_proof{};
 };
@@ -37,7 +41,7 @@ namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
-    unsigned slot{},d{},h{},gap{},columns{},y{};
+    unsigned slot{},d{},h{},gap{},columns{},y{},top{};
     mutable ram_revision::Proof layout_proof{};
 };
 struct Scope {
@@ -47,6 +51,7 @@ struct Scope {
     bool composed_heading{};
     std::uint32_t caption_anchor{};
     std::uint16_t caption_cell{};
+    std::uint16_t caption_height{};
     unsigned help_page=~0u;
     std::uint8_t help_columns{};
     std::uint16_t help_cell{},help_gap{};
@@ -160,7 +165,6 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
 bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::uint8_t> b);
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p);
 Bytes read(const std::filesystem::path &p, std::size_t limit);
-bool skill_description_offset(unsigned offset);
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});
@@ -205,13 +209,19 @@ void begin_flow_scope(const Scope &scope);
 bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 bool begin_song_description(const Cpu &c,std::uint32_t o);
+// Text rows use guest sixteenths. Keep the cap line independent of width.
+inline constexpr unsigned caption_height=16*16;
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
+void center_caption_height(Scope &s,unsigned height);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);
+bool fit_collection_field(const Cpu &c,const Target &t,Scope &s);
 bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8_t> original,Scope &s);
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);
 bool ensure_published(Cpu &c,std::uint32_t pc);
+unsigned selected_save_width(unsigned widget);
 void save_slot_text(Cpu &c);
 void save_slot_glyph(Cpu &c);
 

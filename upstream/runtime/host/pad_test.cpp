@@ -2,7 +2,7 @@
 #include "window.hpp"
 #include "window/controls_internal.hpp"
 #include "window/session.hpp"
-#include "window/pad_test.inl"
+#include "window/pad_queue_test.hpp"
 
 int main() {
     if (!initialize_pads(true)) return 1;
@@ -23,12 +23,7 @@ int main() {
         keymap::parse("menu=U\n", host_window::g_keys, problems);
         check(problems.empty(), "old generated menu line accepted and ignored");
         auto key=[](SDL_Scancode code,bool down) {
-            SDL_Event e{};
-            e.type=down?SDL_KEYDOWN:SDL_KEYUP;
-            e.key.windowID=SDL_GetWindowID(host_window::g_window);
-            e.key.keysym.scancode=code;
-            e.key.state=down?SDL_PRESSED:SDL_RELEASED;
-            check(SDL_PushEvent(&e)==1,"queue %s %d", SDL_GetScancodeName(code), int(down));
+            queue_key(code, down, host_window::g_window);
             pump();
         };
         for(auto code:{SDL_SCANCODE_F1,SDL_SCANCODE_U}) {
@@ -54,6 +49,7 @@ int main() {
         key(SDL_SCANCODE_T,false);
         check(!buttons(poll_state(0)), "releasing the last source releases Triangle");
     }
+    check_queued_tap(SDL_CONTROLLER_BUTTON_A, 1u << 13);
     check_controllers({SDL_CONTROLLER_BUTTON_A, "A -> circle (confirm)", 13, 5},
                       {SDL_CONTROLLER_BUTTON_B, "B -> cross (cancel)", 14, 6}, host_window::window_overlay_visible);
     host_window::g_desktop.bind(nullptr);

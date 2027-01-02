@@ -47,7 +47,7 @@ def instrument_unit(name,text,elf):
         else:
             point=0x135ebc if first==0x135e0c else 0x13607c
             start=old.index(f'L_{point:08X}:\n')
-            end=old.index('    c.r[16].d[0] = ld64((c.r[29].w[0]));',start)
+            end=old.index('    load_gprs64<16, 17, 18, 19, 31>(c, 29, 0);',start)
             output=old[start:end];tail=old[end:]
             tail=tail.replace(f'c.budget -= {58 if first==0x135e0c else 15};','c.budget -= 7;',1)
             changed=(old[:start]+f'L_{point:08X}:\n'

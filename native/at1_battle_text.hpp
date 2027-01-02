@@ -1,6 +1,6 @@
 #pragma once
-#include "at1_utf8.hpp"
-#include "at1_named_text.hpp"
+#include "ps2/utf8.hpp"
+#include "ps2/named_text.hpp"
 #include <algorithm>
 #include <array>
 #include <exception>
@@ -27,7 +27,7 @@ inline constexpr std::array<std::string_view, 2> stats_fields{"current", "max"};
 inline constexpr std::array<std::string_view, 1> burst_fields{"value"};
 
 enum FormatSlot { stats_format, burst_format };
-using Formats = std::array<std::optional<named_text::Program>, format_ids.size()>;
+using Formats = std::array<std::optional<::ps2::named_text::Program>, format_ids.size()>;
 
 struct Table {
     std::array<std::u32string, std::size(command_ids)> commands;
@@ -71,7 +71,7 @@ inline Table parse(std::string_view data) {
         const auto fail = [&](std::string_view message) {
             throw std::runtime_error("battle text line " + std::to_string(line) + ": " + std::string(message));
         };
-        if (row.find('\0') != std::string_view::npos || !utf8::valid(row)) fail("invalid UTF-8");
+        if (row.find('\0') != std::string_view::npos || !::ps2::utf8::valid(row)) fail("invalid UTF-8");
         if (line == 1) {
             if (row != "AT1BATTLE1") fail("expected AT1BATTLE1 header");
             continue;
@@ -88,7 +88,7 @@ inline Table parse(std::string_view data) {
             if (program) fail("duplicate numeric format ID");
             const auto fields = slot == stats_format ? std::span<const std::string_view>(stats_fields) :
                                                        std::span<const std::string_view>(burst_fields);
-            program = named_text::compile(target, fields);
+            program = ::ps2::named_text::compile(target, fields);
             if (!program) fail("invalid named numeric format");
             continue;
         }
@@ -102,7 +102,7 @@ inline Table parse(std::string_view data) {
         if (!value) value = find(stat_ids, table.stats);
         if (!value) fail("unknown caption ID");
         if (!value->empty()) fail("duplicate caption ID");
-        if (utf8::decode(target, 40, *value) != utf8::Error::none ||
+        if (::ps2::utf8::decode(target, 40, *value) != ::ps2::utf8::Error::none ||
             value->find_first_not_of(U' ') == std::u32string::npos)
             fail("expected a nonblank caption of up to 40 characters");
         for (const auto scalar : *value)

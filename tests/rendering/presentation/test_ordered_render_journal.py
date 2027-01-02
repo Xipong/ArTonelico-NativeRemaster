@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
+from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native, runtime_core
 
 RUNTIME = Path('upstream/runtime/runtime')
 QUEUE = RUNTIME / 'src/render/queue.cpp'
@@ -21,7 +21,7 @@ test_compact_screen_payload = NativeProgram(
 ).test(expect=('Compact ordered screen payload PASS',), timeout=20)
 
 test_ui_raster_spool = NativeProgram(
-    (HERE / 'ui_raster_spool_cpu.cpp',), includes=(RUNTIME / 'src',), flags=FLAGS, compiler='g++',
+    (runtime_core() / 'tests/async_raster_spool.cpp',), flags=FLAGS, compiler='g++',
 ).test(expect=('UI asynchronous raster spool PASS',), timeout=10)
 
 test_capture_completion_owner = NativeProgram(

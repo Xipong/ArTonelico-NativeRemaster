@@ -7,6 +7,14 @@ from aot_slices import pc_dispatch, pc_function, retarget_aot_calls
 from native_compilation_fixture import planned_sources
 from aot_stage import source_block
 from retail_render_probe import build_probe, check_case, retail_inputs
+from native_plan import NativePlan
+from native_screen_plan import cadence as plan_cadence
+
+
+def test_world_map_entry_keeps_retail_quota():
+    plan = NativePlan()
+    plan_cadence(plan, bytes(0x240000))
+    assert not any(0x2cef00 <= int(event[1], 16) <= 0x2cef04 for event in plan.events)
 
 
 @pytest.fixture(scope='module')

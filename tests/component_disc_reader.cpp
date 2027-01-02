@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace disc = ps2::disc;
@@ -28,16 +29,26 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     }
     std::ifstream original(raw, std::ios::binary);
     const std::vector<char> expected(std::istreambuf_iterator<char>{original}, {});
+    const auto check_program = [&](const std::vector<std::uint8_t> &elf) {
+        assert(elf.size() == 61 && expected.size() >= 21 * disc::kSector + elf.size());
+        assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 21 * disc::kSector)));
+    };
     const auto mount_fixture = [&] {
         return disc::open(ps2::os::utf8(raw.parent_path() / "baseline/disc.at1layout"));
     };
+    const auto check_mounted_program = [&] {
+        const auto image = disc::program_image();
+        assert(image);
+        check_program(*image);
+        const auto program = disc::open_native_file(ps2::host::game_program);
+        assert(program.read && program.size == image->size());
+        std::vector<std::uint8_t> bytes(program.size);
+        program.read(0, bytes.data(), bytes.size());
+        assert(bytes == *image);
+    };
     if (test == "boot") {
         assert(ps2::host::open_game_data(input.parent_path()));
-        const auto program = disc::open_native_file(ps2::host::game_program);
-        assert(program.read);
-        const auto elf = ps2::host::read_boot(program);
-        std::ifstream boot(part, std::ios::binary);
-        assert(elf == std::vector<std::uint8_t>(std::istreambuf_iterator<char>{boot}, {}));
+        check_mounted_program();
         return 0;
     }
     if (test == "reject" || test == "reject-installed") {
@@ -95,19 +106,38 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         return 0; // jthread joins while the admitted mount and reference live
     }
 
+    if (test == "program-snapshot") {
+        // Both admitted snapshots survive a change on disk. A fresh mount must reject it.
+        const auto active = disc::program_image();
+        auto candidate = disc::prepare_installation(ps2::os::utf8(input.parent_path()));
+        const auto snapshot = candidate.program();
+        assert(snapshot && disc::program_image() == active);
+        fs::resize_file(part, 0);
+        check_mounted_program();
+        assert(disc::publish_installation(std::move(candidate)));
+        assert(!candidate.program() && disc::program_image() == snapshot);
+        check_mounted_program();
+        std::array<std::uint8_t, disc::kSector> sector{};
+        disc::prepare_sector_read(21, 1).read(sector.data());
+        assert(std::equal(sector.begin(), sector.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 21 * disc::kSector)));
+        assert(!disc::open(ps2::os::utf8(input)));
+        assert(!disc::program_image());
+        check_program(*snapshot);
+        return 0;
+    }
     if (test == "truncate") {
-        // The installed file was shortened after the mount accepted it.
+        // Streaming files, unlike the program, still require the admitted backing file.
         fs::resize_file(part, 0);
         bool called = false;
         try {
-            disc::read_sectors(21, 1, [&](auto, auto, auto) { called = true; });
+            disc::read_sectors(22, 1, [&](auto, auto, auto) { called = true; });
             assert(false);
         } catch (const std::runtime_error &) { assert(!called); }
-        std::vector<std::uint8_t> elf;
+        std::vector<std::uint8_t> module;
         try {
-            disc::read_file("SLPS_256.04", 128u << 20, elf);
+            disc::read_file("MODULES/FIXTURE.IRX", 128u << 20, module);
             assert(false);
-        } catch (const std::runtime_error &) { assert(elf.empty()); }
+        } catch (const std::runtime_error &) { assert(module.empty()); }
         return 0;
     }
     if (test == "short") {
@@ -147,7 +177,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 #else
         assert(!error);
         std::ofstream replacement(part, std::ios::binary);
-        replacement << std::string(61, '\xff');
+        replacement << std::string(2501, '\xff');
 #endif
     }
 
@@ -162,7 +192,8 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         } catch (const std::runtime_error &) {}
     }
     std::vector<std::uint8_t> elf;
-    assert(disc::read_file(ps2::host::game_program, 64u << 20, elf) && elf.size() == 61);
+    assert(disc::read_file(ps2::host::game_program, 64u << 20, elf));
+    check_program(elf);
     assert(disc::read_file("MODULES/FIXTURE.IRX", 3000, elf) && elf.size() == 2501);
     assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));
 

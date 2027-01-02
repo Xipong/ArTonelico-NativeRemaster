@@ -1,19 +1,31 @@
 from pathlib import Path
-import json,os,struct,subprocess,sys,tempfile,unittest
+import hashlib,json,os,struct,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tools'))
 import music_pack_source_index as index
 class MusicSourceIndex(unittest.TestCase):
+ def test_installed_index_does_not_consume_a_raw_executable(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root=Path(folder)
+   with (root/'boot.elf').open('wb') as boot:boot.truncate(9974324)
+   with patch.object(index,'music_hall_catalog') as catalog:
+    with self.assertRaises((ValueError,OSError)):
+     index.installed_source_index(root)
+    catalog.assert_not_called()
  def test_installed_cue_order_bound_to_archive_table_before_reading_headers(self):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);stream=index.stream_audio
-   with (root/'boot.elf').open('wb') as boot:boot.truncate(9974324)
    archive=root/stream.COMPONENT_PATH;archive.mkdir(parents=True)
    compat=b'not an authenticated archive table'
    (archive/stream.COMPAT_FILE).write_bytes(compat)
-   with patch.object(index,'music_hall_catalog',return_value=[]):
+   program=b'invented program'
+   for name,data in index.program_image.split(program).items():
+    path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+   with patch('at1_iso_root.ELF_SHA256',hashlib.sha256(program).hexdigest()), \
+        patch.object(index,'music_hall_catalog',return_value=[]) as hall:
     with self.assertRaisesRegex(ValueError,'complement SHA-256'):
      index.installed_source_index(root)
+    hall.assert_called_once_with(program)
     members=[(2048,80,'test-a.adx'),(4096,80,'test-b.adx')]
     catalog=stream.track_catalog(members)
     # The complement parser owns authentic retail validation. This synthetic
@@ -60,7 +72,7 @@ class MusicSourceIndex(unittest.TestCase):
    self.assertEqual(invalid.returncode,2);self.assertIn('requires --member/--hall-entry',invalid.stderr)
    folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "ps2/native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),'-I'+str(runtime),str(cpp),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),'-I'+str(runtime),'-I'+str(ROOT/'upstream/runtime/core/runtime/src/iop'),str(cpp),str(runtime/'native_lossless_game.cpp'),str(ROOT/'upstream/runtime/core/runtime/src/iop/native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
    for member in (17,32,85,120):
     r=src['tracks'][member];frames=r['frames'];prefix=47;physical=frames+prefix+5;name='Музыка "HD".wav';wav=folder/name
     with wav.open('wb') as f:

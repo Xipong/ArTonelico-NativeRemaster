@@ -59,9 +59,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 // Only the graphics owner switches formats. The WSI worker receives an
 // already recorded image. Cache growth never moves a published program.
 const SurfacePrograms *g_programs{};
-static std::vector<std::unique_ptr<SurfacePrograms>> programs;
-
-static SurfaceShader g_blit_shader,g_window_shader,g_overlay_shader;
+static SurfaceProgramCache programs;
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -290,34 +288,19 @@ bool prepare_surface_resources() {
 void reset_surface_programs() {
     g_programs=nullptr;
     programs.clear();
-    g_blit_shader={};
-    g_window_shader={};
-    g_overlay_shader={};
 }
 
 bool select_surface_programs() {
-    auto program=std::ranges::find(programs,g_surface_format,&SurfacePrograms::format);
-    if(program==programs.end()) {
-        const auto started=std::chrono::steady_clock::now();
-        if(programs.empty() && !prepare_surface_resources())return false;
-        auto candidate=std::make_unique<SurfacePrograms>(g_surface_format);
-        auto &pending=*candidate;
-        auto blit=std::async(std::launch::async,[&pending] {
-            return g_blit_shader.prepare_blit(g_device,g_blit_layout,pending);
-        });
-        auto window=std::async(std::launch::async,[&pending] {
-            return g_window_shader.prepare(g_device,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
-        });
-        const bool overlay=g_overlay_shader.prepare(g_device,At1VkShaderProgram_Overlay,g_overlay.layout,pending,
-            {{"fs",&SurfacePrograms::overlay},{"fs_marker",&SurfacePrograms::field_marker,"vs_marker"}},true);
-        const bool blit_ready=blit.get(),window_ready=window.get();
-        if(!blit_ready || !window_ready || !overlay)return false;
-        std::fprintf(stderr,"[gpu] surface programs=%u prepared in %.2f ms\n",5u+bool(pending.area)+bool(pending.double_area),
+    if(programs.empty() && !prepare_surface_resources())return false;
+    const auto count=programs.size();
+    const auto started=std::chrono::steady_clock::now();
+    auto *selected=programs.select(g_device,g_surface_format,g_blit_layout,g_overlay.layout,g_window_layout,true);
+    if(!selected)return false;
+    if(count!=programs.size()) {
+        std::fprintf(stderr,"[gpu] surface programs=%u prepared in %.2f ms\n",5u+bool(selected->area)+bool(selected->double_area),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
-        programs.push_back(std::move(candidate));
-        program=std::prev(programs.end());
     }
-    g_programs=program->get();
+    g_programs=selected;
     return true;
 }
 

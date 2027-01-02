@@ -1,5 +1,6 @@
 #include "state.hpp"
 #include "display_device.hpp"
+#include "scene_buffers.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -13,7 +14,7 @@ thread_local bool g_initializing = false;
 [[noreturn]] void exit_failed_presentation() {
     fail_lost_presentation(); // no retained source or queued native attempt survives
     // The submit worker may be the owner here. Normal exit runs its own
-    // atexit drain(), which would wait forever for this same busy worker.
+    // shutdown and would wait forever for this same busy worker.
     session_timing::write_terminal();
     std::fflush(stderr);
     std::_Exit(EXIT_FAILURE);
@@ -57,16 +58,13 @@ void on_error(At1VkDevice , At1VkErrorType type, At1VkText message, void *) {
 }
 
 At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage) {
-    if (size > g_video_limits.maxBufferSize || ((usage & At1VkBufferUsage_Storage) && size > g_video_limits.maxStorageBufferBindingSize)) {
+    if (!scene_buffer_fits(g_video_limits,size,usage)) {
         std::fprintf(stderr, "[video] buffer %llu bytes exceeds device bounds (storage %llu, buffer %llu); reduce output resolution or workload\n",
                      static_cast<unsigned long long>(size), static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize),
                      static_cast<unsigned long long>(g_video_limits.maxBufferSize));
         initialization_failure("GPU buffer exceeds device limits; reduce the output resolution");
     }
-    At1VkBufferDescriptor d = At1VkBufferDescriptor{};
-    d.size = size;
-    d.usage = usage;
-    At1VkBuffer buffer = at1VkDeviceCreateBuffer(g_device, &d);
+    At1VkBuffer buffer = scene_buffer(g_device,size,usage);
     if (!buffer) {
         std::fprintf(stderr, "[video] GPU buffer allocation failed (%llu bytes); reduce output resolution\n", static_cast<unsigned long long>(size));
         initialization_failure("GPU buffer allocation failed; reduce the output resolution");
@@ -280,6 +278,7 @@ void shutdown_native(bool process_exit) noexcept {
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1VkBufferRelease);
     g_params_size=g_data_size=0;
     g_outline_atlas.reset();
+    g_caption_arena={};
     g_param_records.clear();
     g_arena.clear();
     g_commands={};

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "native_adpcm.hpp"
+#include "native_sample_voice.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -45,27 +45,7 @@ struct MidiProgram {
     std::int8_t transpose{}, detune{};
 };
 
-// The archive contains little-endian ADPCM words, which may begin at an
-// unaligned byte address. Read a block by value without aliasing byte storage
-// as an array of Block objects. The predictor remains local to each voice.
-struct WaveBlocks {
-    std::span<const std::uint8_t> bytes;
-    bool empty() const { return bytes.empty(); }
-    std::size_t size() const { return bytes.size()/sizeof(audio::native_adpcm::Block); }
-    audio::native_adpcm::Block operator[](std::size_t index) const {
-        audio::native_adpcm::Block block;
-        const auto *p=bytes.data()+index*sizeof(block);
-        if constexpr (std::endian::native==std::endian::little) {
-            std::memcpy(block.data(),p,sizeof(block));
-        } else {
-            for (auto &word:block) {
-                word=std::uint16_t(p[0] | unsigned(p[1])<<8);
-                p+=2;
-            }
-        }
-        return block;
-    }
-};
+using audio::sample_voice::WaveBlocks;
 
 class InstrumentBank {
 public:
