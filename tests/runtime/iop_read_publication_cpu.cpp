@@ -748,10 +748,17 @@ void named_movie_io() {
 }
 int main(int argc, char **argv) {
     try {
+        // A remount cancels delivery, not the underlying read. Give the movie
+        // cancellation case its own process: the next scenario requires an
+        // unoccupied staging lane, not just an empty guest queue.
+        if (argc==2 && std::string_view(argv[1])=="movie") {
+            fixture::named_movie_io();
+            std::cout << "{\"case\":\"movie-read-publication\",\"checks\":" << fixture::checks << "}\n";
+            return 0;
+        }
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
         fixture::disc_clock_reply(); fixture::stream_checkpoint(); fixture::file_search_observation();
         fixture::ee_cache_publication();
-        fixture::named_movie_io();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":3,\"checks\":" << fixture::checks << "}\n";
