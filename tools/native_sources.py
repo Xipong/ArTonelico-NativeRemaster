@@ -103,6 +103,7 @@ HD_RUNTIME = (
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
 _TEXTURE_LABEL_RUNTIME = (
+    'core/runtime/include/ps2/file_bytes.hpp',
     'core/runtime/include/ps2/font_raster.hpp',
     'core/runtime/include/ps2/gs_image_transfer.hpp', 'core/runtime/include/ps2/texture_atlas.hpp',
     'core/runtime/include/ps2/utf8.hpp', 'core/runtime/include/ps2/gs_types.hpp',
@@ -116,6 +117,7 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     VULKAN_TOOL.removeprefix(RUNTIME_PREFIX),
                     'core/runtime/include/ps2/range_reader.hpp', 'core/runtime/include/ps2/replay_cache.hpp',
                     'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
+                    'core/runtime/include/ps2/pad_presses.hpp',
                     'core/host/input/analog.hpp', 'core/host/native_input_coordinates.hpp',
                     'core/host/controller_motion.hpp', 'core/host/wsl_code_prewarm.hpp',
                     'core/runtime/src/ee/program_memory.hpp', 'core/runtime/src/at1_io_tail.hpp',

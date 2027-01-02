@@ -165,7 +165,7 @@ void replay_input(const char *path) {
     assert(native_input_frame().pressed[0] == bit(Action::square));
 }
 
-int main(int argc, char **argv) {
+int file_io_main(int argc, char **argv) {
     if (argc == 3 && std::string_view(argv[1]) == "boot-mode") {
         g_options.record_path = argv[2];
         record_begin_run(at1_fastboot::kAutomaticOpening);
@@ -209,4 +209,5 @@ int main(int argc, char **argv) {
     resample_after_reset();
     reset_native_input();
     replay_input(argv[1]);
+    return 0;
 }

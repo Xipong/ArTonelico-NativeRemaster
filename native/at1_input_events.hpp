@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/pad_presses.hpp"
 
 #include <array>
 #include <bit>
@@ -108,7 +109,7 @@ public:
         // which the simulation has not yet consumed.
         std::size_t keep=0;
         const auto before=size_;
-        retire_pad_presses(source,port);
+        pad_presses_.revoke(port, unsigned(source));
         for(std::size_t i=0;i<size_;++i)
             if(pending_[i].source!=source || pending_[i].port!=port) pending_[keep++]=pending_[i];
         size_=keep;
@@ -117,7 +118,7 @@ public:
     }
     void reset_all(std::uint32_t time=0) {
         size_=0; producer_={};
-        pad_size_=0; last_pad_={};
+        pad_presses_.clear();
         // A reset is a stream barrier, not a synthetic button press. Keep the
         // old consumer state until latch() can expose its release edges.
         reset_pending_=true; reset_timestamp_=time; reset_sequence_=++sequence_;
@@ -158,7 +159,8 @@ public:
         size_ = 0;
         // Clear only the retired suffix, even when the previous batch was full.
         for (auto i = frame_.count; i < previous_count; ++i) frame_.events[i] = {};
-        project_pad();
+        const auto levels = pad_presses_.latch(frame_.down);
+        for (unsigned p = 0; p < 2; ++p) frame_.pad[p] = source_buttons(levels[p]);
         frame_.overflow_count = overflow_count_;
         return frame_;
     }
@@ -166,13 +168,12 @@ public:
         return port<2 && unsigned(source)<unsigned(Source::count) ? producer_[unsigned(source)][port] : 0;
     }
 private:
-    struct PadPress { Action action; Source source; std::uint8_t port; };
     void consume(const Event &event) {
         const auto port = event.port;
         auto &held = consumer_[unsigned(event.source)][port];
         if (event.edge == Edge::reset) {
             held = 0;
-            retire_pad_presses(event.source, port);
+            pad_presses_.revoke(port, unsigned(event.source));
         } else if (event.edge == Edge::press) held |= bit(event.action);
         else held &= ~bit(event.action);
 
@@ -186,36 +187,7 @@ private:
 
         constexpr auto pad_mask = native_actions(UINT16_MAX);
         if (!(rising & pad_mask)) return;
-        if (pad_size_ < pad_presses_.size())
-            pad_presses_[pad_size_++] = {event.action, event.source, port};
-        else ++overflow_count_; // bounded pad backlog; native edges remain intact
-    }
-    void retire_pad_presses(Source source,unsigned port) {
-        std::size_t keep=0;
-        for(std::size_t i=0;i<pad_size_;++i)
-            if(pad_presses_[i].source!=source || pad_presses_[i].port!=port)
-                pad_presses_[keep++]=pad_presses_[i];
-        pad_size_=keep;
-    }
-    void project_pad() {
-        // A repeated press on the same legacy button needs a sampled release
-        // between its rising edges. Other buttons/ports remain independent.
-        std::array<std::uint32_t,2> emitted{}, waiting{};
-        std::size_t keep=0;
-        for(std::size_t i=0;i<pad_size_;++i) {
-            const auto press=pad_presses_[i];
-            const auto mask=bit(press.action);
-            const auto p=press.port;
-            if ((last_pad_[p]|emitted[p])&mask) {
-                waiting[p]|=mask;
-                pad_presses_[keep++]=press;
-            } else emitted[p]|=mask;
-        }
-        pad_size_=keep;
-        for(unsigned p=0;p<2;++p) {
-            last_pad_[p]=emitted[p] | (frame_.down[p]&~(waiting[p]&last_pad_[p]));
-            frame_.pad[p]=source_buttons(last_pad_[p]);
-        }
+        if (!pad_presses_.push(port, unsigned(event.source), rising)) ++overflow_count_;
     }
     std::uint32_t aggregate(unsigned port) const {
         std::uint32_t out=0;
@@ -225,9 +197,8 @@ private:
     std::array<std::array<std::uint32_t,2>,unsigned(Source::count)> producer_{},consumer_{};
     Frame frame_;
     std::array<Event,Capacity> pending_{};
-    std::array<PadPress,Capacity> pad_presses_{};
-    std::array<std::uint32_t,2> last_pad_{};
-    std::size_t size_{},pad_size_{};
+    ps2::PadPressQueue<Capacity, std::uint32_t> pad_presses_;
+    std::size_t size_{};
     std::uint64_t sequence_{},overflow_count_{},reset_sequence_{};
     std::uint32_t reset_timestamp_{};
     bool reset_pending_{};

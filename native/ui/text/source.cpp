@@ -10,7 +10,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstdio>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <sstream>
 #include <stdexcept>
 
@@ -33,10 +33,12 @@ std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p) {
     return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
 }
 Bytes read(const std::filesystem::path &p, std::size_t limit) {
-    std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open UI/ELF");
-    auto n=f.tellg();require(n>=0 && std::uint64_t(n)<=limit,"UI/ELF file size bound");
-    Bytes b(static_cast<std::size_t>(n));f.seekg(0);f.read(reinterpret_cast<char*>(b.data()),n);
-    require(bool(f),"truncated UI/ELF file");return b;
+    Bytes bytes;
+    const auto result = ps2::read_file_bytes(p, bytes, {0, limit});
+    require(result != ps2::FileRead::open, "cannot open UI/ELF");
+    require(result != ps2::FileRead::bounds, "UI/ELF file size bound");
+    require(result == ps2::FileRead::ok, "truncated UI/ELF file");
+    return bytes;
 }
 bool original_pair(std::uint16_t p) {
     return state.original_glyphs.test(p);

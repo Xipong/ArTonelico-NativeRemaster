@@ -165,6 +165,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         result_path.write_text('NOT EXECUTED\n', encoding='utf-8')
         sources = [PROJECT / n for n in (
             'native/at1_text_overlay.cpp', 'native/at1_text_overlay.hpp', 'native/at1_text_heap.hpp',
+            'upstream/runtime/core/runtime/include/ps2/file_bytes.hpp',
             'native/at1_font_raster.cpp', 'native/at1_font_raster.hpp',
             'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
             'native/at1_name_text.cpp', 'native/at1_name_text.hpp',

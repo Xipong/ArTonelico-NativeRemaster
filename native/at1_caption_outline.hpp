@@ -7,7 +7,7 @@
 #include <span>
 #ifdef AT1_PC_FONT_SHA256
 #include <filesystem>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <string_view>
 #endif
 #include <stdexcept>
@@ -34,12 +34,11 @@ inline bool bundled_face(const identity::Hash &hash) {
 }
 
 inline std::vector<std::uint8_t> read_bundled_face(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    const auto size = file.tellg();
-    if (size <= 0 || size > (16u << 20))
+    std::vector<std::uint8_t> bytes;
+    const auto result = ps2::read_file_bytes(path, bytes, {1, 16u << 20});
+    if (result == ps2::FileRead::open || result == ps2::FileRead::bounds)
         throw std::runtime_error(path.string() + ": missing or oversized bundled TTF");
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size))
+    if (result != ps2::FileRead::ok)
         throw std::runtime_error(path.string() + ": cannot read bundled TTF");
     return bytes;
 }

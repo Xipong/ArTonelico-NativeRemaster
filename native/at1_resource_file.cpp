@@ -1,7 +1,7 @@
 #include "at1_resource_file.hpp"
 #include "at1_resource_package.hpp"
 #include <algorithm>
-#include <fstream>
+#include "ps2/file_bytes.hpp"
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,12 +11,9 @@ namespace {
 void read_exact_file(const std::filesystem::path &path, std::span<std::uint8_t> out) {
     if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
         throw std::runtime_error("AT1RES missing/nonregular file");
-    std::ifstream f(path,std::ios::binary|std::ios::ate);
-    if (!f || f.tellg()!=std::streampos(out.size()))
-        throw std::runtime_error("AT1RES unexpected file size");
-    f.seekg(0);
-    if (!f.read(reinterpret_cast<char*>(out.data()),std::streamsize(out.size())) || f.peek()!=EOF)
-        throw std::runtime_error("AT1RES short/changed read");
+    const auto result = read_file_bytes(path, out);
+    if (result == FileRead::bounds) throw std::runtime_error("AT1RES unexpected file size");
+    if (result != FileRead::ok) throw std::runtime_error("AT1RES short/changed read");
 }
 std::filesystem::path logical_member(std::filesystem::path path, std::span<const std::uint8_t> field) {
     const auto end=std::find(field.begin(),field.end(),0);

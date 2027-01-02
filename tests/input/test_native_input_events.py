@@ -1,4 +1,6 @@
 """Exercise ordered input at the public game boundary and through a recorded stream."""
+import os
+
 from native_fixture_build import NativeProgram, ROOT, SECTIONS, SANITIZERS, run_native
 
 RUNTIME = ROOT / "upstream/runtime"
@@ -7,11 +9,18 @@ test_timeline = NativeProgram(("tests/input/native_input_events.cpp",), ("native
 
 
 def test_live_and_recorded_controller_ticks(tmp_path):
+    # The fixture includes system.cpp to drive the actual replay clock. Drop
+    # unrelated machine entry points before COFF resolves their imports.
+    entry = ROOT / 'tests/file_io_main.cpp'
+    windows = os.name == 'nt'
     binary = NativeProgram(
         ("tests/input/runtime_input_events.cpp", "tests/ee_hotload_stubs.cpp",
-         "native/at1_native_controller.cpp", RUNTIME / "core/runtime/src/os.cpp"),
+         "native/at1_native_controller.cpp", RUNTIME / "core/runtime/src/os.cpp")
+        + (() if windows else (entry,)),
         (RUNTIME/"runtime/include", RUNTIME/"runtime/src", RUNTIME/"engine/include", RUNTIME/"host", "native"),
         ("-O0", *SECTIONS, "-pthread", "-include", ROOT/"tests/ee_pending_gcc.hpp", "-Wl,--gc-sections"),
+        compiler='clang++' if windows else 'c++', llvm_entry=entry if windows else None,
+        link=('-municode', '-lsynchronization') if windows else (),
         timeout=240).build(tmp_path/"game-input")
     replay = tmp_path / "inputs.txt"
     replay.write_text("ps2-inputs 2\ncheck-every 15 slices 64\nstart power-on frame 0\n"
