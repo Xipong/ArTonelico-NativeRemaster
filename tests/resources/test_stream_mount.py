@@ -36,7 +36,7 @@ def test_stream_bank_through_layout(tmp_path):
         with (root/'_disc/prefix.bin').open('wb') as f:
             f.truncate(start)
         (root/'audio/suffix.bin').write_bytes(suffix)
-        (root/'disc.at1layout').write_text(layout)
+        (root/'disc.at1layout').write_bytes(layout.encode('ascii'))
 
     members = (0, 17, 114, 120)
     with raw_archive.open('wb') as file:
@@ -100,9 +100,10 @@ def test_ordinal_opens_installed_track_with_only_a_cue_catalog(tmp_path):
     (bank / 'tracks.at1').write_bytes(catalog)
     layout = tmp_path / 'disc.at1layout'
     start, size = 1895225344, 703291392
-    layout.write_text(f'AT1LAY01\n{start+size}\t{"0"*64}\n'
-                      f'0\t{start}\t{"0"*64}\t_disc/gap-0.bin\n'
-                      f'{start}\t{size}\ted962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def\t{path}\n')
+    manifest = (f'AT1LAY01\n{start+size}\t{"0"*64}\n'
+                f'0\t{start}\t{"0"*64}\t_disc/gap-0.bin\n'
+                f'{start}\t{size}\ted962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def\t{path}\n')
+    layout.write_bytes(manifest.encode('ascii'))
     unit = tmp_path / 'music.cpp'
     unit.write_text('''#include "at1_game_data_layout.hpp"
 #include <cassert>
