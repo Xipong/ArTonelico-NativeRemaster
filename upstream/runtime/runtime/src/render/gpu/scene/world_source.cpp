@@ -15,62 +15,6 @@ scene_source::Matrix model_camera_product(const scene_source::Camera &camera) no
     return vu_math::multiply(camera.projection,camera.view);
 }
 
-struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstancePool> {
-    static constexpr std::size_t capacity=8;
-    std::mutex mutex;
-    std::array<std::unique_ptr<WorldInstance>,capacity> idle;
-    std::size_t count{};
-    std::uint64_t resource{},generation{};
-
-    void recycle(std::unique_ptr<WorldInstance> instance,std::uint64_t lease_generation) noexcept {
-        {
-            const std::lock_guard lock(mutex);
-            if(lease_generation==generation && count<idle.size())idle[count++]=std::move(instance);
-        }
-        // Resource owners can release other scene leases. Destruction must
-        // happen outside the stash lock, including full/retired returns.
-    }
-
-    std::pair<std::shared_ptr<WorldInstance>,bool> acquire(std::uint64_t selected_resource) {
-        std::unique_ptr<WorldInstance> instance;
-        std::uint64_t lease_generation;
-        {
-            const std::lock_guard lock(mutex);
-            // Only the current resource can return a live publication. A
-            // replacement starts a new return lifetime before any old range
-            // can retire, without invalidating unrelated instance pools.
-            if(resource!=selected_resource) {resource=selected_resource;++generation;}
-            lease_generation=generation;
-            if(count)instance=std::move(idle[--count]);
-        }
-        const bool reused=bool(instance);
-        if(!instance)instance=std::make_unique<WorldInstance>();
-        auto release=[pool=weak_from_this(),lease_generation](WorldInstance *value) noexcept {
-            if(const auto owner=pool.lock())owner->recycle(std::unique_ptr<WorldInstance>(value),lease_generation);
-            else delete value;
-        };
-        return {std::shared_ptr<WorldInstance>(instance.release(),std::move(release)),reused};
-    }
-
-    void retire(const WorldRetirementLookup &lookup) {
-        std::array<std::unique_ptr<WorldInstance>,capacity> retired;
-        std::size_t retired_count{};
-        {
-            const std::lock_guard lock(mutex);
-            // Replaced resources already have obsolete return lifetimes.
-            // Retirement of another instance must not turn this instance's
-            // entire live backlog into cold allocations.
-            const auto selected=std::uint32_t(resource);
-            if(lookup.contains(selected))++generation;
-            for(std::size_t i=0;i<count;) {
-                const auto address=std::uint32_t(idle[i]->source.object.resource);
-                if(!lookup.contains(address)) {++i;continue;}
-                retired[retired_count++]=std::move(idle[i]);
-                if(i!=--count)idle[i]=std::move(idle[count]);
-            }
-        }
-    }
-};
 
 } // namespace live
 namespace internal {
@@ -78,32 +22,16 @@ namespace internal {
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words) {
     using namespace live;
     if(world_material_device!=LV.ctx.device) {
-        world_material_buffers.clear();world_material_cursor={};
+        world_material_buffers.clear();
         world_materials.reset();
         world_material_device=LV.ctx.device;
     }
-    if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
-        if(auto buffer=found->second.buffer.lock())return {std::move(buffer),found->second.words};
+    if(auto found=world_material_buffers.find(words);found.first)return found;
     const auto slice=world_materials.upload(LV.ctx.device,words);
     at1VkBufferAddRef(slice.buffer);
     auto buffer=SceneBuffer(slice.buffer,at1VkBufferRelease);
     const auto offset=static_cast<std::uint32_t>(slice.offset/sizeof(std::uint32_t));
-    // New/revised material activation amortizes retirement. Unchanged
-    // instance draws do not hash, allocate, or probe this index at all.
-    for(unsigned i=0;i<8 && !world_material_buffers.empty();++i) {
-        auto old=world_material_buffers.upper_bound(world_material_cursor);
-        if(old==world_material_buffers.end())old=world_material_buffers.begin();
-        world_material_cursor=old->first;
-        if(old->second.buffer.expired())world_material_buffers.erase(old);
-    }
-    constexpr std::size_t key_limit=1024;
-    if(world_material_buffers.size()>=key_limit) {
-        auto victim=world_material_buffers.upper_bound(world_material_cursor);
-        if(victim==world_material_buffers.end())victim=world_material_buffers.begin();
-        world_material_cursor=victim->first;
-        world_material_buffers.erase(victim); // instances/bindings retain their independent resource owners
-    }
-    world_material_buffers[words]={buffer,offset};
+    world_material_buffers.remember(words,buffer,offset);
     return {std::move(buffer),offset};
 }
 
@@ -410,12 +338,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
             !std::memcmp(&lease.state.projection,&camera.projection,sizeof(camera.projection)) &&
             (!alternate || !std::memcmp(&lease.axes,&camera.axes,sizeof(camera.axes)));
     };
-    if (const auto &recent=world_camera_leases[last_world_camera]; matches(recent))
-        return &recent;
-    for (unsigned i=0;i<world_camera_leases.size();++i) {
-        const auto &lease=world_camera_leases[i];
-        if(matches(lease)) { last_world_camera=i; return &lease; }
-    }
+    if(const auto *lease=world_camera_leases.find(matches))return lease;
     const WorldCameraUniform state{camera.view,camera.projection};
     WorldRasterCameraUniform raster{state};
     if(share_charts) {
@@ -436,10 +359,10 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     }
     using Words=std::array<std::uint32_t,sizeof(raster)/sizeof(std::uint32_t)>;
     const auto slice=world_cameras.upload(g_gpu.ctx->device,std::bit_cast<Words>(raster));
-    auto page=std::ranges::find_if(world_camera_leases,[&](const auto &lease) {
+    auto page=std::ranges::find_if(world_camera_leases.entries(),[&](const auto &lease) {
         return lease.group && lease.slice.buffer==slice.buffer;
     });
-    auto group=page==world_camera_leases.end() ? nullptr : page->group;
+    auto group=page==world_camera_leases.entries().end() ? nullptr : page->group;
     if(!group) {
         auto entry=At1VkDescriptorSetEntry{};
         entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(raster);
@@ -447,13 +370,8 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         if(!binding)return nullptr;
         group={binding,at1VkDescriptorSetRelease};
     }
-    const auto slot=next_world_camera;
-    auto &lease=world_camera_leases[slot];
-    lease={state,slice,std::move(group),alternate ? camera.axes : scene_source::Basis{},
-           raster.flags[0],share_charts,alternate};
-    last_world_camera=slot;
-    next_world_camera=(slot+1)%world_camera_leases.size();
-    return &lease;
+    return world_camera_leases.publish({state,slice,std::move(group),alternate ? camera.axes : scene_source::Basis{},
+                                        raster.flags[0],share_charts,alternate});
 }
 
 live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample &source,
@@ -523,8 +441,7 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
     // even a revised numeric normal cannot reuse a stale program.
     struct Recent {
         At1VkDevice device{};
-        std::weak_ptr<const scene_source::WorldModelState> author;
-        const scene_source::WorldModelState *identity{};
+        SceneOperand author;
         std::weak_ptr<const WorldProgram> value;
         WorldCameraUniform camera;
         scene_source::Matrix normal;
@@ -538,8 +455,7 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
     const auto *normal=author->joint ? &author->normal_matrix() : nullptr;
     const bool camera_driven=source.has_visual_camera();
     const bool eye=camera_driven && (author->program==3 || author->program==4);
-    if(immutable && recent.device==LV.ctx.device && recent.identity==author.get() &&
-       !recent.author.owner_before(author) && !author.owner_before(recent.author) &&
+    if(immutable && recent.device==LV.ctx.device && recent.author.matches(author) &&
        recent.camera_driven==camera_driven &&
        (!normal || !std::memcmp(&recent.normal,normal,sizeof(*normal))) &&
        (!camera_driven || (recent.map==scene_camera::map_model(camera) &&
@@ -556,7 +472,7 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
     const auto state=world_model_uniform(sample,{},&model_camera);
     auto value=prior && prior->state==state ? prior : std::make_shared<const WorldProgram>(state);
     if(immutable) {
-        recent.device=LV.ctx.device;recent.author=author;recent.identity=author.get();recent.value=value;
+        recent.device=LV.ctx.device;recent.author=author;recent.value=value;
         recent.camera_driven=camera_driven;
         if(normal)recent.normal=*normal;
         if(camera_driven) {
@@ -574,24 +490,13 @@ static std::shared_ptr<const live::WorldImage> resident_world_image(const SceneW
     if(!source)return {};
     const SceneWork::WorldImageKey key{reinterpret_cast<std::uintptr_t>(source.image.get()),source.descriptor,
         source.image->format==3 && replacement_requires_exact_alpha(draw.setup.data())};
-    if(auto it=LV.world_images.find(key);it!=LV.world_images.end()) {
-        if(auto image=it->second.lock())return image;
-        LV.world_images.erase(it);
-    }
-    // Sweep expired entries incrementally on cold admission only. A retained
-    // material can still sample an older replacement at its own coordinates.
-    for(unsigned i=0;i<8 && !LV.world_images.empty();++i) {
-        auto old=LV.world_images.upper_bound(LV.world_image_cursor);
-        if(old==LV.world_images.end())old=LV.world_images.begin();
-        LV.world_image_cursor=old->first;
-        if(old->second.expired())LV.world_images.erase(old);
-    }
+    if(auto image=LV.world_images.find(key).first)return image;
     if(!scene_replacement_payload(source))
         throw std::runtime_error("Invalid resident world replacement image");
     auto image=std::make_shared<WorldImage>();
     image->source=source;
     image->exact_alpha=key.exact_alpha;
-    LV.world_images.emplace(key,image);
+    LV.world_images.remember(key,image);
     return image;
 }
 
@@ -654,14 +559,12 @@ void scene_world_retire(const WorldRetirementLookup &lookup) {
     const auto retire=[&](live::OwnedScene::World &world) {
         const auto &source=world.object->source.object;
         const auto resource=std::uint32_t(source.resource),instance=std::uint32_t(source.instance);
-        if(!batch.covers(resource) && !batch.covers(instance))return;
-        for(const auto &range:batch.ranges()) {
-            const auto time=range.retired;
-            if(!time.epoch || time.time_ns<0 || !(range.contains(resource) || range.contains(instance)))continue;
+        batch.visit(resource,instance,[&](scene_source::VisualTime time) {
+            if(!time.epoch || time.time_ns<0)return;
             if(!world.lifetime)world.initialize_lifetime();
             auto &life=*world.lifetime;
             if(!life.epoch || life.epoch==time.epoch)life.retire(time.time_ns,true);
-        }
+        });
     };
     for(auto &[key,entry]:live::LV.visual_roster)retire(entry.world);
     // A birth and death can both reach the renderer before the next
@@ -675,22 +578,6 @@ void scene_world_retire(const WorldRetirementLookup &lookup) {
     live::LV.world_states.retire(lookup);
 }
 
-void live::SceneWork::WorldPublications::retire(const WorldRetirementLookup &lookup) {
-    // Rehash preserves references, erasure does not. Drop all successor
-    // links in the same walk that retires pooled instances.
-    last=nullptr;
-    if(!retirement_pages.may_touch(lookup))return;
-    std::erase_if(entries,[&](const auto &entry) {
-        return lookup.contains(std::uint32_t(entry.second.resource)) ||
-            lookup.contains(std::uint32_t(entry.first.second));
-    });
-    // Drop retired idle resources and reject later returns from the old
-    // lifetime. Captured readers keep their independent immutable leases.
-    for(auto &[key,state]:entries) {
-        state.following=nullptr;
-        if(state.instances)state.instances->retire(lookup);
-    }
-}
 
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc,bool source_right_edge) {
     using namespace live;

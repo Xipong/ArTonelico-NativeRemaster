@@ -1,4 +1,5 @@
 #include "quickmenu.hpp"
+#include "window/notification_text.hpp"
 #include "ps2/utf8.hpp"
 
 #include <algorithm>
@@ -41,34 +42,15 @@ struct Canvas {
                 return;
             }
             const auto &g=*glyph;
-            for(int row=0;row<24/divisor;++row)for(int col=0;col<24/divisor;++col){
-                unsigned coverage = 0;
-                for (int dy=0;dy<divisor;++dy) for (int dx=0;dx<divisor;++dx) {
-                    const int px=col*divisor+dx, py=row*divisor+dy;
-                    const int byte=g.alpha4[py*12+px/2];
-                    coverage += (px&1) ? byte>>4 : byte&15;
-                }
-                const int alpha=int(coverage*17)/(divisor*divisor);
-                if(!alpha)continue;
-                for(int dy=0;dy<s;++dy)for(int dx=0;dx<s;++dx){
-                    const int px=x+col*s+dx,py=y+row*s+dy;if(px<0||px>=p.width||py<0||py>=p.height)continue;
-                    auto &dest=p.rgba[py*p.width+px];
-                    const unsigned a=unsigned(alpha)*(color>>24)/255,da=dest>>24,outa=a+da*(255-a)/255;
-                    std::uint32_t out=outa<<24;
-                    for(int shift:{0,8,16}){const unsigned src=(color>>shift)&255,dst=(dest>>shift)&255;
-                        out|=(outa?(src*a+dst*da*(255-a)/255)/outa:0)<<shift;}
-                    dest=out;
-                }
-            }
+            paint_glyph(p, x, y, 24, 24, divisor, s, color, [&](int px, int py) {
+                const int byte = g.alpha4[py * 12 + px / 2];
+                return ((px & 1) ? byte >> 4 : byte & 15) * 17;
+            });
             x+=((g.advance+divisor-1)/divisor)*s;
         });
     }
 };
 
-int fit_panel(int width,int height,int units_w,int units_h,int max_scale) noexcept {
-    if (width <= 0 || height <= 0 || units_w <= 0 || units_h <= 0) return 0;
-    return std::min({width / units_w,height / units_h,max_scale});
-}
 } // namespace
 
 void use_font(GlyphProvider font, bool russian) {
@@ -119,8 +101,7 @@ void draw_note(int window_width, int window_height, std::string_view text, Pictu
         }
     }
     if (!units_w) {out={};return;}
-    const int s = std::max(1,std::min(window_height/240,
-        fit_panel(int(std::int64_t(window_width)*9/10),window_height-y,units_w,units_h,6)));
+    const int s = note_scale(window_width, window_height, units_w, units_h);
     out.panel(window_width,window_height,units_w,units_h,s);
     Canvas c{out};
     c.ui_text(pad*s,pad*s,s,text,kTitle,divisor);

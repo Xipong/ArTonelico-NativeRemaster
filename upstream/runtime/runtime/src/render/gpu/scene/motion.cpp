@@ -120,7 +120,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     // Release the prior writer before acquiring from the scene pool.
     g.motion.reset();
     auto &native=g.motion;
-    native=acquire_composition();
+    native=acquire_scene(LV.visual_compositions);
     native->depth_revision=g.depth_owner->motion_revision;
     // Only the admission writer owns this slot. Reuse its capacity after all
     // output/readback leases expire; world mesh/material storage stays resident.
@@ -167,18 +167,10 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
     if(!replay.width || !replay.height)throw std::runtime_error("Empty native feedback resource extent");
     auto &pool=LV.feedback_resources;
     if(pool.device!=replay.device) {pool={};pool.device=replay.device;}
-    SceneWork::FeedbackResources::Slot *slot=nullptr,*retirable=nullptr;
-    for(auto &candidate:pool.slots) {
-        if(!candidate.reusable())continue;
-        if(candidate.width==replay.width && candidate.height==replay.height) {slot=&candidate;break;}
-        if(!retirable)retirable=&candidate;
-    }
-    if(!slot && retirable) {slot=retirable;*slot={};}
-    if(!slot)slot=&pool.slots.emplace_back();
-    auto seed=slot->storage ? slot->storage : std::make_shared<OwnedScene::Seed>();
     const At1VkImageSize extent{replay.width,replay.height,1};
-    if(!seed->prepare(replay.device,extent,plan))throw std::runtime_error("Cannot own native feedback resource planes");
-    *slot={seed,false,replay.width,replay.height};
+    auto seed=pool.acquire_exact(replay.width,replay.height,[&](OwnedScene::Seed &value) {
+        if(!value.prepare(replay.device,extent,plan))throw std::runtime_error("Cannot own native feedback resource planes");
+    });
     // A native <=24-bit scene needs only its canonical D32 seed. Keep raw
     // history only when it carries high bits that cannot be derived from D32.
     copy_seed_attachments(enc,extent,{{{g.color,seed->color},

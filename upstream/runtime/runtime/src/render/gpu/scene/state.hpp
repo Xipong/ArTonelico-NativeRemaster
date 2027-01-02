@@ -26,68 +26,6 @@ using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
 
 using WorldVertexPages=PreparedVertexPages;
 
-// Optional lookup never owns a scene or its GPU storage. A source backlog
-// can retain many different Screen tapes; admission compares only candidates
-// with the same immutable operands instead of revisiting every live tape.
-class SceneGeometryHistory {
-    static constexpr unsigned capacity=1024,buckets=256,absent=capacity;
-    struct Entry {
-        std::weak_ptr<const OwnedScene::Geometry> geometry;
-        std::uint64_t key{};
-        unsigned previous=absent,next=absent;
-    };
-    std::array<Entry,capacity> entries_;
-    std::array<unsigned,buckets> heads_;
-    std::weak_ptr<const OwnedScene::Geometry> latest_;
-    unsigned cursor_{},written_{},size_{};
-
-    void erase(unsigned index) {
-        auto &entry=entries_[index];
-        if(!entry.key)return;
-        if(entry.previous==absent)heads_[entry.key&(buckets-1)]=entry.next;
-        else entries_[entry.previous].next=entry.next;
-        if(entry.next!=absent)entries_[entry.next].previous=entry.previous;
-        entry={};
-        --size_;
-    }
-public:
-    SceneGeometryHistory() {heads_.fill(absent);}
-    void clear() {
-        entries_={};heads_.fill(absent);latest_.reset();cursor_=written_=size_=0;
-    }
-    std::size_t size() const {return size_;}
-    auto latest() const {return latest_.lock();}
-    void touch(const std::shared_ptr<const OwnedScene::Geometry> &geometry) {latest_=geometry;}
-    auto recent() const {
-        return std::views::iota(0u,std::min(written_,4u)) |
-            std::views::transform([this](unsigned offset)->const auto & {
-                return entries_[(cursor_+capacity-1-offset)%capacity].geometry;
-            });
-    }
-    std::shared_ptr<const OwnedScene::Geometry> find(std::uint64_t key,const auto &matches) {
-        for(auto index=heads_[key&(buckets-1)];index!=absent;) {
-            const auto &entry=entries_[index];
-            const auto next=entry.next;
-            if(auto geometry=entry.geometry.lock()) {
-                // Hashes only select candidates. Exact operands remain the
-                // authority, including endpoints, setup words and topology.
-                if(entry.key==key && matches(*geometry))return geometry;
-            } else erase(index);
-            index=next;
-        }
-        return {};
-    }
-    void remember(std::uint64_t key,const std::shared_ptr<const OwnedScene::Geometry> &geometry) {
-        erase(cursor_);
-        auto &head=heads_[key&(buckets-1)];
-        entries_[cursor_]={geometry,key,absent,head};
-        if(head!=absent)entries_[head].previous=cursor_;
-        head=cursor_;
-        cursor_=(cursor_+1)%capacity;
-        written_=std::min(written_+1,capacity);
-        ++size_;
-    }
-};
 
 struct Gen {
     std::uint64_t color_resource{};
@@ -335,20 +273,9 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
 
 struct SceneWork {
     Context ctx{};
-    using ShadowExtent = std::pair<std::uint32_t,std::uint32_t>;
-    std::map<ShadowExtent,SceneShadow> shadows;
-    ShadowExtent last_shadow_extent{};
-    SceneShadow *last_shadow{};
-    std::uint64_t shadow_recording{1};
-    // Free frozen-source storage, independent of presentation/Gen ownership.
-    // Different banks can still hold distinct snapshots on the same tape.
-    struct FrozenSourceSlot {
-        int w{},h{};
-        SceneShadow storage;
-    };
-    std::array<FrozenSourceSlot,4> free_sources;
+    FeedbackCache<SceneShadow,4> feedback_cache;
     std::vector<std::unique_ptr<Gen>> retired;
-    std::array<std::unique_ptr<Gen>,4> recycled;
+    SpareBackings<Gen,4> recycled;
     std::vector<Vtx> vertices;
     std::vector<std::uint32_t> setups;
     std::uint64_t raster_setup_bytes{};
@@ -376,11 +303,9 @@ struct SceneWork {
         }
     };
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh,WorldHash> world_resources;
-    struct WorldInstancePool;
+    using WorldInstancePool=PublicationPool<WorldInstance,8>;
     struct WorldState {
-        std::pair<const WorldKey,WorldState> *following{};
         decltype(world_resources)::Cursor mesh;
-        std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
         std::array<std::uint32_t,kSceneRasterWords> material_setup{};
@@ -396,42 +321,15 @@ struct SceneWork {
         // idle stash. Queued scenes own their leases independently, so
         // admission neither scans nor evicts the live source backlog.
         std::shared_ptr<WorldInstancePool> instances;
+        static std::uint32_t address(const WorldKey &key) {return std::uint32_t(key.second);}
+        void retire(const WorldRetirementLookup &lookup) {
+            if(instances)instances->retire(
+                [&](std::uint64_t resource){return lookup.contains(std::uint32_t(resource));},
+                [](const WorldInstance &value){return value.source.object.resource;});
+        }
     };
-    // A model's parts normally arrive in the same order as the preceding
-    // publication. One checked successor skips a random table probe, and
-    // recovers immediately after a changed, skipped or repeated part.
-    struct WorldPublications {
-        using Table=std::unordered_map<WorldKey,WorldState,WorldHash>;
-        Table entries;
-        WorldState *last{};
-        // A conservative address-page index over every instance and resource
-        // ever admitted to this owner. Old resource pages remain covered:
-        // idle and delayed returns can still name earlier publications.
-        // Aliases and stale pages only cause the ordinary retirement walk.
-        WorldRetirementPages retirement_pages;
-        Table::value_type *find(const WorldKey &key) {
-            if(last && last->following && last->following->first==key)return last->following;
-            const auto prior=entries.find(key);
-            return prior==entries.end() ? nullptr : &*prior;
-        }
-        WorldState &admit(const WorldKey &key,Table::value_type *entry) {
-            if(!entry) {
-                entry=&*entries.try_emplace(key).first;
-                retirement_pages.mark(std::uint32_t(key.second));
-                // Acquisition may fail before publishing the resource.
-                retirement_pages.mark(0);
-            }
-            if(last)last->following=entry;
-            last=&entry->second;
-            return *last;
-        }
-        void publish_resource(WorldState &state,std::uint64_t resource) noexcept {
-            if(state.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
-            state.resource=resource;
-        }
-        void clear() {last=nullptr;entries.clear();retirement_pages.clear();}
-        void retire(const WorldRetirementLookup &);
-    } world_states;
+    using WorldPublications=ScenePublications<WorldKey,WorldState,WorldHash>;
+    WorldPublications world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
     struct WorldImageKey {
@@ -440,8 +338,7 @@ struct SceneWork {
         bool exact_alpha{};
         auto operator<=>(const WorldImageKey &) const = default;
     };
-    std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
-    WorldImageKey world_image_cursor{};
+    WeakSceneIndex<WorldImageKey,const WorldImage> world_images;
     std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
     WorldVertexPages world_vertex_pages;
     struct Effect { OwnedScene::Authored resident; std::uint64_t layout; };
@@ -451,7 +348,7 @@ struct SceneWork {
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
     std::vector<std::shared_ptr<OwnedScene>> visual_compositions;
-    SceneGeometryHistory visual_geometry;
+    SceneGeometryHistory<OwnedScene::Geometry,1024,256> visual_geometry;
     struct VisualRosterEntry {
         OwnedScene::World world;
         std::size_t ordinal{};
@@ -462,9 +359,9 @@ struct SceneWork {
     VisualRoster visual_roster;
     // The usual publication visits the preceding roster in order. Checked
     // hints are not owners and cannot outlive this roster or affect retirement.
-    std::vector<VisualRoster::value_type *> visual_order,visual_order_next;
+    SceneRosterOrder<VisualRoster> visual_order;
     void clear_visual_roster() {
-        visual_order.clear();visual_order_next.clear();visual_roster.clear();
+        visual_order.clear();visual_roster.clear();
     }
     // A competing physical plane does not become valid between adjacent
     // World writes unless a bank has a new depth publication.
@@ -485,122 +382,16 @@ struct SceneWork {
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     std::weak_ptr<const OwnedScene> last_live_visual;
-    struct ReplayFeedback {
-        std::uint32_t width{},height{};
-        SceneShadow color,depth,frozen,qmap_raster;
+    struct ReplayFeedback : ReplayImages<SceneContext,SceneShadow> {
         At1VkDescriptorSet qmap_input{};
-        std::unique_ptr<::at1::vulkan::UploadStream> initializer;
         ~ReplayFeedback() {if(qmap_input)at1VkDescriptorSetRelease(qmap_input);}
-        template<class Allocate>
-        At1VkTexture admit(At1VkEncoder encoder,SceneShadow &plane,Allocate allocate) {
-            if(!plane.texture) {
-                if(!initializer)initializer=std::make_unique<::at1::vulkan::UploadStream>(g_gpu.ctx->device);
-                auto capture=initializer->capture();
-                using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-                Texture texture(allocate(),at1VkTextureRelease);
-                if(!texture)throw std::runtime_error("Cannot allocate replay feedback image");
-                auto receipt=capture.seal();
-                plane.initialization=std::move(receipt);
-                plane.texture=texture.release();
-            }
-            plane.initialization.use(encoder);
-            return plane.texture;
-        }
-        At1VkTexture raster_input(At1VkEncoder encoder) {
-            return admit(encoder,qmap_raster,[&] {
-                auto d=At1VkTextureDescriptor{};
-                d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
-                d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_Storage;
-                return at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
-            });
-        }
-        At1VkTexture image(At1VkEncoder encoder,SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
-            return admit(encoder,plane,[&] {return feedback_image(g_gpu.ctx->device,width,height,format,snapshot);});
-        }
     };
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
         ::at1::vulkan::UploadReceipt initialization;
         std::unique_ptr<ReplayFeedback> feedback;
-        struct PrefixCache {
-            using Entry=OwnedScene::FieldPrefix;
-            // Most recently sampled first. Both a first observation and a
-            // completed capture occupy one slot; a novel clear cannot grow
-            // the cache or evict an image merely to allocate backing.
-            std::array<std::unique_ptr<Entry>,4> entries;
-            std::unique_ptr<Entry> pending;
-            const ::at1::vulkan_scene::VisualTarget *restored_by{};
-            bool first_capture_available{true};
-            Entry *find(const OwnedScene &scene) {
-                // Expired image and seed operands cannot recur. A geometry
-                // can be republished with exactly the retained CPU operands.
-                const auto expired=[](const Entry::Operand &operand) {
-                    return operand.address && operand.owner.expired();
-                };
-                for(auto &entry:entries)
-                    if(entry && ((expired(entry->prefix) && !entry->description) || expired(entry->initial) ||
-                       std::ranges::any_of(entry->textures,expired)))entry.reset();
-                const auto at=std::find_if(entries.begin(),entries.end(),[&](const auto &entry) {
-                    return entry && entry->matches(scene);
-                });
-                if(at==entries.end())return nullptr;
-                std::rotate(entries.begin(),at,std::next(at));
-                return entries.front().get();
-            }
-            auto spare_slot() {
-                const auto empty=std::find(entries.begin(),entries.end(),nullptr);
-                if(empty!=entries.end())return empty;
-                const auto retired=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return entry->prefix.owner.expired();});
-                if(retired!=entries.rend())return std::prev(retired.base());
-                const auto observed=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return !entry->planes;});
-                return observed==entries.rend() ? entries.end() : std::prev(observed.base());
-            }
-            bool can_capture_first(std::uint64_t pixels,std::uint64_t limit) {
-                if(!first_capture_available || !pixels || pixels>limit/entries.size() || spare_slot()==entries.end())return false;
-                // A first visit may reclaim retired descriptions' planes;
-                // never evict a live terrain to speculate about its replacement.
-                for(const auto &entry:entries)if(entry)limit-=entry->pixels;
-                for(auto &entry:entries|std::views::reverse) {
-                    if(pixels<=limit)break;
-                    if(entry && entry->prefix.owner.expired()) {limit+=entry->pixels;entry.reset();}
-                }
-                return pixels<=limit;
-            }
-            void reserve(std::uint64_t pixels,std::uint64_t limit) {
-                // Every capture owns exactly three 4-byte planes. Charge
-                // the pending allocation before creating any of its images.
-                auto remaining=limit-pixels;
-                for(auto &entry:entries)if(entry) {
-                    if(entry->pixels>remaining)entry.reset();
-                    else remaining-=entry->pixels;
-                }
-            }
-            void submit(const OwnedScene &scene,const ::at1::vulkan_scene::VisualTarget &target) {
-                if(restored_by==&target) {
-                    restored_by=nullptr;
-                    if(auto *entry=find(scene); entry && entry->speculative) {
-                        entry->speculative=false;
-                        first_capture_available=true;
-                    }
-                }
-                if(!pending || pending->recorder!=&target)return;
-                if(pending->planes) {
-                    // A repeated operand set proves that capture is useful.
-                    // A first-visit capture needs its own submitted restore
-                    // before another first visit may allocate. Older warm
-                    // entries cannot grant this permission repeatedly.
-                    first_capture_available=!pending->speculative;
-                    for(auto &entry:entries)if(entry)entry->speculative=false;
-                }
-                if(!find(scene)) {
-                    auto slot=spare_slot();
-                    if(slot==entries.end())slot=std::prev(entries.end());
-                    std::rotate(entries.begin(),slot,std::next(slot));
-                }
-                entries.front()=std::move(pending);
-            }
-        } prefixes;
+        ScenePrefixCache<OwnedScene::FieldPrefix,::at1::vulkan_scene::VisualTarget,4> prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
     // Superseded colors reconstruct against their own temporary depth.
@@ -634,31 +425,15 @@ struct SceneWork {
                 recorded.seed->revision==seed_revision;
         }
     } applied_raster;
-    struct FeedbackResources {
-        struct Slot {
-            std::shared_ptr<OwnedScene::Seed> storage;
-            bool handed_off{};
-            std::uint32_t width{},height{};
-            bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
-            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*storage->pixel_bytes() : 0; }
-        };
-        // A real earlier-pixel dependency owns its storage until its readers
-        // retire. Output cadence does not reserve slots or deny that ownership.
-        std::vector<Slot> slots;
+    struct FeedbackResources : OrderedSceneStorage<OwnedScene::Seed> {
         At1VkDevice device{};
     } feedback_resources;
-    struct CanvasStorage {
-        struct Slot {
-            std::shared_ptr<HeldCanvasInk> ink;
-            bool handed_off{};
-            bool reusable() const { return handed_off && ink.use_count()==1; }
-        };
-        std::vector<Slot> slots;
+    struct CanvasStorage : OrderedSceneStorage<HeldCanvasInk> {
         struct Source { std::shared_ptr<const at1::native_ui::InkGeometry> geometry; std::uint32_t tint; };
         std::vector<Source> outlines;
         std::uint64_t epoch{};
     } canvas_storage;
-    std::shared_ptr<std::atomic_bool> capture_receipt;
+    SceneCaptureReceipt capture_receipt;
     auto &pending_capture() {
         if (!capture_receipt) capture_receipt=std::make_shared<std::atomic_bool>(false);
         return capture_receipt;
@@ -682,7 +457,6 @@ template<class F> inline void LOp::for_each_world(F visit) const {
     visit(world);
 }
 
-extern NativeDepthSync native_depth_sync;
 
 // Authored effects write the scene's canonical D32 attachment. Export is
 // deferred until an explicit integer reader, never eagerly after an effect.

@@ -14,13 +14,11 @@
 #include <filesystem>
 #include <vector>
 namespace host_window {
+// Wire values observed by the controller-queue fixture, independent of
+// the button layout that produces them.
 enum Button : std::uint16_t {
-    kSelect = 1u << 0, kL3 = 1u << 1, kR3 = 1u << 2, kStart = 1u << 3,
-    kUp = 1u << 4, kRight = 1u << 5, kDown = 1u << 6, kLeft = 1u << 7,
-    kL2 = 1u << 8, kR2 = 1u << 9, kL1 = 1u << 10, kR1 = 1u << 11,
-    kTriangle = 1u << 12, kCircle = 1u << 13, kCross = 1u << 14, kSquare = 1u << 15,
+    kSelect = 1u << 0, kStart = 1u << 3, kCircle = 1u << 13, kSquare = 1u << 15,
 };
-
 
 extern at1_host_input::Activity g_input_activity;
 extern at1_host_input::InputDispatcher g_input_dispatcher;

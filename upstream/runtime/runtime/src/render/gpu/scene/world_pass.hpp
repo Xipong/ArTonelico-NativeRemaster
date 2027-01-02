@@ -415,7 +415,7 @@ class SceneRenderPass {
         // own output window, in the same order used for trace readback.
         if(std::ranges::any_of(blocks,&PendingBlock::needs_culling))end_pass(world_split_block);
         std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches;
-        std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
+        std::array<draw_trace::Pending::BucketRange,world_indirect_block_limit> ranges;
         unsigned count=0;
         for(unsigned i=0;i<blocks.size();++i) {
             const auto &block=blocks[i];
@@ -428,8 +428,8 @@ class SceneRenderPass {
                         for(unsigned j=0;j<result.size();++j)result[j]=j;
                         return result;
                     }();
-                    world_identity_roster=resident_buffer(std::span<const std::uint32_t>(indices),
-                        At1VkBufferUsage_Vertex,"world identity roster");
+                    world_identity_roster=resident_scene_buffer(LV.ctx.device,std::as_bytes(std::span(indices)),
+                        At1VkBufferUsage_Vertex,sv("world identity roster"));
                 }
                 continue;
             }
@@ -450,7 +450,7 @@ class SceneRenderPass {
             indirect_dispatches+=count;
             at1VkEncoderDispatch(encoder,dispatches.data(),count,&output,1);
             if(draw_trace::current) [[unlikely]]
-                draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
+                draw_trace::pending().capture(*draw_trace::current,draw_trace::bucket_details(),LV.ctx.device,encoder,g_gpu.world_indirect_commands,
                     std::span(ranges).first(count),draw_flush);
         }
         if (!begin(encoder,pending_target_)) return false;

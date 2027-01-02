@@ -66,7 +66,6 @@
 #include <bit>
 #include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -81,6 +80,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -88,9 +88,7 @@
 #include <future>
 #include <type_traits>
 #include <unordered_map>
-#ifdef __linux__
-#include <pthread.h>
-#endif
+#include "submission_worker.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -332,26 +330,15 @@ struct Job {
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
-    void (*render_wake)(){}; // captured before handing off this job
-
 };
 
-struct State {
-    // Every queued encoder reserves one of the two existing GPU credits.
-    static constexpr unsigned capacity=2;
-    std::array<Job,capacity> handoffs;
-    std::atomic<std::uint32_t> issued{},returned{};
-    std::atomic<At1VkSubmissionIndex> previous_fence{};
-    unsigned outstanding() const {
-        return issued.load(std::memory_order_relaxed)-returned.load(std::memory_order_acquire);
-    }
-    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for AT1_VULKAN_CPU_TRACE_FRAMES
-};
-
-extern State * g_state;
+// Every queued encoder reserves one of the two existing GPU credits.
+using State = SubmissionWorker<Job, 2>;
+extern std::optional<State> g_state;
 extern void (*render_wake)();
 
 bool try_idle();
+At1VkSubmissionIndex published_fence();
 
 void drain();
 

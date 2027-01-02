@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../upstream/runtime/runtime/include/ps2/native_file.hpp"
+#include "../upstream/runtime/core/runtime/include/ps2/native_file.hpp"
 
 #include <array>
 #include <cstddef>

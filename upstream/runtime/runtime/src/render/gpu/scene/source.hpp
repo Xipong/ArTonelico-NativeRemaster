@@ -14,17 +14,9 @@ void reset_physical_prefix() noexcept;
 // inherit proof for a different color target whose depth was overwritten.
 bool motion_write(const LOp &op,bool depth) noexcept;
 
-inline std::shared_ptr<OwnedScene> acquire_composition() {
-    for (const auto &slot:LV.visual_compositions)
-        if (slot.use_count()==1)return slot;
-    return LV.visual_compositions.emplace_back(std::make_shared<OwnedScene>());
-}
 
 void motion_begin_native(Gen &g,const LOp &draw);
 
-// A scalar depth seed may initialize either representation independently.
-bool clear_depth_planes(At1VkEncoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
-                        scene_snapshot_batch::Rect area={},At1VkText label=At1VkText{});
 
 // A snapshot is one dependency on the attachment tuple. Optional planes
 // are selected by the seed's storage contract, never by the driver.
@@ -80,9 +72,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 // its exact views, while the new generation shares the working depth plane.
 Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=0);
 
-inline void release_idle_source_snapshots() {
-    for (auto &slot:LV.free_sources) slot.storage.reset();
-}
 
 // Called only after the entire source tape has been handed off. Vulkan retains
 // encoded views, and the next source is ordered behind that handoff. No
@@ -224,23 +213,6 @@ Gen *demand_chart(Gen &old);
 void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr);
 
 namespace internal {
-// These Upload allocations are immutable after publication. Queue order cannot change a
-// retained frame's geometry, even when the same resource ID is revised later.
-template<class T>
-live::SceneBuffer resident_buffer(std::span<const T> bytes,At1VkBufferUsage usage,const char *label="world material") {
-    auto desc=At1VkBufferDescriptor{};
-    desc.label=sv(label);
-    desc.size=std::max<std::size_t>(16,bytes.size_bytes());
-    desc.usage=usage; desc.memory=At1VkMemory_Upload;
-    auto buffer=live::SceneBuffer(at1VkDeviceCreateBuffer(live::LV.ctx.device,&desc),at1VkBufferRelease);
-    if (!buffer) throw std::runtime_error("Cannot allocate resident world resource");
-    auto *mapped=at1VkBufferHostPointer(buffer.get());
-    if (!mapped) throw std::runtime_error("Cannot initialize resident world resource");
-    std::memset(mapped,0,desc.size);
-    std::memcpy(mapped,bytes.data(),bytes.size_bytes());
-    if(!at1VkBufferFlush(buffer.get(),0,desc.size))throw std::runtime_error("Cannot publish resident world resource");
-    return buffer;
-}
 
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words);
 

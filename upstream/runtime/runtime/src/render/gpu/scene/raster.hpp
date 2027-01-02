@@ -3,6 +3,7 @@
 #include "includes.hpp"
 #include "raster_compiler.hpp"
 #include "descriptor_cache.hpp"
+#include "scene_buffers.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live { extern TextureDecoder native_texture_decoder; }

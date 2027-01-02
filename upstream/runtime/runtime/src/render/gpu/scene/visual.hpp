@@ -2,6 +2,8 @@
 
 #include "world.hpp"
 #include "effect_raster.hpp"
+#include "scene_prefix_cache.hpp"
+#include "scene_history.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -35,7 +37,7 @@ struct OutlineCapture {
     ScenePartyParam params{};
     std::shared_ptr<std::atomic_bool> submitted;
     bool matches(const OutlineCapture &other) const {
-        return submitted && submitted->load(std::memory_order_acquire) &&
+        return capture_visible(submitted) &&
             !geometry.owner_before(other.geometry) && !other.geometry.owner_before(geometry) &&
             geometry.lock()==other.geometry.lock() && tint==other.tint &&
             width==other.width && height==other.height && params==other.params;
@@ -49,7 +51,6 @@ struct HeldCanvasInk {
     At1VkDescriptorSet capture{};
     std::uint32_t width{},height{};
     std::uint64_t content_key{};
-    std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
         if (capture) at1VkDescriptorSetRelease(capture);
         if (texture) at1VkTextureRelease(texture);
@@ -312,13 +313,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return {event.ink,event.bounds};
         }
     };
-    // The current resource lives on the draw itself. Only a change within
-    // the sampling window needs a history, ordered by exclusive end time.
-    struct PastResource {
-        std::shared_ptr<const WorldInstance> value;
-        std::int64_t until_ns{};
-    };
-    using PastResources=std::vector<PastResource>;
+    using ResourceWindow=SceneResourceWindow<WorldInstance>;
+    using PastResource=ResourceWindow::Entry;
+    using PastResources=ResourceWindow::Entries;
     using WorldLifetime=visual_state::WorldLifetime;
     struct World {
         std::shared_ptr<const WorldInstance> object;
@@ -355,11 +352,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 past=prior->resources.get();
                 author=prior->object.get();
             }
-            if(past && time<past->back().until_ns) {
-                const auto event=std::ranges::upper_bound(*past,time,{},&PastResource::until_ns);
-                return {event->value.get(),author};
-            }
-            return {author,author};
+            return {ResourceWindow::at(past,time,author),author};
         }
         void initialize_lifetime(bool fixed=false) {
             if(lifetime && (fixed || !lifetime->fixed_source))return;
@@ -398,54 +391,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return {{continuity,layout_generation},width,height,logical_w,logical_h,scale,projection};
     }
     std::array<std::uint8_t,4> clear{};
-    struct Seed {
-        At1VkTexture color{},depth{},exact{};
-        std::uint64_t content_key{},revision{};
-        bool exact_float_view{},z16_range{},z24_range{};
-        DepthAuthority authority=DepthAuthority::paired;
-        std::optional<SeedDepthValue> known_depth;
-        ~Seed() {
-            for (auto t:{color,depth,exact}) if(t) at1VkTextureRelease(t);
-        }
-        struct PlanePlan {
-            std::optional<SeedDepthValue> known;
-            bool derive{};
-            bool exact() const { return !known && !derive; }
-            bool depth() const { return !known || !known->float_known; }
-            unsigned pixel_bytes() const { return 4*(1u+exact()+depth()); }
-        };
-        unsigned pixel_bytes() const { return 4*(bool(color)+bool(exact)+bool(depth)); }
-        // A feedback consumer owns a fresh or uniquely reusable slot. Allocate
-        // all required planes before replacing the previous resource backing.
-        bool prepare(At1VkDevice device,At1VkImageSize extent,PlanePlan plan) {
-            using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-            auto desc=At1VkTextureDescriptor{};
-            desc.size=extent;
-            desc.usage=At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
-            const auto allocate=[&](bool missing,At1VkTextureFormat format) {
-                desc.format=format;
-                return Texture{missing ? at1VkDeviceCreateTexture(device,&desc) : nullptr,at1VkTextureRelease};
-            };
-            const bool copy_exact=plan.exact(),copy_depth=plan.depth();
-            Texture next_color(nullptr,at1VkTextureRelease),next_exact(nullptr,at1VkTextureRelease),next_depth(nullptr,at1VkTextureRelease);
-            next_color=allocate(!color,At1VkTextureFormat_RGBA8Unorm);
-            next_exact=allocate(copy_exact && !exact,At1VkTextureFormat_R32Uint);
-            next_depth=allocate(copy_depth && !depth,At1VkTextureFormat_D32Float);
-            if(!(color || next_color) || (copy_exact && !(exact || next_exact)) ||
-               (copy_depth && !(depth || next_depth)))
-                return false;
-            if(next_color) color=next_color.release();
-            if(next_exact) exact=next_exact.release();
-            if(next_depth) depth=next_depth.release();
-            if(!copy_exact && exact) at1VkTextureRelease(std::exchange(exact,nullptr));
-            if(!copy_depth && depth) at1VkTextureRelease(std::exchange(depth,nullptr));
-            known_depth=plan.known;
-            // Rewriting a pooled allocation starts a new content version
-            // before any transfer is recorded, even if the encoder is dropped.
-            ++revision;
-            return true;
-        }
-    };
+    using Seed=SceneSeed;
     std::shared_ptr<Seed> seed;
     // The seed or clear reconstructs the original Z for independent visual
     // output. Source Z can already be stored when that prefix is captured
@@ -455,29 +401,19 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     bool uses_shared_source_depth() const noexcept {
         return !source_depth_initialized || authored_depth_actions;
     }
-    struct FieldPrefix {
-        // An observation must not keep an obsolete atlas, feedback seed or
-        // geometry alive. Compare both address and ownership to exclude
-        // aliased subobjects and allocator address reuse.
-        struct Operand {
-            std::weak_ptr<const void> owner;
-            const void *address{};
-            Operand()=default;
-            template<class T> Operand(const std::shared_ptr<T> &value):owner(value),address(value.get()) {}
-            bool matches(const auto &value) const {
-                return value.get()==address && !owner.owner_before(value) && !value.owner_before(owner);
-            }
-        };
-        const ::at1::vulkan_scene::VisualTarget *recorder{};
-        Operand prefix,initial;
+    struct FieldPrefix : ScenePrefixRecord<Seed,::at1::vulkan_scene::VisualTarget> {
+        SceneOperand prefix,initial;
         std::shared_ptr<const Geometry::PrefixBytes> description;
         std::array<std::uint8_t,4> clear;
-        std::vector<Operand> textures;
-        // Output receipts borrow this exact capture weakly, so a cache
-        // eviction still releases its storage budget immediately.
-        std::shared_ptr<Seed> planes;
-        std::uint64_t pixels{},seed_revision{};
-        bool speculative{};
+        std::vector<SceneOperand> textures;
+        std::uint64_t seed_revision{};
+        bool retired() const {return prefix.owner.expired();}
+        bool expired() const {
+            // Geometry can return with identical CPU operands, but an
+            // expired image or seed can never be the same publication.
+            return (prefix.expired() && !description) || initial.expired() ||
+                std::ranges::any_of(textures,&SceneOperand::expired);
+        }
         bool matches(const OwnedScene &scene) {
             if(clear!=scene.clear || !initial.matches(scene.seed) ||
                 (scene.seed && seed_revision!=scene.seed->revision))return false;

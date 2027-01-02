@@ -6,7 +6,7 @@
 #include "input_dispatcher.hpp"
 #include "ps2/system.hpp"
 #include "at1_input_prompts.hpp"
-#include "pad_port.hpp"
+#include "window/controller_input.hpp"
 #include <algorithm>
 #include <cctype>
 

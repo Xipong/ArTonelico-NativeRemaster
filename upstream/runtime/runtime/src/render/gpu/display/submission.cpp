@@ -4,8 +4,6 @@
 namespace ps2::renderer::gpu::detail::wt {
 
 #if defined(_WIN32) && defined(__x86_64__)
-extern "C" __declspec(dllimport) int __stdcall QueryThreadCycleTime(void *thread, unsigned long long *cycles);
-extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread();
 std::uint64_t cpu_ticks() {
     unsigned long long c = 0;
     QueryThreadCycleTime(GetCurrentThread(), &c);
@@ -21,23 +19,6 @@ std::uint64_t cpu_ticks() {
 #else
 std::uint64_t cpu_ticks() { return 0; }
 #endif
-
-} // namespace ps2::renderer::gpu::detail::wt
-
-namespace ps2::renderer::gpu::detail::post {
-
-#ifdef _WIN32
-extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleW(const wchar_t *name);
-extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread();
-extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
-// Same synchronization import used by the native render and VU queues.
-extern "C" __declspec(dllimport) int __stdcall WaitOnAddress(volatile void *, void *, std::size_t, unsigned long);
-extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
-#endif
-
-} // namespace ps2::renderer::gpu::detail::post
-
-namespace ps2::renderer::gpu::detail::wt {
 
 struct CallStats {
     const char *name;
@@ -127,7 +108,14 @@ void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, const v
 
 namespace ps2::renderer::gpu::detail::post {
 
-State * g_state = nullptr;
+std::optional<State> g_state;
+std::atomic<std::uint64_t> elapsed_ns{}, job_count{};
+
+// Diagnostics belong to the recorder; a returned slot may no longer exist.
+struct LastTrace {
+    const char *route{};
+    std::uint64_t frame{}, commands{};
+} last_trace;
 
 void (*render_wake)(){};
 
@@ -155,7 +143,7 @@ bool can_record(SubmissionTurns::Work work) {
     if (!queued) {
         free=g_live_submissions.available(limit);
     } else if (queued<limit) {
-        const auto previous=post::g_state->previous_fence.load(std::memory_order_acquire);
+        const auto previous=post::published_fence();
         free=LiveSubmissions::handoff_credits(g_device,limit,queued,previous);
     }
     return submission_turns.admit(work,free);
@@ -174,7 +162,7 @@ void write_picture_uniform(const native_video::BlitParams &params) {
     });
 }
 
-void run(Job &j) {
+void run(Job &j) noexcept try {
     const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands);
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -227,78 +215,42 @@ void run(Job &j) {
     }
     if (wt::g_on) {
         const auto elapsed=std::chrono::steady_clock::now()-from;
-        g_state->ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count(),
-                              std::memory_order_relaxed);
-        g_state->jobs.fetch_add(1,std::memory_order_relaxed);
+        elapsed_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count(),
+                             std::memory_order_relaxed);
+        job_count.fetch_add(1,std::memory_order_relaxed);
     }
-}
-
-void wait_for_owner(std::atomic<std::uint32_t> &signal,std::uint32_t old) {
-#ifdef _WIN32
-    static_assert(std::atomic<std::uint32_t>::is_always_lock_free && sizeof(signal)==sizeof(old));
-    WaitOnAddress(&signal,&old,sizeof(old),0xfffffffful);
-#else
-    signal.wait(old,std::memory_order_acquire);
-#endif
-}
-
-void wake_owner(std::atomic<std::uint32_t> &signal) {
-#ifdef _WIN32
-    WakeByAddressSingle(&signal);
-#else
-    signal.notify_one();
-#endif
-}
-
-void loop() {
-#ifdef _WIN32  // the name shows in profilers and speedcheck (SetThreadDescription, Windows 10 1607 on, looked up so older systems still start)
-    using SetDescription = long(__stdcall *)(void *, const wchar_t *);
-    if (void *kernel = GetModuleHandleW(L"kernel32.dll"))
-        if (const auto set = reinterpret_cast<SetDescription>(GetProcAddress(kernel, "SetThreadDescription"))) set(GetCurrentThread(), L"ps2 submit");
-#elif defined(__linux__)
-    pthread_setname_np(pthread_self(), "ps2 submit");
-#endif
-    std::uint32_t cursor=0;
-    for (;;) {
-        while (cursor==g_state->issued.load(std::memory_order_acquire))
-            wait_for_owner(g_state->issued,cursor);
-        auto &job=g_state->handoffs[cursor%State::capacity];
-        run(job);
-        const auto notify=job.render_wake;
-        g_state->previous_fence.store(g_live_submissions.last,std::memory_order_release);
-        g_state->returned.store(++cursor,std::memory_order_release);
-        wake_owner(g_state->returned);
-        if (notify) notify();
-    }
+} catch (const std::exception &error) {
+    // A visual job can already own a drawable. Never leave WSI waiting for
+    // admission or try to resubmit a partially consumed encoder.
+    ::ps2::terminal_log::report("[gpu] Native submission failed: %s\n",error.what());
+    exit_failed_presentation();
+} catch (...) {
+    ::ps2::terminal_log::report("%s","[gpu] Native submission failed\n");
+    exit_failed_presentation();
 }
 
 bool try_idle() { return !g_state || !g_state->outstanding(); }
 
+At1VkSubmissionIndex published_fence() {
+    return g_state ? g_state->published_fence() : g_live_submissions.last;
+}
+
 void drain() {
     if (try_idle()) return;
     wt::Scope s(wt::kDrain);
-    const auto target=g_state->issued.load(std::memory_order_relaxed);
-    const auto &last=g_state->handoffs[(target-1)%State::capacity];
-    const tail_trace::Scope tail("worker-drain",tail_trace::source_frame,last.trace_frame,last.trace_commands);
-    const LiveStep step{LiveStep::drain,last.trace_route,last.trace_frame,last.trace_commands,0};
-    auto returned=g_state->returned.load(std::memory_order_acquire);
-    while (returned!=target) {
-        wait_for_owner(g_state->returned,returned);
-        returned=g_state->returned.load(std::memory_order_acquire);
-    }
+    const tail_trace::Scope tail("worker-drain",tail_trace::source_frame,last_trace.frame,last_trace.commands);
+    const LiveStep step{LiveStep::drain,last_trace.route,last_trace.frame,last_trace.commands,0};
+    g_state->drain();
 }
-
-// The sole producer has already admitted a credit for this encoder.
 
 Job &slot() {
     if (!g_state) {
-        g_state = new State;
-        std::thread(loop).detach();
-        std::atexit([] { drain(); });
+        // Drain before process-exit teardown of the renderer's static owners.
+        static const bool registered = std::atexit([] { g_state.reset(); }) == 0;
+        if (!registered) throw std::runtime_error("Cannot register submission shutdown");
+        g_state.emplace(g_live_submissions.last,run);
     }
-    if (g_state->outstanding()>=State::capacity)
-        throw std::logic_error("native submit handoff exceeded its admitted GPU credits");
-    return g_state->handoffs[g_state->issued.load(std::memory_order_relaxed)%State::capacity];
+    return g_state->slot();
 }
 
 void go(Job &job) {
@@ -307,10 +259,8 @@ void go(Job &job) {
             job.trace_route,static_cast<unsigned long long>(job.trace_frame));
         exit_failed_presentation();
     }
-    job.render_wake=render_wake;
-    if (try_idle()) g_state->previous_fence.store(g_live_submissions.last,std::memory_order_release);
-    g_state->issued.fetch_add(1,std::memory_order_release);
-    wake_owner(g_state->issued);
+    last_trace={job.trace_route,job.trace_frame,job.trace_commands};
+    g_state->publish(job,render_wake);
 }
 
 void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
@@ -328,8 +278,8 @@ namespace ps2::renderer::gpu::detail {
 
 bool wt::post_totals(std::uint64_t &ns, std::uint64_t &jobs) {
     if (!post::g_state) return false;
-    ns = post::g_state->ns.load(std::memory_order_relaxed);
-    jobs = post::g_state->jobs.load(std::memory_order_relaxed);
+    ns = post::elapsed_ns.load(std::memory_order_relaxed);
+    jobs = post::job_count.load(std::memory_order_relaxed);
     return true;
 }
 
@@ -427,7 +377,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     }
     const auto report_source_memory=[] {
         if (!hw::g_memlog) return;
-        const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
+        const auto last=post::published_fence();
         hw::memlog_tick(g_device,last,render_source_frame());
     };
     if(source_work && source_stage!=SourceStage::uploaded && device_work) {
